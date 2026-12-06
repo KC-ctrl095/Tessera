@@ -42,8 +42,11 @@ async fn private_destination(raw: &str) -> Result<bool, String> {
     Ok(false)
 }
 
-fn same_private_document(document: Option<&str>, target: &str, referer: Option<&str>) -> bool {
-    document == Some(target) && referer.is_none_or(|r| site(r).as_deref() == Some(target))
+fn private_page_request(document: &str, main_frame: bool, referer: Option<&str>) -> bool {
+    match referer {
+        Some(r) => site(r).as_deref() == Some(document),
+        None => main_frame,
+    }
 }
 
 impl Tab {
@@ -62,9 +65,22 @@ impl Tab {
         if p["resourceType"] == "Document" && p["frameId"] == link.target {
             st.network_navigation = st.network_navigation.wrapping_add(1);
             st.network_document_site = None;
-            st.network_document_private = false;
+            st.network_pending_site = None;
         }
         st.network_navigation
+    }
+
+    pub(super) fn network_commit(&self, frame: &Value, restored: bool) {
+        let mut st = self.st.lock();
+        // A failed navigation, a history restore or a document without a
+        // network request must not inherit the last page's private origin.
+        let committed = frame["url"].as_str().and_then(site);
+        st.network_document_site = st.network_pending_site.take().filter(|site| {
+            !restored && frame["unreachableUrl"].is_null() && Some(site) == committed.as_ref()
+        });
+        if restored || frame["unreachableUrl"].is_string() || committed.is_none() {
+            st.network_navigation = st.network_navigation.wrapping_add(1);
+        }
     }
 
     #[cfg(test)]
@@ -73,6 +89,70 @@ impl Tab {
         self.network_request(link, p, navigation).await;
     }
 
+    async fn admit_private(&self, link: &Link, p: &Value, origin: &str, main: bool) -> bool {
+        let (agent, document) = {
+            let st = self.st.lock();
+            (st.network_agent.clone(), st.network_document_site.clone())
+        };
+        if main {
+            if agent.is_none() {
+                return true; // The user opened this site, not every private site.
+            }
+        } else {
+            // A public page cannot borrow a site's approval, even if its
+            // own name now points to a private address.
+            let Some(document) = document else {
+                return false;
+            };
+            let main_frame = p["frameId"] == link.target;
+            let referer = p["request"]["headers"]
+                .as_object()
+                .and_then(|h| h.iter().find(|(k, _)| k.eq_ignore_ascii_case("referer")))
+                .and_then(|(_, v)| v.as_str());
+            let own = document == origin && private_page_request(&document, main_frame, referer);
+            if own && main_frame {
+                return true;
+            }
+            let private_source = match referer {
+                Some(r) => private_destination(r).await == Ok(true),
+                None => main_frame,
+            };
+            if !private_source {
+                return false;
+            }
+            if own {
+                return true;
+            }
+        }
+        let Some(host) = self.shared.upgrade().and_then(|s| s.host()) else {
+            return false;
+        };
+        let caller = match agent {
+            Some(actor) => Some(actor),
+            None => {
+                // Even without an active turn the owner may already have
+                // named this exact site in settings.
+                if host
+                    .browser_config()
+                    .private_sites
+                    .iter()
+                    .any(|s| site(s).as_deref() == Some(origin))
+                {
+                    return true;
+                }
+                self.chat()
+                    .or_else(|| self.owner())
+                    .map(|s| (s, String::new()))
+            }
+        };
+        match caller {
+            Some((session, call)) => host
+                .approve_private_site(&session, &call, origin)
+                .await
+                .is_ok(),
+            None => false,
+        }
+    }
     pub(super) async fn network_request(&self, link: &Link, p: Value, navigation: u64) {
         let raw = p["request"]["url"].as_str().unwrap_or_default();
         let target = site(raw);
@@ -87,47 +167,13 @@ impl Tab {
         if allowed {
             allowed = match private_destination(raw).await {
                 Ok(false) => true,
-                Ok(true) => {
-                    let (agent, document, document_private) = {
-                        let st = self.st.lock();
-                        (
-                            st.network_agent.clone(),
-                            st.network_document_site.clone(),
-                            st.network_document_private,
-                        )
-                    };
-                    if main {
-                        private_main = match (agent, host.as_ref(), target.as_deref()) {
-                            (Some((session, call)), Some(host), Some(site)) => host
-                                .approve_private_site(&session, &call, site)
-                                .await
-                                .is_ok(),
-                            (None, _, Some(_)) => true, // user-opened web view
-                            _ => false,
-                        };
-                        private_main
-                    } else {
-                        // No iframe, image, form, fetch or blind request from a
-                        // public page may borrow another site's permission.
-                        let referer = p["request"]["headers"]
-                            .as_object()
-                            .and_then(|h| h.iter().find(|(k, _)| k.eq_ignore_ascii_case("referer")))
-                            .and_then(|(_, v)| v.as_str());
-                        let own = p["frameId"] == link.target
-                            && target.as_deref().is_some_and(|site| {
-                                same_private_document(document.as_deref(), site, referer)
-                            });
-                        // A private page that was let in (opened by the user or
-                        // approved) may load from other private sites, as home
-                        // network apps do, through its own private frames only:
-                        // a public frame inside it can't borrow that.
-                        own || (document_private
-                            && match referer {
-                                Some(r) => private_destination(r).await == Ok(true),
-                                None => p["frameId"] == link.target,
-                            })
+                Ok(true) => match target.as_deref() {
+                    Some(origin) => {
+                        private_main = main;
+                        self.admit_private(link, &p, origin, main).await
                     }
-                }
+                    None => false,
+                },
                 Err(_) => false,
             };
         }
@@ -138,9 +184,8 @@ impl Tab {
             .is_ok_and(|now| now.session == link.session && now.generation == link.generation);
         let mut st = self.st.lock();
         allowed &= st.network_navigation == navigation;
-        if allowed && main {
-            st.network_document_site = target;
-            st.network_document_private = private_main;
+        if allowed && private_main {
+            st.network_pending_site = target;
         }
         link.cdp.send(
             Some(&link.session),
@@ -198,7 +243,7 @@ mod tests {
             generation: 1,
         };
         tab.st.lock().link = Some(link.clone());
-        let req = |id, url: &str, kind: &str| json!({"requestId":id,"request":{"url":url,"headers":{}},"frameId":"main","resourceType":kind});
+        let req = |id, url: &str, kind: &str| json!({"requestId":id,"networkId":id,"request":{"url":url,"headers":{}},"frameId":"main","resourceType":kind});
         // Agent navigation cannot use a local site without the Host's admission.
         tab.network_as_agent("chat", "call");
         tab.test_network_request(&link, req("a", "http://127.0.0.1:18272/", "Document"))
@@ -218,6 +263,7 @@ mod tests {
             .await;
         let answer: Value = serde_json::from_slice(&out.recv().await.unwrap()).unwrap();
         assert_eq!(answer["method"], "Fetch.continueRequest");
+        tab.network_commit(&json!({"url":"http://127.0.0.1:18272/"}), false);
         tab.test_network_request(&link, req("c", "http://127.0.0.1:18272/image", "Image"))
             .await;
         let answer: Value = serde_json::from_slice(&out.recv().await.unwrap()).unwrap();
@@ -230,20 +276,39 @@ mod tests {
             answer["method"], "Fetch.failRequest",
             "a public iframe cannot hide its origin with no-referrer"
         );
-        // The private page's own private frames may load from another
-        // private site (home network apps do); a public frame in it may not.
+        // A private frame cannot use the top page's grant for a different port.
         let mut own_frame = req("own-frame", "http://127.0.0.1:18273/data", "Fetch");
         own_frame["frameId"] = json!("private-subframe");
         own_frame["request"]["headers"] = json!({"Referer": "http://127.0.0.1:18272/"});
         tab.test_network_request(&link, own_frame).await;
         let answer: Value = serde_json::from_slice(&out.recv().await.unwrap()).unwrap();
-        assert_eq!(answer["method"], "Fetch.continueRequest");
+        assert_eq!(answer["method"], "Fetch.failRequest");
         let mut public_frame = req("public-frame", "http://127.0.0.1:18273/data", "Fetch");
         public_frame["frameId"] = json!("public-subframe");
         public_frame["request"]["headers"] = json!({"Referer": "https://8.8.8.8/ad"});
         tab.test_network_request(&link, public_frame).await;
         let answer: Value = serde_json::from_slice(&out.recv().await.unwrap()).unwrap();
         assert_eq!(answer["method"], "Fetch.failRequest");
+        for url in [
+            "about:blank",
+            "data:text/plain,notes",
+            "blob:http://127.0.0.1:18272/notes",
+            "http://127.0.0.1:18272/history",
+        ] {
+            tab.network_commit(&json!({"url":url}), url.ends_with("history"));
+            tab.test_network_request(&link, req("note", "http://127.0.0.1:18272/note", "Fetch"))
+                .await;
+            let answer: Value = serde_json::from_slice(&out.recv().await.unwrap()).unwrap();
+            assert_eq!(
+                answer["method"], "Fetch.failRequest",
+                "{url} must not inherit the last site's approval"
+            );
+            tab.test_network_request(&link, req("back", "http://127.0.0.1:18272/", "Document"))
+                .await;
+            let answer: Value = serde_json::from_slice(&out.recv().await.unwrap()).unwrap();
+            assert_eq!(answer["method"], "Fetch.continueRequest");
+            tab.network_commit(&json!({"url":"http://127.0.0.1:18272/"}), false);
+        }
         tab.test_network_request(&link, req("d", "https://8.8.8.8/", "Document"))
             .await;
         let answer: Value = serde_json::from_slice(&out.recv().await.unwrap()).unwrap();
@@ -278,26 +343,18 @@ mod tests {
     #[test]
     fn a_public_page_cannot_borrow_a_private_sites_allowance() {
         let private = "http://127.0.0.1:18272";
-        assert!(!same_private_document(
-            Some("https://example.com"),
+        assert!(!private_page_request(private, false, None));
+        assert!(!private_page_request(
             private,
-            None
-        ));
-        assert!(!same_private_document(
-            Some(private),
-            private,
+            true,
             Some("https://example.com/page")
         ));
-        assert!(same_private_document(
-            Some(private),
+        assert!(private_page_request(
             private,
+            false,
             Some("http://127.0.0.1:18272/page")
         ));
-        assert!(!same_private_document(
-            Some(private),
-            "http://127.0.0.1:18273",
-            None
-        ));
+        assert!(private_page_request(private, true, None));
         assert_eq!(
             site("http://LOCALHOST:18272/a?b=1"),
             Some("http://localhost:18272".into())

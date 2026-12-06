@@ -821,15 +821,25 @@ Shared web-view tabs intercept requests before sending them. Agents opening
 loopback, RFC 1918, CGNAT, IPv6 local/link-local or `.local` sites need approval
 in Default and Ask modes. The approval names the exact origin and can allow
 that site for the chat. YOLO follows the usual approval bypass. Settings has
-an explicit exact-origin allow list. Public pages cannot use that list or a
-chat grant to send private-address subresources or blind requests. Private
-pages can request their own origin only. Direct user-opened tiles do not need
-an agent approval. Tessera's own port stays blocked. Address resolution is
-checked before continuing requests and an unresolved hostname fails closed.
-This is application-layer admission, not an egress firewall or a DNS-pinning
-guarantee. Server-side DNS checks may differ from a remote node's resolver.
-Do not treat this as containment against hostile DNS rebinding, browser worker
-network stacks or an already-compromised browser. See WEB_VIEWS.md.
+an explicit exact-origin allow list. A public page cannot borrow a listed
+site or a chat grant for a private subrequest.
+
+The check applies to HTTP and HTTPS requests paused in a web-view page. An
+admitted private page can load from its own origin. A different private
+origin, including one reached through a redirect, needs its own approval.
+Direct user-opened tiles do not need an agent approval to visit the site the
+user opened. Tessera's own port stays blocked. A failed name lookup is refused.
+
+This checks the address Tessera looks up, not the connection Chromium makes.
+The two answers can differ, especially on a web view hosted on another
+computer. In that case a private service may receive the request **and the
+page may read its reply**. The address Chromium reports for an HTTP reply
+arrives too late to prevent that. A cached reply or a WebSocket handshake
+need not report an address at all. Requests in separate frame or worker
+processes are not all paused by the page's check. Protecting these paths
+requires an outgoing proxy that checks the address and opens the connection
+itself. Do not rely on a web view to isolate an untrusted site from your
+network. See WEB_VIEWS.md.
 
 A machine's self-reported computer key is not identity proof. Re-pairing may
 transfer its old name, pause state, history and private-chat ownership only

@@ -1,31 +1,26 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
-import type { Bot } from "../proto/Bot";
 import type { Job } from "../proto/Job";
 import type { SearchHit } from "../proto/SearchHit";
 import type { SessionInfo } from "../proto/SessionInfo";
-import { deleteBot, deleteJob, deleteSession, forkAndOpen, renameSession, runJobNow, setArchived, setPinned } from "../lib/actions";
+import { deleteSession, forkAndOpen, renameSession, setArchived, setPinned } from "../lib/actions";
 import { dragItem } from "../lib/drag";
 import { prefs, setPrefs } from "../lib/prefs";
 import { api, botById, isBusy, pendingAsks, refreshArchived, state } from "../lib/store";
 import {
-  openBotEditor,
-  openChannelEditor,
-  openJobEditor,
   openSettings,
   setArchivedOpen,
   setDrawerOpen,
   setJumpTarget,
   setPaletteOpen,
-  toastError,
 } from "../lib/ui";
-import { lsGet, lsSet, plural, relTime, startOfToday, touchUi } from "../lib/util";
+import { lsGet, lsSet, plural, startOfToday, touchUi } from "../lib/util";
 import { BP_TILE, openBot, openSession, paneShowing, usedWorkspaces, workspace, type OpenOpts } from "../lib/workspace";
-import { AvatarStack, BotAvatar, botBusy, dmLabel, sessionLabel, botColor } from "./bots";
-import { openBotProfile } from "./BotEditor";
+import { AvatarStack, BotAvatar, botBusy, dmLabel, sessionLabel } from "./bots";
+import { onDemand } from "../lib/onDemand";
+import { PartError } from "./PartError";
 import { ConnectionBadge } from "./Connection";
 import { Brand, Icon, Logo, Spinner, Tessellate, type IconName } from "./icons";
-import { Snippet } from "./Snippet";
-import { NoteRow, NotesList, markNotesSeen, noteList, noteMatches, unseenNotes } from "./notes/NotesList";
+import { NotesList, markNotesSeen, noteList, noteMatches, unseenNotes } from "./notes/NotesList";
 import { WindowedRows } from "./WindowedRows";
 import { longPress, openMenu, type MenuItem } from "./primitives";
 import { MOD, WorkspaceStrip } from "./TopBar";
@@ -34,6 +29,9 @@ import { openMosaics } from "../lib/mosaicsPage";
 // Answers agents' requests to look at a whiteboard tile on this screen.
 import "../lib/snapshot";
 import "../styles/sidebar.css";
+
+// The Chats view and the tab badges do not need these rows or their menus.
+const extras = onDemand(() => import("./SidebarExtras"), "SidebarExtras");
 
 // ── tabs ─────────────────────────────────────────────────────────────────
 // One section at a time, chosen in a row of tabs under the search box, so a
@@ -279,7 +277,13 @@ export function Sidebar(props: { variant: "full" | "drawer" }) {
   const pickTab = (t: SidebarTab) => {
     showSidebarTab(t);
     // Searching shows every section: jump to this one.
-    if (q()) requestAnimationFrame(() => scroller?.querySelector(`[data-group="${t}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" }));
+    if (q()) {
+      const jump = () => requestAnimationFrame(() => {
+        if (q() && tab() === t) scroller?.querySelector(`[data-group="${t}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+      });
+      if (extras.get()) jump();
+      else void extras.load().then(jump);
+    }
   };
   const onTabKey = (e: KeyboardEvent) => {
     const list = tabs();
@@ -341,17 +345,6 @@ export function Sidebar(props: { variant: "full" | "drawer" }) {
           { separator: true },
           { label: "Delete…", icon: "trash", danger: true, onSelect: () => void deleteSession(s.id) },
         ];
-
-  const botMenu = (b: Bot): MenuItem[] => [
-    { label: `Chat with ${b.name}`, icon: "chat", onSelect: () => (openBot(b.id, placement()), closeDrawer()) },
-    { label: "Profile", icon: "user", onSelect: () => (openBotProfile(b.id), closeDrawer()) },
-    otherPlace((o) => openBot(b.id, o)),
-    { label: "Start a fresh chat", icon: "compose", onSelect: () => (openBot(b.id, { newPane: true, fresh: true }), closeDrawer()) },
-    { label: `New channel with ${b.name}`, icon: "hash", onSelect: () => openChannelEditor([b.id]) },
-    { separator: true },
-    { label: "Edit bot…", icon: "pencil", onSelect: () => openBotEditor(b.id) },
-    { label: "Delete bot…", icon: "trash", danger: true, onSelect: () => void deleteBot(b) },
-  ];
 
   const SessionRow = (p: { s: SessionInfo }) => {
     const lp = longPress((x, y) => openMenu({ x, y }, menuFor(p.s)));
@@ -430,112 +423,6 @@ export function Sidebar(props: { variant: "full" | "drawer" }) {
     );
   };
 
-  const BotRow = (p: { b: Bot }) => {
-    const lp = longPress((x, y) => openMenu({ x, y }, botMenu(p.b)));
-    const busy = () => botBusy(p.b.id);
-    const showing = () => {
-      const f = focusedSession();
-      const info = f ? state.sessions[f]?.info : undefined;
-      return info?.kind === "chat" && info.bot_id === p.b.id;
-    };
-    return (
-      <li
-        class="srow brow"
-        classList={{ active: showing() }}
-        style={{ "--bot": botColor(p.b.color) }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          openMenu({ x: e.clientX, y: e.clientY }, botMenu(p.b));
-        }}
-        {...lp}
-        onPointerDown={(e) => {
-          lp.onPointerDown(e);
-          dragItem(e, { kind: "bot", id: p.b.id }, p.b.name);
-        }}
-      >
-        <button
-          type="button"
-          class="srow-main"
-          onClick={() => {
-            openBot(p.b.id, placement());
-            closeDrawer();
-          }}
-          onAuxClick={(e) => {
-            if (e.button !== 1) return;
-            openBot(p.b.id, placement());
-            closeDrawer();
-          }}
-          title={`${p.b.name} — ${p.b.role}`}
-        >
-          <span class="brow-av">
-            <BotAvatar bot={p.b} size={20} />
-          </span>
-          <span class="srow-title">{p.b.name}</span>
-          <Show when={p.b.permission === "auto"}>
-            <Icon name="shieldOff" size={12} class="brow-yolo" aria-label="YOLO: never asks" />
-          </Show>
-          <Show when={busy()} fallback={<span class="brow-role">{p.b.role}</span>}>
-            <Tessellate size={8} label="Working" />
-          </Show>
-        </button>
-        <button type="button" class="icon-btn sm srow-more" aria-label={`Options for ${p.b.name}`} aria-haspopup="menu" onClick={(e) => openMenu(e.currentTarget, botMenu(p.b), "bottom-end")}>
-          <Icon name="more" size={15} />
-        </button>
-      </li>
-    );
-  };
-
-  /** A scheduled task's other actions: its last run, run it now, pause it, delete it. */
-  const jobMenu = (j: Job): MenuItem[] => [
-    { label: "Edit…", icon: "pencil", onSelect: () => (openJobEditor(j), closeDrawer()) },
-    ...(j.last_session ? [{ label: "Open the last run", icon: "chat" as const, onSelect: () => (openSession(j.last_session!, placement()), closeDrawer()) }] : []),
-    { label: "Run now", icon: "play", onSelect: () => void runJobNow(j) },
-    { label: j.enabled ? "Pause" : "Resume", icon: j.enabled ? "pause" : "play", onSelect: () => void api.saveJob({ ...j, enabled: !j.enabled }).catch((e) => toastError(e)) },
-    { separator: true },
-    { label: "Delete…", icon: "trash", danger: true, onSelect: () => void deleteJob(j) },
-  ];
-
-  const JobRow = (p: { j: Job }) => {
-    const lp = longPress((x, y) => openMenu({ x, y }, jobMenu(p.j)));
-    return (
-      <li
-        class="srow"
-        classList={{ paused: !p.j.enabled }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          openMenu({ x: e.clientX, y: e.clientY }, jobMenu(p.j));
-        }}
-        {...lp}
-      >
-        <button
-          type="button"
-          class="srow-main"
-          onClick={() => {
-            openJobEditor(p.j);
-            closeDrawer();
-          }}
-          title="Edit this scheduled task"
-        >
-          <span class="srow-lead">
-            <Show when={botById(p.j.bot_id)} fallback={<Icon name="clock" size={14} />}>
-              <BotAvatar bot={botById(p.j.bot_id)} size={18} />
-            </Show>
-          </span>
-          <span class="srow-title">{p.j.name}</span>
-          <Show when={jobFailed(p.j)}>
-            <span class="srow-err" role="img" aria-label={`Last run ${p.j.last_status === "error" ? "failed" : p.j.last_status}`} title={`Last run ${p.j.last_status === "error" ? "failed" : p.j.last_status}`} />
-          </Show>
-          <Show when={jobRunning(p.j)} fallback={<span class="srow-meta">{!p.j.enabled ? (p.j.ended ? "ended" : "paused") : p.j.next_run ? relTime(p.j.next_run) : ""}</span>}>
-            <Tessellate size={8} label="Running" />
-          </Show>
-        </button>
-        <button type="button" class="icon-btn sm srow-more" aria-label={`Options for ${p.j.name}`} aria-haspopup="menu" onClick={(e) => openMenu(e.currentTarget, jobMenu(p.j), "bottom-end")}>
-          <Icon name="more" size={15} />
-        </button>
-      </li>
-    );
-  };
-
   /** The line above a section: what is in it, and a drawer's direct way to add a bot. */
   const PanelHead = (p: { text: JSX.Element; action?: JSX.Element }) => (
     <div class="sb-panel-head" classList={{ "with-action": !!p.action }}>
@@ -543,23 +430,6 @@ export function Sidebar(props: { variant: "full" | "drawer" }) {
       {p.action}
     </div>
   );
-
-  /** A group of search results. */
-  const Group = (p: { id: SidebarTab | "messages"; label: string; count?: number; children: JSX.Element }) => (
-    <section class="sb-sec sb-group" data-group={p.id}>
-      <div class="sb-sec-head">
-        <span class="sb-sec-toggle static">
-          <span>{p.label}</span>
-          <Show when={p.count}>
-            <span class="count">{p.count}</span>
-          </Show>
-        </span>
-      </div>
-      <div class="sb-sec-body">{p.children}</div>
-    </section>
-  );
-
-  const nextJob = createMemo(() => state.jobs.filter((j) => j.enabled && j.next_run).sort((a, b) => a.next_run! - b.next_run!)[0]);
 
   const ChatsPanel = () => (
     <>
@@ -610,29 +480,22 @@ export function Sidebar(props: { variant: "full" | "drawer" }) {
     </>
   );
 
-  const BotsPanel = () => (
-    <>
-      <PanelHead
-        text={plural(state.bots.length, "bot", "bots")}
-        action={props.variant === "drawer" ? (
-          <button
-            type="button"
-            class="btn btn-sm sb-panel-add"
-            aria-label="Add new bot"
-            onClick={() => {
-              closeDrawer();
-              openBotEditor();
-            }}
-          >
-            <Icon name="plus" size={14} /> Add new bot
-          </button>
-        ) : undefined}
-      />
-      <ul class="srows">
-        <For each={bots()}>{(b) => <BotRow b={b} />}</For>
-      </ul>
-    </>
-  );
+  const Extras = (p: { kind: "bots" | "jobs" | "search" }) => {
+    void extras.load();
+    return <Show when={extras.get()} fallback={<Show when={extras.error()} fallback={<p class="sb-empty" role="status">Loading…</p>}>
+      <PartError error={extras.error()} retry={extras.retry} />
+    </Show>}>{(m) => {
+      const { BotsView, JobsView, SearchView } = m();
+      const common = { closeDrawer, placement };
+      const botProps = { ...common, get bots() { return bots(); }, variant: props.variant, focusedSession, otherPlace };
+      const jobProps = { ...common, get jobs() { return jobs(); }, jobRunning, jobFailed };
+      if (p.kind === "bots") return <BotsView {...botProps} panelHead={PanelHead} />;
+      if (p.kind === "jobs") return <JobsView {...jobProps} panelHead={PanelHead} />;
+      return <SearchView {...botProps} {...jobProps} chats={chats()} channels={channels()} notes={notes()}
+        query={query()} needle={q()} hits={hits()} searching={searching()} hasMatches={tabs().some((t) => matches(t.id))}
+        focusedNote={focusedNote()} SessionRow={SessionRow} openHit={openHit} />;
+    }}</Show>;
+  };
 
   const ChannelsPanel = () => (
     <>
@@ -643,91 +506,10 @@ export function Sidebar(props: { variant: "full" | "drawer" }) {
     </>
   );
 
-  const JobsPanel = () => (
-    <>
-      <PanelHead
-        text={
-          <>
-            {plural(state.jobs.length, "scheduled task", "scheduled tasks")}
-            <Show when={nextJob()}>{(j) => <span class="sb-panel-sub"> · next {relTime(j().next_run!)}</span>}</Show>
-          </>
-        }
-      />
-      <ul class="srows">
-        <For each={jobs()}>{(j) => <JobRow j={j} />}</For>
-      </ul>
-    </>
-  );
-
   const NotesPanel = () => (
     <>
       <PanelHead text={plural(noteList().length, "note", "notes")} />
       <NotesList onPick={closeDrawer} focusedNote={focusedNote()} />
-    </>
-  );
-
-  /** Searching: every section's matches, then messages. */
-  const Results = () => (
-    <>
-      <Show when={chats().length}>
-        <Group id="chats" label="Chats" count={chats().length}>
-          <ul class="srows">
-            <For each={chats()}>{(s) => <SessionRow s={s} />}</For>
-          </ul>
-        </Group>
-      </Show>
-      <Show when={bots().length}>
-        <Group id="bots" label="Bots" count={bots().length}>
-          <ul class="srows">
-            <For each={bots()}>{(b) => <BotRow b={b} />}</For>
-          </ul>
-        </Group>
-      </Show>
-      <Show when={channels().length}>
-        <Group id="channels" label="Channels" count={channels().length}>
-          <ul class="srows">
-            <For each={channels()}>{(s) => <SessionRow s={s} />}</For>
-          </ul>
-        </Group>
-      </Show>
-      <Show when={jobs().length}>
-        <Group id="jobs" label="Scheduled" count={jobs().length}>
-          <ul class="srows">
-            <For each={jobs()}>{(j) => <JobRow j={j} />}</For>
-          </ul>
-        </Group>
-      </Show>
-      <Show when={notes().length}>
-        <Group id="notes" label="Notes" count={notes().length}>
-          <ul class="srows">
-            <For each={notes()}>{(n) => <NoteRow note={n} onPick={closeDrawer} active={focusedNote() === n.id} query={q()} />}</For>
-          </ul>
-        </Group>
-      </Show>
-      <Show when={hits()}>
-        <Group id="messages" label="Messages">
-          <Show when={!hits()!.length && !searching()}>
-            <p class="sb-empty">No messages match “{query()}”.</p>
-          </Show>
-          <ul class="hits">
-            <For each={hits()!}>
-              {(h) => (
-                <li>
-                  <button type="button" class="hit" onClick={() => openHit(h)}>
-                    <span class="hit-title">{h.session_title || "Untitled chat"}</span>
-                    <span class="hit-snippet">
-                      <Snippet text={h.snippet} query={q()} />
-                    </span>
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
-        </Group>
-      </Show>
-      <Show when={!hits() && !searching() && !tabs().some((t) => matches(t.id))}>
-        <p class="sb-empty">Nothing matches “{query()}”.</p>
-      </Show>
     </>
   );
 
@@ -866,19 +648,19 @@ export function Sidebar(props: { variant: "full" | "drawer" }) {
             </div>
           }
         >
-          <Show when={!q()} fallback={<Results />}>
+          <Show when={!q()} fallback={<Extras kind="search" />}>
             <Switch>
               <Match when={current() === "chats"}>
                 <ChatsPanel />
               </Match>
               <Match when={current() === "bots"}>
-                <BotsPanel />
+                <Extras kind="bots" />
               </Match>
               <Match when={current() === "channels"}>
                 <ChannelsPanel />
               </Match>
               <Match when={current() === "jobs"}>
-                <JobsPanel />
+                <Extras kind="jobs" />
               </Match>
               <Match when={current() === "notes"}>
                 <NotesPanel />

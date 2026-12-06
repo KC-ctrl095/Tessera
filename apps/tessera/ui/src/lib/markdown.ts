@@ -102,6 +102,7 @@ export function renderInline(tokens: Token[]): DocumentFragment {
 
 function sanitized(html: string): DocumentFragment {
   const frag = DOMPurify.sanitize(html, PURIFY);
+  if (!frag) return document.createDocumentFragment();
   // Remote (or otherwise unsafe) images lost their src: show their alt text instead of a broken image.
   for (const img of Array.from(frag.querySelectorAll("img"))) {
     if (img.getAttribute("src")) continue;

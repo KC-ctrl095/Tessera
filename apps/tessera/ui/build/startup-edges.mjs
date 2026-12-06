@@ -21,6 +21,7 @@ export const STARTUP_EDGES = {
   "src/components/chat/ModelMenu.tsx": { modes: [], reason: "The model list loads when a model picker is opened." },
   "src/components/NotificationInbox.tsx": { modes: [], reason: "Inbox overlay mounts only after the user opens the bell; the startup watcher stays counted." },
   "src/components/notes/NotesListViews.tsx": { modes: [], reason: "Sidebar Notes tab/rows after notes arrive, not an initial empty chat." },
+  "src/components/SidebarExtras.tsx": { modes: [], reason: "Bots and Scheduled rows mount only in their selected sidebar tabs (including a remembered tab); search results mount only once the reader types a query." },
   "src/lib/snippet.ts": { modes: [], reason: "Search/note previews render after the corresponding content is requested." },
   "src/lib/highlight.ts": { modes: [], reason: "Code rendering after conversation/file contents arrive; no initial empty chat code blocks." },
   "src/components/chat/RecallCard.tsx": { modes: [], reason: "First recall tool entry arrives." },

@@ -1214,6 +1214,30 @@ for row in sys.stdin:
     }
 
     #[tokio::test]
+    async fn a_full_speech_queue_turns_away_the_next_request() {
+        let f = Fake::new("");
+        let v = &f.voice;
+        let mut first = Box::pin(v.speak("Wait here.", JOE));
+        assert!(futures::poll!(&mut first).is_pending());
+        until(|| f.requests().len() == 1).await;
+        let mut waiting: Vec<_> = (0..16)
+            .map(|_| Box::pin(v.speak("Next sentence.", JOE)))
+            .collect();
+        for request in &mut waiting {
+            assert!(futures::poll!(request).is_pending());
+        }
+        let mut extra = Box::pin(v.speak("One more sentence.", JOE));
+        assert_eq!(
+            futures::poll!(&mut extra),
+            std::task::Poll::Ready(Err(Failure::Busy))
+        );
+        assert_eq!(f.requests().len(), 1);
+        drop(waiting);
+        std::fs::write(f.files.join("release"), b"").unwrap();
+        assert!(first.await.is_ok());
+    }
+
+    #[tokio::test]
     async fn piper_reuses_one_process_and_serves_requests_in_order() {
         let f = Fake::new("");
         let v = &f.voice;

@@ -13,6 +13,10 @@ run(async () => {
   // ── sidebar tabs ──
   const p = await device();
   await p.viewport(1440, 900);
+  const requests = [];
+  p.on('Network.requestWillBeSent', ({ request }) => requests.push(request.url));
+  await p.send('Network.enable');
+  const loadedExtras = () => requests.some(url => /\/SidebarExtras\.tsx(?:\?|$)/.test(url));
   await signIn(p, "Panels desktop");
   await sleep(600);
   check((await onTab(p)) === "chats", "the sidebar opens on Chats");
@@ -25,8 +29,10 @@ run(async () => {
   const geo = await p.eval(`(() => { const s = document.querySelector('.sidebar .sb-scroll').getBoundingClientRect(); const f = document.querySelector('.sidebar .sb-foot').getBoundingClientRect(); const t = document.querySelector('.sidebar .sb-tabs').getBoundingClientRect(); return { top: s.top, bottom: s.bottom, foot: f.top, tabs: t.bottom }; })()`);
   check(Math.abs(geo.bottom - geo.foot) < 2 && geo.top - geo.tabs <= 8, "the section fills the sidebar from the tabs to the footer", geo);
   check(!(await p.eval(`!!document.querySelector('.sidebar .sb-scroll .brow')`)), "bots are not under the chats");
+  check(!loadedExtras(), "the first Chats view does not request the optional sidebar rows");
   await p.click(tabSel("bots"));
-  await sleep(200);
+  await p.waitFor(`document.querySelectorAll('.sidebar .sb-scroll .brow').length === 3`);
+  check(loadedExtras(), "opening Bots requests the sidebar rows");
   check((await onTab(p)) === "bots" && (await p.eval(`document.querySelectorAll('.sidebar .sb-scroll .brow').length`)) === 3, "Bots shows the bots");
   check(await p.eval(`(() => { const r = [...document.querySelectorAll('.sidebar .brow')].find(r => r.textContent.includes('Forge')); return !!r.querySelector('.brow-yolo') && r.querySelector('.brow-yolo').innerHTML.includes('M3.5 3.5l17 17'); })()`), "a YOLO bot shows the struck-through shield, not a bolt");
   await p.shot(`${SHOTS}/panels-bots-desktop.png`, { x: 0, y: 0, width: 270, height: 900 });
@@ -47,6 +53,7 @@ run(async () => {
   await p.reload(1500);
   await p.waitFor(`document.querySelector('.sidebar .sb-tab')`);
   check((await onTab(p)) === "jobs", "the tab is remembered on this device after a reload");
+  await p.waitFor(`document.querySelector('.sidebar .sb-panel-count')?.textContent.includes('next')`);
   check(await p.eval(`document.querySelectorAll('.sidebar .sb-scroll .srow').length === 4 && document.querySelector('.sidebar .sb-panel-count').textContent.includes('next')`), "Scheduled lists the jobs and when the next one runs");
 
   // badges: due / failed job, needs-you, working

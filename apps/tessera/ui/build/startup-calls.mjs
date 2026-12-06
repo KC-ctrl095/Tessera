@@ -34,6 +34,7 @@ export const STARTUP_CALLS = {
   'src/components/chat/TileOptions.tsx': [['const ChatHelperLimits = lazy(() => ', './HelperLimits']],
   'src/components/NotificationBell.tsx': [['const NotificationInbox = lazy(() => ', './NotificationInbox']],
   'src/components/notes/NotesList.tsx': [['const views = onDemand(() => ', './NotesListViews']],
+  'src/components/Sidebar.tsx': [['const extras = onDemand(() => ', './SidebarExtras']],
   'src/components/Snippet.tsx': [['export const snippetLib = onDemand(() => ', '../lib/snippet']],
   'src/lib/voice/engines.ts': [['const { invoke } = await ', '@tauri-apps/api/core', 2], ['const { Channel, invoke } = await ', '@tauri-apps/api/core']],
   'src/components/board/WebViewSlot.tsx': [['loading ??= ', './WebView']],

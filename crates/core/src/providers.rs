@@ -326,6 +326,85 @@ pub fn codex_preset() -> ProviderConfig {
     }
 }
 
+pub(crate) fn same_origin(left: &str, right: &str) -> bool {
+    let origin = |address: &str| {
+        reqwest::Url::parse(address)
+            .ok()
+            .and_then(|url| matches!(url.scheme(), "http" | "https").then(|| url.origin()))
+    };
+    origin(left).is_some_and(|left| Some(left) == origin(right))
+}
+
+fn codex_origin(address: &str) -> bool {
+    same_origin(address, CODEX_BASE_URL)
+}
+
+#[cfg(test)]
+pub(crate) mod test_https {
+    use std::sync::Arc;
+
+    use axum::serve::Listener;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_rustls::{
+        TlsAcceptor,
+        rustls::{
+            self,
+            pki_types::{CertificateDer, PrivateKeyDer},
+        },
+    };
+
+    struct Https(TcpListener, TlsAcceptor);
+
+    impl Listener for Https {
+        type Io = tokio_rustls::server::TlsStream<TcpStream>;
+        type Addr = std::net::SocketAddr;
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            loop {
+                let (tcp, addr) = Listener::accept(&mut self.0).await;
+                if let Ok(tls) = self.1.accept(tcp).await {
+                    return (tls, addr);
+                }
+            }
+        }
+
+        fn local_addr(&self) -> std::io::Result<Self::Addr> {
+            self.0.local_addr()
+        }
+    }
+
+    pub(crate) async fn codex(app: axum::Router) -> (reqwest::Client, tokio::task::JoinHandle<()>) {
+        use crate::remote::cloudflared_download_tests::{CERT, KEY};
+        let cert = STANDARD.decode(CERT).unwrap();
+        let key = PrivateKeyDer::Pkcs8(STANDARD.decode(KEY).unwrap().into());
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![CertificateDer::from(cert.clone())], key)
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // The fixture uses the official URL but never leaves this computer.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .add_root_certificate(reqwest::Certificate::from_der(&cert).unwrap())
+            .danger_accept_invalid_hostnames(true)
+            .resolve("chatgpt.com", listener.local_addr().unwrap())
+            .build()
+            .unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(Https(listener, TlsAcceptor::from(Arc::new(config))), app)
+                .await
+                .unwrap();
+        });
+        (client, server)
+    }
+}
+
 impl Providers {
     pub fn new(http: reqwest::Client, auth: Arc<AuthStore>, configured: &[ProviderConfig]) -> Self {
         let mut list: Vec<ProviderState> = configured
@@ -1433,6 +1512,12 @@ impl Providers {
             .collect();
         match cfg.kind {
             ProviderKind::OpenaiCodex => {
+                if !codex_origin(&cfg.base_url) {
+                    return Err(LlmError::new(
+                        ErrorKind::Auth,
+                        "ChatGPT sign-in only works with the official address (https://chatgpt.com).",
+                    ));
+                }
                 let (token, account) = self
                     .auth
                     .oauth_access(&self.http, &cfg.id)
@@ -1588,6 +1673,18 @@ impl Providers {
             .expect("an unconditional request cannot be deferred"))
     }
 
+    // A request may wait for a model slot or a new access token after its prompt was built.
+    fn redact_request<'a>(&self, req: &'a LlmRequest) -> std::borrow::Cow<'a, LlmRequest> {
+        let system = crate::prompt::redact_saved(&req.system, &self.auth.secrets());
+        if system == req.system {
+            std::borrow::Cow::Borrowed(req)
+        } else {
+            let mut req = req.clone();
+            req.system = system;
+            std::borrow::Cow::Owned(req)
+        }
+    }
+
     /// The guard runs after a local slot is acquired and immediately before
     /// dispatch. A false guard releases the slot without making a request.
     pub(crate) async fn stream_tuned_if(
@@ -1720,7 +1817,8 @@ impl Providers {
                 if !ready() {
                     return Ok(None);
                 }
-                let res = llm::openai_chat::stream(&ep, req, tx, cancel).await;
+                let res =
+                    llm::openai_chat::stream(&ep, &self.redact_request(req), tx, cancel).await;
                 if local_chat(&cfg)
                     && res
                         .as_ref()
@@ -1765,7 +1863,8 @@ impl Providers {
                     limits: codex
                         .then_some(&keep as &(dyn Fn(Vec<tessera_proto::PlanLimit>) + Sync)),
                 };
-                let mut response = llm::responses::stream(&ep, req, tx, cancel).await;
+                let mut response =
+                    llm::responses::stream(&ep, &self.redact_request(req), tx, cancel).await;
                 // A plan change revokes the token mid-chat: renew it and ask
                 // again (a 401 comes before anything was streamed).
                 if codex
@@ -1777,7 +1876,8 @@ impl Providers {
                         headers: &renewed,
                         ..ep
                     };
-                    response = llm::responses::stream(&ep, req, tx, cancel).await;
+                    response =
+                        llm::responses::stream(&ep, &self.redact_request(req), tx, cancel).await;
                 }
                 if cyber == Some("daybreak_blue")
                     && response
@@ -1798,7 +1898,7 @@ impl Providers {
                     headers: &headers,
                     max_output: info.max_output,
                 };
-                llm::anthropic::stream(&ep, req, tx, cancel).await
+                llm::anthropic::stream(&ep, &self.redact_request(req), tx, cancel).await
             }
             ProviderKind::ClaudeCode => Err(claude_code_only()),
         };

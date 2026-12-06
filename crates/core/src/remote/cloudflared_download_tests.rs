@@ -7,7 +7,7 @@ use tokio_rustls::rustls::{self, pki_types::*};
 
 // Self-signed localhost certificate and TEST-ONLY key, valid through 2126.
 // This key grants no access to any real service. Never included in release builds.
-const CERT: &str = concat!(
+pub(crate) const CERT: &str = concat!(
     "MIIBkjCCATigAwIBAgIUeFiqHw7Dc+D6uNvviXiZn6XHpq8wCgYIKoZIzj0EAwIwFDESMBAG",
     "A1UEAwwJbG9jYWxob3N0MCAXDTI2MTAxMzA1MzYyMloYDzIxMjYwOTE5MDUzNjIyWjAUMRIw",
     "EAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARONpohnC5WxGZ7",
@@ -17,7 +17,7 @@ const CERT: &str = concat!(
     "KoZIzj0EAwIDSAAwRQIgAooQ3+QNDwedguopZzPAsognAgtFTV0vX3yeGC0N3pYCIQDt4Cwa",
     "6nyioWwCDiC6fwiRDtHSKNzr/wTRmAgPDcvNzQ==",
 );
-const KEY: &str = concat!(
+pub(crate) const KEY: &str = concat!(
     "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgn9bLBdKzJy7TV+h8cjeHom4N",
     "MPSyZROhL4ldHskocg+hRANCAARONpohnC5WxGZ7XaTPQ6IMHUCjnsoXaycgRbg6FI5XS9MK",
     "90UfWgGc4ANCRWS16m9VyFcav0Fz6/YhOkYagCcb",

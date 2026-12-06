@@ -4981,7 +4981,7 @@ dependencies = [
 
 [[package]]
 name = "tessera"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5012,7 +5012,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5053,7 +5053,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-background"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5063,7 +5063,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -5082,7 +5082,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5126,7 +5126,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -5136,7 +5136,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-secure"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5154,7 +5154,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5185,7 +5185,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-service"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "thiserror"

@@ -525,9 +525,9 @@ pub(crate) struct TabState {
     link: Option<Link>,
     url: String,
     network_agent: Option<(String, String)>,
+    /// Only the committed private document can use its site's admission.
     network_document_site: Option<String>,
-    /// The page shown is on a private site it was let into.
-    network_document_private: bool,
+    network_pending_site: Option<String>,
     network_navigation: u64,
     title: String,
     loading: bool,
@@ -909,7 +909,7 @@ impl Tab {
                 url,
                 network_agent,
                 network_document_site: None,
-                network_document_private: false,
+                network_pending_site: None,
                 network_navigation: 0,
                 title: String::new(),
                 loading: false,
@@ -2964,6 +2964,7 @@ impl Tab {
                     }
                     return;
                 }
+                self.network_commit(f, p["type"] == "BackForwardCacheRestore");
                 let error = f["unreachableUrl"].as_str().map(str::to_string);
                 let url = error
                     .clone()

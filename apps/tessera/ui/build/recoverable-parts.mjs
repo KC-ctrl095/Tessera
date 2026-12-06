@@ -1,6 +1,6 @@
 // Named optional chunks share one repair path. Rollup also emits the bootstrap's
 // helper URL directly, so even a URL-less failed helper import can be retried.
-const sources = { RecallCard: '/components/chat/RecallCard.tsx', Rewind: '/components/chat/Rewind.tsx', voice: '/lib/voice/conversation.ts', TileOptions: '/components/chat/TileOptions.tsx', NotesListViews: '/components/notes/NotesListViews.tsx' };
+const sources = { RecallCard: '/components/chat/RecallCard.tsx', Rewind: '/components/chat/Rewind.tsx', voice: '/lib/voice/conversation.ts', TileOptions: '/components/chat/TileOptions.tsx', NotesListViews: '/components/notes/NotesListViews.tsx', SidebarExtras: '/components/SidebarExtras.tsx' };
 export function recoverableParts() {
   let build = false, helper;
   return {

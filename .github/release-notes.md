@@ -1,3 +1,19 @@
+## What's new in 0.2.0
+
+- **Answers with visuals.** Key numbers, progress and small charts are drawn right in the answer; a custom
+  visual (a diagram, a gauge, a small widget) sits between the paragraphs it belongs to, in a sandboxed frame.
+- **A live view while the agent works.** A timeline of the agent's own notes, with what it is doing now as
+  the last row; the finished turn folds into one line.
+- **Two-way voice.** It speaks as the answer streams, later sentences come about three times faster, and the
+  microphone ends on every device when voice is switched off.
+- **A slimmer top bar on foldables**, faster start with many chats, alerts by importance, an Android assistant
+  entry.
+- **Security.** Web views ask before reaching a private-network site, and an approved private site may load
+  only from itself; a provider's saved key is removed when its address changes to another server; saved
+  passwords and keys are hidden wherever instruction files or memory enter a prompt; the HTML sanitizer is
+  updated. See `docs/SECURITY.md` for what is and is not covered.
+- Claude Code chats follow Claude Code 2.1.332; renaming a note updates the links to it; many fixes.
+
 ## Install
 
 **Linux and macOS** (server and terminal; on a Linux desktop it also offers the desktop app):

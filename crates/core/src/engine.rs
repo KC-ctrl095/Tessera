@@ -68,6 +68,8 @@ mod efficiency_tests;
 #[cfg(test)]
 mod lock_order_tests;
 #[cfg(test)]
+mod provider_tests;
+#[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -481,11 +483,6 @@ impl Engine {
     }
 
     pub async fn open(paths: Paths, opts: EngineOptions) -> Result<Self> {
-        crate::util::raise_open_files_limit();
-        paths.ensure()?;
-        let config = Config::load(&paths)?;
-        let store = Store::open(&paths.db_file())?;
-        let auth = Arc::new(AuthStore::load(paths.auth_file())?);
         // Provider credentials and prompts must never follow HTTP redirects.
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -493,6 +490,19 @@ impl Engine {
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .build()
             .context("building HTTP client")?;
+        Self::open_with_http(paths, opts, http).await
+    }
+
+    async fn open_with_http(
+        paths: Paths,
+        opts: EngineOptions,
+        http: reqwest::Client,
+    ) -> Result<Self> {
+        crate::util::raise_open_files_limit();
+        paths.ensure()?;
+        let config = Config::load(&paths)?;
+        let store = Store::open(&paths.db_file())?;
+        let auth = Arc::new(AuthStore::load(paths.auth_file())?);
         let (events, _) = broadcast::channel(memory::event_capacity());
         let providers = Providers::new(http, auth.clone(), &config.providers)
             .remembering(paths.data_dir.join("model-caps.json"), events.clone())
@@ -5207,16 +5217,25 @@ impl Inner {
             st.internal.bot_prompts.clear();
             st.prompt_helpers = Some(helpers);
         }
+        let secrets = self.redaction_secrets();
         let room = is_room(&st.info);
         let speaker = self.speaker_bot(st);
         if room {
             if let Some(p) = speaker
                 .as_ref()
-                .and_then(|b| st.internal.bot_prompts.get(&b.id))
+                .and_then(|b| st.internal.bot_prompts.get_mut(&b.id))
             {
+                *p = crate::prompt::redact_saved(p, &secrets);
                 return p.clone();
             }
-        } else if let Some(p) = &st.internal.system_prompt {
+        } else if let Some(p) = &mut st.internal.system_prompt {
+            // Saved values can change while a prompt is frozen, or between restarts.
+            let clean = crate::prompt::redact_saved(p, &secrets);
+            if clean != *p {
+                st.internal.prompt_digest = Some(prompt_digest(&clean));
+                st.internal.thinking_before = st.info.last_seq + 1;
+                *p = clean;
+            }
             return p.clone();
         }
         if st.info.private {
@@ -5319,8 +5338,8 @@ impl Inner {
             blocks.extend(self.lean_start_prompt_line(st));
         }
         blocks.extend(self.mcp_later_prompt_line(st));
-        let (mut prompt, project_findings) =
-            crate::prompt::build_scanned(&crate::prompt::PromptInputs {
+        let (mut prompt, project_findings) = crate::prompt::build_redacted(
+            &crate::prompt::PromptInputs {
                 cwd: &cwd,
                 model: &self.effective_model(st),
                 kind: st.info.kind,
@@ -5334,7 +5353,9 @@ impl Inner {
                 subagents: helpers,
                 small: !room && self.small_state(st).is_some(),
                 lean,
-            });
+            },
+            &secrets,
+        );
         // `[tuning] read_paths = false`: `read` is offered without `paths`;
         // `plan_alongside = false`: no word on when to update the plan.
         let tuning = cfg.tuning_for(&self.effective_model(st));
@@ -7606,12 +7627,16 @@ impl Inner {
         if !st.info.internal && st.prompt_helpers != Some(self.helpers_offered(st)) {
             return None;
         }
-        if is_room(&st.info) {
+        let prompt = if is_room(&st.info) {
             self.speaker_bot(st)
-                .and_then(|b| st.internal.bot_prompts.get(&b.id).cloned())
+                .and_then(|b| st.internal.bot_prompts.get(&b.id))
         } else {
-            st.internal.system_prompt.clone()
-        }
+            st.internal.system_prompt.as_ref()
+        }?;
+        Some(crate::prompt::redact_saved(
+            prompt,
+            &self.redaction_secrets(),
+        ))
     }
 
     // ---- providers & auth ---------------------------------------------------------
@@ -7654,7 +7679,7 @@ impl Inner {
                 "Claude Code isn't installed on this server. Install it, run `claude` there once to sign in, then add it here.",
             ));
         }
-        let cfg = ProviderConfig {
+        let mut cfg = ProviderConfig {
             id: id.clone(),
             name: if spec.name.trim().is_empty() {
                 id.clone()
@@ -7675,27 +7700,44 @@ impl Inner {
             },
             headers: Default::default(),
             reasoning_replay: Default::default(),
-            // Set in config.toml only: kept when the app saves the provider.
-            parallel: self
-                .providers
-                .configs()
-                .into_iter()
-                .find(|c| c.id == id)
-                .and_then(|c| c.parallel),
+            parallel: None,
         };
         let account = self.providers.claude_account(&cfg);
-        if let Some(key) = spec.api_key.filter(|k| !k.trim().is_empty()) {
-            self.auth
-                .set(
-                    &id,
-                    Credential::ApiKey {
-                        key: key.trim().to_string(),
-                    },
-                )
-                .map_err(internal)?;
+        {
+            // Compare and save together so simultaneous saves use the last address.
+            let mut config = self.config.write();
+            let previous = self.providers.configs().into_iter().find(|c| c.id == id);
+            // Set in config.toml only: kept when the app saves the provider.
+            cfg.parallel = previous.as_ref().and_then(|c| c.parallel);
+            if let Some(key) = spec.api_key.filter(|k| !k.trim().is_empty()) {
+                self.auth
+                    .set(
+                        &id,
+                        Credential::ApiKey {
+                            key: key.trim().to_string(),
+                        },
+                    )
+                    .map_err(internal)?;
+            } else if !claude
+                && previous.as_ref().is_some_and(|old| {
+                    old.base_url != cfg.base_url
+                        && !crate::providers::same_origin(&old.base_url, &cfg.base_url)
+                })
+                && self.auth.get(&id).is_some()
+            {
+                self.auth.remove(&id).map_err(internal)?;
+                let _ = self.events.send(Event::Notice {
+                    session_id: None,
+                    level: NoticeLevel::Warning,
+                    message: format!(
+                        "The saved key for `{id}` was removed because its address changed. Enter the key again, or sign in again if this provider uses sign-in."
+                    ),
+                });
+            }
+            self.providers.upsert(cfg);
+            config.providers = self.providers.persisted_configs();
+            config.save(&self.paths).map_err(internal)?;
         }
-        self.providers.upsert(cfg);
-        self.persist_providers().map_err(internal)?;
         if claude {
             // Listed once found; Tessera's tools and context come with every
             // turn of it, nothing more to set up.

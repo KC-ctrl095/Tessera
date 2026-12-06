@@ -4,6 +4,24 @@ use std::time::Duration;
 
 const CHECK_EVERY: Duration = Duration::from_secs(10 * 60);
 
+const MAX_REPLY: usize = 1_048_576;
+
+async fn usage_payload(mut reply: reqwest::Response) -> anyhow::Result<Option<serde_json::Value>> {
+    llm::check_redirect(&reply)?;
+    if !reply.status().is_success() || reply.content_length().is_some_and(|n| n > MAX_REPLY as u64)
+    {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reply.chunk().await? {
+        if chunk.len() > MAX_REPLY - bytes.len() {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
 impl Providers {
     /// Shared by Usage and the periodic check. Reserve before doing I/O,
     /// including failures, so multiple devices cannot cause a request storm.
@@ -40,6 +58,9 @@ impl Providers {
     }
 
     async fn recheck_chatgpt_plan(&self, cfg: &ProviderConfig) -> anyhow::Result<()> {
+        if !codex_origin(&cfg.base_url) {
+            return Ok(());
+        }
         let (mut token, mut account) = self.auth.oauth_access(&self.http, &cfg.id).await?;
         let base = cfg.base_url.trim_end_matches('/');
         // Codex backend-client/src/client/rate_limit_resets.rs, rate_limit_status_url.
@@ -71,11 +92,9 @@ impl Providers {
             (token, account) = (access, account_id);
             reply = get(&token, account.as_deref()).await?;
         }
-        llm::check_redirect(&reply)?;
-        if !reply.status().is_success() || reply.content_length().is_some_and(|n| n > 1_048_576) {
+        let Some(payload) = usage_payload(reply).await? else {
             return Ok(());
-        }
-        let payload: serde_json::Value = reply.json().await?;
+        };
         // A logout, new sign-in or endpoint change while awaiting this reply
         // must not apply the previous account's plan or limits.
         if !matches!(self.auth.get(&cfg.id), Some(Credential::Oauth { access, account_id, .. }) if access == token && account_id == account)
@@ -137,6 +156,82 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
+    async fn an_alternate_address_is_not_used_for_chatgpt_sign_in() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().fallback({
+            let calls = calls.clone();
+            move || async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"plan_type":"plus"}))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = codex_preset();
+        cfg.base_url = format!(
+            "http://{}/backend-api/codex",
+            listener.local_addr().unwrap()
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Arc::new(AuthStore::load(dir.path().join("auth.json")).unwrap());
+        auth.set(
+            &cfg.id,
+            Credential::Oauth {
+                access: "only-a-fixture".into(),
+                refresh: String::new(),
+                expires: u64::MAX,
+                account_id: Some("fixture-account".into()),
+                email: None,
+            },
+        )
+        .unwrap();
+        let providers = Providers::new(reqwest::Client::new(), auth, std::slice::from_ref(&cfg));
+        providers.recheck_chatgpt_plans().await;
+        let Err(error) = providers.headers(&cfg, "chat").await else {
+            panic!("the alternate address was accepted");
+        };
+        assert_eq!(error.kind, ErrorKind::Auth);
+        assert!(error.to_string().contains("official address"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(providers.headers(&codex_preset(), "chat").await.is_ok());
+        assert!(codex_origin("https://CHATGPT.com:443/a/different/path"));
+        assert!(!codex_origin("http://chatgpt.com"));
+        assert!(!codex_origin("https://chatgpt.com:8443"));
+        assert!(!codex_origin("https://chatgpt.com.example.org"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn usage_reads_at_most_one_megabyte_without_a_length_header() {
+        use axum::body::{Body, Bytes};
+        let app = Router::new().route(
+            "/{tail}",
+            get(
+                |axum::extract::Path(tail): axum::extract::Path<usize>| async move {
+                    let start = Bytes::from_static(br#"{"plan_type":"plus"}"#);
+                    let space = Bytes::from(vec![b' '; MAX_REPLY - start.len()]);
+                    Body::from_stream(futures::stream::iter(
+                        [start, space, Bytes::from(vec![b' '; tail])]
+                            .into_iter()
+                            .map(Ok::<_, std::io::Error>),
+                    ))
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = reqwest::Client::new();
+        for extra in [0, 1] {
+            let response = http.get(format!("{base}/{extra}")).send().await.unwrap();
+            assert_eq!(response.content_length(), None);
+            let result = usage_payload(response).await.unwrap();
+            assert_eq!(result, (extra == 0).then(|| json!({"plan_type":"plus"})));
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn checks_coalesce_are_throttled_even_on_failure_and_follow_plans() {
         let calls = Arc::new(AtomicUsize::new(0));
         let plan = Arc::new(Mutex::new("pro".to_string()));
@@ -160,14 +255,9 @@ mod tests {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (http, server) = test_https::codex(app).await;
         let mut cfg = codex_preset();
-        cfg.base_url = format!(
-            "http://{}/backend-api/codex",
-            listener.local_addr().unwrap()
-        );
         cfg.discover = false;
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let dir = tempfile::tempdir().unwrap();
         let auth = Arc::new(AuthStore::load(dir.path().join("auth.json")).unwrap());
         auth.set(
@@ -188,7 +278,7 @@ mod tests {
                 crate::pricing::follow_plan(&mut sub.lock(), ProviderKind::OpenaiCodex, plan, 0);
             }
         }));
-        let providers = Providers::new(reqwest::Client::new(), auth.clone(), &[cfg]);
+        let providers = Providers::new(http, auth.clone(), &[cfg]);
         futures::future::join_all((0..9).map(|_| providers.recheck_chatgpt_plans())).await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(sub.lock().monthly_usd, Some(200.0));
@@ -265,17 +355,14 @@ mod tests {
                 "/oauth/token",
                 post(|| async { Json(json!({"access_token": "renewed", "refresh_token": "next"})) }),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (http, server) = test_https::codex(app).await;
         let mut cfg = codex_preset();
-        cfg.base_url = format!("{origin}/backend-api/codex");
         cfg.discover = false;
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let dir = tempfile::tempdir().unwrap();
         let auth = Arc::new(
             AuthStore::load(dir.path().join("auth.json"))
                 .unwrap()
-                .with_token_base(&origin),
+                .with_token_base("https://chatgpt.com"),
         );
         auth.set(
             CODEX_PROVIDER,
@@ -301,7 +388,7 @@ mod tests {
                 crate::pricing::follow_plan(&mut sub.lock(), ProviderKind::OpenaiCodex, plan, 0);
             }
         }));
-        let providers = Providers::new(reqwest::Client::new(), auth.clone(), &[cfg]);
+        let providers = Providers::new(http, auth.clone(), &[cfg]);
         providers.recheck_chatgpt_plans().await;
         assert_eq!(sub.lock().plan.as_deref(), Some("Plus"));
         assert_eq!(sub.lock().monthly_usd, Some(20.0));

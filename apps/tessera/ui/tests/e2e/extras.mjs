@@ -72,10 +72,11 @@ run(async () => {
       await p.shot(`${SHOTS}/extras-restarted-${label}-${theme}.png`);
       // web search keys
       await p.eval(`__mod('lib/ui.ts').then(m => m.openSettings('search'))`);
-      await sleep(900);
-      // Backup search keys are under Web & voice's More.
-      await p.eval(`[...document.querySelectorAll('.settings-body .disclosure')].find(d => /backup search keys/.test(d.textContent))?.click()`);
-      await sleep(300);
+      // The settings tab and its backup search keys load on demand.
+      const backupKeys = '.settings-body .search-keys-card .disclosure';
+      await p.waitFor(`document.querySelector(${JSON.stringify(backupKeys)})`);
+      await p.click(backupKeys);
+      await p.waitFor(`document.querySelector('input[aria-label="Brave Search API key"]')`);
       await p.eval(`document.querySelector('.search-key')?.scrollIntoView({ block: 'center' })`);
       await p.shot(`${SHOTS}/extras-search-keys-${label}-${theme}.png`);
       if (theme === "dark") {

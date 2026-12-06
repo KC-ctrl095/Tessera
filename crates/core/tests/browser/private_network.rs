@@ -6,7 +6,92 @@ async fn fixture(script: Vec<Reply>, port: u16) -> Harness {
     harness_with_mock(mock, 100_000, "").await
 }
 
-/// Only a throwaway fixture on X3's allocated port. No public or LAN hosts.
+/// Only throwaway fixtures on loopback.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_private_page_needs_separate_approval_for_a_redirected_script() {
+    if !have_browser() {
+        return;
+    }
+    let other = "http://127.0.0.1:18462";
+    let first = "http://127.0.0.1:18461";
+    let page = Router::new()
+        .route(
+            "/",
+            get(|| async { axum::response::Html("<p>Notes</p><script src='/notes.js'></script>") }),
+        )
+        .route(
+            "/notes.js",
+            get(|| async {
+                axum::response::Redirect::temporary("http://127.0.0.1:18462/notes.js")
+            }),
+        );
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let script = Router::new().route(
+        "/notes.js",
+        get(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            async {
+                (
+                    [("content-type", "text/javascript")],
+                    "document.body.append('More notes')",
+                )
+            }
+        }),
+    );
+    let mut servers = Vec::new();
+    for (port, app) in [(18461, page), (18462, script)] {
+        let l = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        servers.push(tokio::spawn(
+            async move { axum::serve(l, app).await.unwrap() },
+        ));
+    }
+    for allow_other in [false, true] {
+        let h = fixture(
+            vec![
+                browser_call(serde_json::json!({"action":"open","url":first})),
+                Reply::Text("done".into()),
+            ],
+            if allow_other { 18464 } else { 18463 },
+        )
+        .await;
+        let s = h.session().await;
+        let seen = approver(&h, move |request| {
+            if request.arguments["site"] == other && !allow_other {
+                ApprovalDecision::Deny
+            } else {
+                ApprovalDecision::AllowSession
+            }
+        });
+        h.send(&s.id, "open the notes").await;
+        h.settle(&s.id).await;
+        let results = tool_results(&h.entries(&s.id).await);
+        assert!(
+            !results[0].1 && results[0].2.contains("Notes"),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[0].2.contains("More notes"),
+            allow_other,
+            "{results:?}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), usize::from(allow_other));
+        let sites: Vec<_> = seen
+            .lock()
+            .iter()
+            .filter_map(|r| r.arguments["site"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(sites, [first, other]);
+        h.engine.shutdown().await;
+    }
+    for server in servers {
+        server.abort();
+        let _ = server.await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn agent_private_sites_follow_chat_modes_and_exact_site_grants() {
     if !have_browser() {

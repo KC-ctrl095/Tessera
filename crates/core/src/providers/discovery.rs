@@ -171,9 +171,7 @@ mod tests {
                 else { (axum::http::StatusCode::OK, Json(json!({"models":[{"slug":"new-release","context_window":100000}]}))) }
             }
         }}));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (http, task) = test_https::codex(app).await;
         let dir = tempfile::tempdir().unwrap();
         let auth = Arc::new(AuthStore::load(dir.path().join("auth.json")).unwrap());
         let sign_in = |value: &str| {
@@ -190,7 +188,7 @@ mod tests {
             .unwrap()
         };
         sign_in("fixture-one");
-        let mut config = cfg(ProviderKind::OpenaiCodex, url);
+        let mut config = cfg(ProviderKind::OpenaiCodex, "https://chatgpt.com".into());
         config.models = codex_preset().models;
         config.models.push(ModelConfig {
             id: "manual-choice".into(),
@@ -202,7 +200,7 @@ mod tests {
             price: None,
             fast: None,
         });
-        let providers = Providers::new(reqwest::Client::new(), auth.clone(), &[config]);
+        let providers = Providers::new(http, auth.clone(), &[config]);
         let results =
             futures::future::join_all((0..9).map(|_| providers.discover(Some("fixture")))).await;
         assert!(results.iter().all(Vec::is_empty));

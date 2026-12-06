@@ -69,20 +69,22 @@ impl Speaker {
         });
         let (reply, result) = oneshot::channel();
         let deadline = Instant::now() + limit;
-        timeout_at(deadline, async {
-            queue
-                .send(Request {
-                    speech,
-                    limit,
-                    deadline,
-                    reply,
-                })
-                .await
-                .map_err(|_| stopped())?;
-            result.await.map_err(|_| stopped())?
-        })
-        .await
-        .map_err(|_| late())?
+        // Waiting for a slot would let callers pile up outside the queue.
+        queue
+            .try_send(Request {
+                speech,
+                limit,
+                deadline,
+                reply,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => Failure::Busy,
+                mpsc::error::TrySendError::Closed(_) => stopped(),
+            })?;
+        timeout_at(deadline, result)
+            .await
+            .map_err(|_| late())?
+            .map_err(|_| stopped())?
     }
 }
 

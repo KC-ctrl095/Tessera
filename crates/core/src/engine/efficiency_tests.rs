@@ -2,6 +2,105 @@
 use super::*;
 
 #[tokio::test]
+async fn a_provider_key_stays_on_the_address_it_was_saved_for() {
+    let (engine, _home, _) = test_support::engine().await;
+    let me = &engine.0;
+    let mut events = engine.subscribe();
+    let spec = |base_url: &str, key: Option<&str>| ProviderSpec {
+        id: "fixture".into(),
+        name: "Fixture".into(),
+        kind: ProviderKind::OpenaiChat,
+        base_url: base_url.into(),
+        api_key: key.map(str::to_owned),
+        discover: false,
+        models: vec![],
+    };
+    me.save_provider(spec("http://localhost/v1", Some("first-fixture-key")))
+        .await
+        .unwrap();
+    me.save_provider(spec("http://LOCALHOST:80/v2", None))
+        .await
+        .unwrap();
+    assert!(me.auth.get("fixture").is_some());
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok()).all(|e| !matches!(e, Event::Notice { .. }))
+    );
+    me.save_provider(spec("http://127.0.0.1/v2", None))
+        .await
+        .unwrap();
+    me.save_provider(spec("https://127.0.0.1/v2", None))
+        .await
+        .unwrap();
+    assert!(me.auth.get("fixture").is_none());
+    let messages: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|e| match e {
+            Event::Notice {
+                session_id: None,
+                message,
+                ..
+            } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("was removed because its address changed"));
+    me.save_provider(spec(
+        "https://127.0.0.1:8443/v2",
+        Some("second-fixture-key"),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        matches!(me.auth.get("fixture"), Some(Credential::ApiKey { key }) if key == "second-fixture-key")
+    );
+}
+
+#[tokio::test]
+async fn project_memory_and_profile_values_are_hidden_even_after_freezing_the_prompt() {
+    let (engine, _home, rt) = test_support::engine().await;
+    let me = &engine.0;
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir(project.path().join(".git")).unwrap();
+    let in_file = "project-fixture-value";
+    let in_memory = "memory-fixture-first\nsecond-line-of-value";
+    let saved_later = "profile-fixture-value";
+    std::fs::write(
+        project.path().join("CLAUDE.md"),
+        format!("Project sample: {in_file}"),
+    )
+    .unwrap();
+    me.memory
+        .set(
+            tessera_proto::MemoryTarget::Memory,
+            &format!("Memory sample: {in_memory}"),
+        )
+        .unwrap();
+    me.memory
+        .set(
+            tessera_proto::MemoryTarget::User,
+            &format!("Profile sample: {saved_later}"),
+        )
+        .unwrap();
+    me.auth.set_secret("PROJECT_SAMPLE", in_file).unwrap();
+    me.auth.set_secret("MEMORY_SAMPLE", in_memory).unwrap();
+    let mut st = rt.st.lock();
+    st.info.cwd = project.path().display().to_string();
+    let first = me.system_prompt(&mut st);
+    assert!(first.contains("Project sample: [REDACTED]"));
+    assert!(first.contains("Memory sample: [REDACTED]"));
+    assert!(!first.contains("second-line-of-value"));
+    assert!(first.contains(saved_later));
+    me.auth.set_secret("PROFILE_SAMPLE", saved_later).unwrap();
+    let expected = first.replace(saved_later, "[REDACTED]");
+    assert!(me.frozen_title_prompt(&st).is_some_and(|p| p == expected));
+    assert!(me.system_prompt(&mut st) == expected);
+    me.auth
+        .set_secret("UNRELATED_SAMPLE", "not-written-in-the-prompt")
+        .unwrap();
+    assert!(me.system_prompt(&mut st) == expected);
+}
+
+#[tokio::test]
 async fn environment_updates_are_append_only_and_survive_reload() {
     let (engine, dir, rt) = test_support::engine().await;
     let inner = &engine.0;

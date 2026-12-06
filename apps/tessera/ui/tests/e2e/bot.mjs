@@ -9,6 +9,8 @@ run(async () => {
       await p.viewport(w, h, !!m, m ? 2 : 1);
       await sleep(250);
       await p.eval(`__mod('lib/ui.ts').then(m => m.openBotEditor('bot_nova01'))`);
+      // The editor's form is a part loaded on first use: wait for it, then let its layout settle.
+      await p.waitFor(`document.querySelector('.be-form')`, 20000);
       await sleep(1300);
       const g = await p.eval(`(() => {
         const r = (s) => { const e = document.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height), b: Math.round(b.bottom) }; };

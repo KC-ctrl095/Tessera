@@ -961,7 +961,7 @@ impl Drop for Supervisor {
 }
 
 #[cfg(test)]
-mod cloudflared_download_tests;
+pub(crate) mod cloudflared_download_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

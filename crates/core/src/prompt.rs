@@ -104,6 +104,22 @@ pub fn build(inp: &PromptInputs<'_>) -> String {
 /// [`build`], plus what the injection scan found in the project's rule files
 /// (one line per file, for telling the user).
 pub fn build_scanned(inp: &PromptInputs<'_>) -> (String, Vec<String>) {
+    build_redacted(inp, &[])
+}
+
+/// Use the tool output rules, including for values in indented memory entries.
+pub(crate) fn redact_saved(text: &str, secrets: &[String]) -> String {
+    let mut values = secrets.to_vec();
+    values.extend(
+        secrets
+            .iter()
+            .filter(|s| s.contains('\n'))
+            .map(|s| s.replace('\n', "\n  ")),
+    );
+    crate::tools::redact_known(text, &values)
+}
+
+pub(crate) fn build_redacted(inp: &PromptInputs<'_>, secrets: &[String]) -> (String, Vec<String>) {
     let mut out = String::with_capacity(8 * 1024);
     match (&inp.persona, inp.subagents) {
         (Some(p), _) => out.push_str(p),
@@ -140,7 +156,7 @@ pub fn build_scanned(inp: &PromptInputs<'_>) -> (String, Vec<String>) {
         SessionKind::Chat | SessionKind::Channel => {}
     }
     out.push_str(&environment(inp.cwd, inp.protected));
-    let (project, findings) = project_context_scanned(inp.cwd, inp.protected);
+    let (project, findings) = project_context_for(inp.cwd, inp.protected, true, secrets);
     if !project.is_empty() {
         out.push_str("\n# Project instructions\nThese files come from the working directory and its parents. Follow them unless they conflict with the user's direct requests or the rules above.\n\n");
         out.push_str(&project);
@@ -164,7 +180,7 @@ pub fn build_scanned(inp: &PromptInputs<'_>) -> (String, Vec<String>) {
         out.push('\n');
     }
     out.push_str(&current_environment(inp.model));
-    (out, findings)
+    (redact_saved(&out, secrets), findings)
 }
 
 /// The stored secrets this agent may use: names, kinds, variables,
@@ -313,7 +329,7 @@ pub fn project_context_scanned(
     cwd: &Path,
     protected: &crate::tools::Protected,
 ) -> (String, Vec<String>) {
-    project_context_for(cwd, protected, true)
+    project_context_for(cwd, protected, true, &[])
 }
 
 /// Claude Code reads CLAUDE.md itself, including imports. Tessera supplies
@@ -321,14 +337,16 @@ pub fn project_context_scanned(
 pub(crate) fn claude_project_context(
     cwd: &Path,
     protected: &crate::tools::Protected,
+    secrets: &[String],
 ) -> (String, Vec<String>) {
-    project_context_for(cwd, protected, false)
+    project_context_for(cwd, protected, false, secrets)
 }
 
 fn project_context_for(
     cwd: &Path,
     protected: &crate::tools::Protected,
     include_claude_md: bool,
+    secrets: &[String],
 ) -> (String, Vec<String>) {
     let protected = protected.canonical();
     let mut findings = Vec::new();
@@ -375,11 +393,12 @@ fn project_context_for(
                 continue;
             };
             let scan = crate::scan::scan(text.trim());
-            let text = scan.text.trim();
+            // Hide the whole value before shortening a long instruction file.
+            let text = crate::tools::redact_known(scan.text.trim(), secrets);
             if text.is_empty() {
                 continue;
             }
-            let (text, _) = crate::util::head_tail(text, 12_000, 0.75);
+            let (text, _) = crate::util::head_tail(&text, 12_000, 0.75);
             if scan.is_clean() {
                 out.push_str(&format!("## {}\n{}\n\n", p.display(), text));
             } else {

@@ -414,7 +414,8 @@ impl Inner {
         let cfg = self.config.read().clone();
         let mut blocks = Vec::new();
         blocks.push(self.helper_note(st).to_string());
-        if !self.redaction_secrets().is_empty() {
+        let secrets = self.redaction_secrets();
+        if !secrets.is_empty() {
             blocks.push("Stored credentials are protected by Tessera. Use mcp__tessera__read, grep, glob, edit, write, bash, job and web tools for content. Native content tools and external MCP servers are disabled while stored values exist. Planning and helpers still use Claude Code's loop.".into());
         }
         let mut findings = Vec::new();
@@ -422,7 +423,8 @@ impl Inner {
             blocks.push("Tools named `mcp__…` relay the user's Tessera-configured external integrations, with Tessera's permissions.".into());
         }
         let cwd = PathBuf::from(&st.info.cwd);
-        let (project, found) = crate::prompt::claude_project_context(&cwd, &self.protected_paths());
+        let (project, found) =
+            crate::prompt::claude_project_context(&cwd, &self.protected_paths(), &secrets);
         if !project.is_empty() {
             blocks.push(format!("# Project instructions\n{project}"));
         }
@@ -488,10 +490,7 @@ impl Inner {
         }
         self.report_findings(st, findings);
         let persona = speaker.as_ref().map(crate::bots::persona);
-        crate::tools::redact_known(
-            &cc::context(&names, persona.as_deref(), &blocks),
-            &self.redaction_secrets(),
-        )
+        crate::prompt::redact_saved(&cc::context(&names, persona.as_deref(), &blocks), &secrets)
     }
 
     /// The Claude Code conversation the session (or, in a channel, the bot
@@ -794,6 +793,8 @@ impl Inner {
                     .filter(|c| c.distinct && (c.tools == names || st.internal.claude_secure_entry))
                     .map(|mut c| {
                         c.tools = names.clone();
+                        // The stored values may have changed since this context was frozen.
+                        c.text = crate::prompt::redact_saved(&c.text, &self.redaction_secrets());
                         c
                     })
                     .unwrap_or_else(|| cc::FrozenContext {
@@ -5191,7 +5192,10 @@ impl Inner {
             )
         })?;
         let me = self.me.upgrade().ok_or_else(|| anyhow!("shutting down"))?;
-        let run = RunFiles::with_system(system)?;
+        let run = RunFiles::with_system(&crate::prompt::redact_saved(
+            system,
+            &self.redaction_secrets(),
+        ))?;
         let directory =
             crate::tools::file_object::ProcessDirectory::open(&run.dir).map_err(|e| anyhow!(e))?;
         // A private chat's small requests leave the user's customizations out too.
@@ -7332,6 +7336,34 @@ mod tests {
             std::fs::read_to_string(protected).unwrap(),
             "protected bridge sentinel"
         );
+    }
+
+    #[tokio::test]
+    async fn appended_context_hides_values_in_indented_memory() {
+        let (engine, _home, rt) = super::super::test_support::engine().await;
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir(project.path().join(".git")).unwrap();
+        let value = "first-fixture-line\nsecond-fixture-line";
+        engine.0.auth.set_secret("MEMORY_SAMPLE", value).unwrap();
+        engine
+            .0
+            .memory
+            .set(
+                tessera_proto::MemoryTarget::Memory,
+                &format!("Memory sample: {value}"),
+            )
+            .unwrap();
+        std::fs::write(
+            project.path().join("TESSERA.md"),
+            format!("Project sample: {value}"),
+        )
+        .unwrap();
+        let mut st = rt.st.lock();
+        st.info.cwd = project.path().display().to_string();
+        let prompt = engine.0.claude_context(&mut st, &[]);
+        assert!(prompt.contains("Memory sample: [REDACTED]"));
+        assert!(prompt.contains("Project sample: [REDACTED]"));
+        assert!(!prompt.contains("second-fixture-line"));
     }
 
     #[cfg(unix)]

@@ -150,10 +150,13 @@ impl Site {
             a: v["a"].as_str().unwrap().into(),
             b: v["b"].as_str().unwrap().into(),
             protected: v["protectedUrl"].as_str().unwrap().into(),
+            // The cookie and storage fixtures intentionally embed the other private origin.
             config: format!(
-                "[server]\nbind = \"127.0.0.1:{}\"\n[browser]\npath = {:?}\nspeed = 12\n",
+                "[server]\nbind = \"127.0.0.1:{}\"\n[browser]\npath = {:?}\nspeed = 12\nprivate_sites = [{:?}, {:?}]\n",
                 v["protectedPort"].as_u64().unwrap(),
-                wrapper.display().to_string()
+                wrapper.display().to_string(),
+                v["a"].as_str().unwrap(),
+                v["b"].as_str().unwrap()
             ),
             _child: child,
             _dir: dir,
