@@ -425,18 +425,33 @@ pub use launcher::entry as directory_launcher_entry;
 fn directory_launcher() -> PathBuf {
     let exe = std::env::current_exe().expect("the running executable has a path");
     #[cfg(debug_assertions)]
-    if exe.parent().is_some_and(|p| p.ends_with("deps")) {
-        if let Some(cli) = std::env::var_os("TESSERA_TEST_LAUNCHER_EXE") {
-            return PathBuf::from(cli);
-        }
-        return exe
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("examples/sandbox_launcher");
+    if let Some(companion) = test_companion(&exe) {
+        return companion;
     }
     exe
+}
+
+/// The companion launcher of a test harness. Cargo names a harness
+/// `<crate>-<16 hex digits>` and keeps it in `<profile>/deps` (through 1.99)
+/// or `<profile>/build/<crate>/<hash>/out` (from 1.100): the companion is the
+/// example in the nearest folder above the harness that has one.
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn test_companion(exe: &Path) -> Option<PathBuf> {
+    let (_, hash) = exe.file_name()?.to_str()?.rsplit_once('-')?;
+    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if let Some(cli) = std::env::var_os("TESSERA_TEST_LAUNCHER_EXE") {
+        return Some(PathBuf::from(cli));
+    }
+    let built = exe
+        .ancestors()
+        .skip(1)
+        .take(6)
+        .map(|dir| dir.join("examples/sandbox_launcher"))
+        .find(|p| p.is_file());
+    // Not built yet: name where Cargo puts it, so the launch fails plainly.
+    built.or_else(|| Some(exe.parent()?.parent()?.join("examples/sandbox_launcher")))
 }
 /// How a launch whose working folder is held open enters it
 /// ([`Prepared::directory_entry`]).

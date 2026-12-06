@@ -15,7 +15,7 @@ function fixture() {
     need: (p, key) => p[key], notFound: (message) => new Error(message),
     badRequest: (message) => new Error(message),
     sendJson: (_res, status, body) => ({ status, body }),
-    boardDocument: (html) => html, BOARD_CSP_HEADER: "fixture policy",
+    boardDocument: (html) => html, boardCspHeader: () => "fixture policy", boardLook: () => undefined, PORT: 0,
   });
   const issuer = source.slice(source.indexOf("  board_link(p) {"), source.indexOf("  board_fetch() {"));
   const link = vm.runInContext(`({${issuer}}).board_link`, context);
@@ -26,7 +26,7 @@ function fixture() {
     const url = new URL(path, "http://fixture.invalid");
     let status;
     const res = { writeHead: (code) => { status = code; }, end: (body) => ({ status, body }) };
-    return serve({ method: "GET" }, res, url.pathname, url);
+    return serve({ method: "GET", headers: { host: url.host } }, res, url.pathname, url);
   };
   const board = { id: "wb_fixture", version: 1, content: { type: "html", html: "first revision" } };
   state.boards.set(board.id, board);
@@ -72,7 +72,7 @@ test("browser frame URLs ask the authenticated connection for a fresh opaque pat
     backend: { sameOrigin: true }, location: { origin: "http://fixture.invalid" },
     withQuery: (url, params) => { const u = new URL(url); for (const [key, value] of Object.entries(params)) u.searchParams.set(key, value); return u.toString(); },
   });
-  const src = vm.runInContext(`(async function(b) { ${body} })`, context);
+  const src = vm.runInContext(`(async function(b, look) { ${body} })`, context);
   const first = await src({ id: "wb_fixture", version: 1 });
   const second = await src({ id: "wb_fixture", version: 2 });
   assert.equal(calls, 2);

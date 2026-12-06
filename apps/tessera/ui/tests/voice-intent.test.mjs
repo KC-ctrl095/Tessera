@@ -11,7 +11,11 @@ writeFileSync(join(scratch, 'voice.mjs'), ts.transpileModule(source, { compilerO
 const { startRecording: recording, voiceError } = await import(join(scratch, 'voice.mjs'));
 let stopped, contexts, processor, closed;
 const globals = new Map(['window', 'navigator', 'AudioContext', 'MediaRecorder'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
-const stream = () => ({ getTracks: () => [{ stop() { stopped++; } }] });
+// A track as the recorder uses it: it listens for the microphone ending and stops listening on release.
+const stream = () => {
+  const tracks = [{ stop() { stopped++; }, addEventListener() {}, removeEventListener() {} }];
+  return { getTracks: () => tracks, getAudioTracks: () => tracks };
+};
 function environment(getUserMedia = async () => stream()) {
   stopped = contexts = closed = 0; processor = undefined;
   globalThis.window = {};
