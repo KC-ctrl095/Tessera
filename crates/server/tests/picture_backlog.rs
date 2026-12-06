@@ -14,6 +14,24 @@ async fn report(engine: &Engine) -> MemoryReport {
 #[tokio::test]
 async fn pictures_are_references_for_new_readers_and_old_readers_still_resync() {
     let dir = tempfile::tempdir().unwrap();
+    // A chat needs a model to be created with; nothing here ever asks it anything.
+    std::fs::write(
+        dir.path().join("config.toml"),
+        r#"
+default_model = "mock/m"
+[[provider]]
+id = "mock"
+name = "Local test model"
+kind = "openai_chat"
+base_url = "http://127.0.0.1:9/v1"
+discover = false
+[[provider.models]]
+id = "m"
+context_window = 100000
+max_output = 2000
+"#,
+    )
+    .unwrap();
     let engine = Engine::open(Paths::at(dir.path()), Default::default())
         .await
         .unwrap();
