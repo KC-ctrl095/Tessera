@@ -59,8 +59,8 @@ jobs:
         include:
           - { asset: linux-x86_64, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
           - { asset: linux-aarch64, os: ubuntu-24.04, target: aarch64-unknown-linux-gnu }
-          - { asset: macos-aarch64, os: macos-14, target: aarch64-apple-darwin, optional: true }
-          - { asset: macos-x86_64, os: macos-14, target: x86_64-apple-darwin, optional: true }
+          - { asset: macos-aarch64, os: macos-latest, target: aarch64-apple-darwin, optional: true }
+          - { asset: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin, optional: true }
     runs-on: ${{ matrix.os }}
     # The macOS builds are new: one failing doesn't hold up the release (the
     # installer builds from source where there is no ready-made build).
@@ -284,6 +284,10 @@ jobs:
   publish:
     name: Publish the release
     needs: [check, cli, desktop, windows, android]
+    # An optional macOS build that GitHub cancels (a retired runner image did that to v0.2.0) must
+    # not skip publishing: the required builds are named here, and the completeness check below
+    # still refuses a release that lacks a required download.
+    if: ${{ always() && needs.check.result == 'success' && needs.desktop.result == 'success' && needs.windows.result == 'success' && needs.android.result == 'success' && needs.cli.result != 'failure' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
