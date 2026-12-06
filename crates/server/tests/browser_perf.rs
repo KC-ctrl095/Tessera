@@ -36,6 +36,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
+#[cfg(target_os = "linux")]
+#[path = "browser_perf/public.rs"]
+mod public;
+
 // ---- the page ---------------------------------------------------------------
 
 /// A long article. A bar of 2 × 24 black/white cells in the top left corner

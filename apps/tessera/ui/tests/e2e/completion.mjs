@@ -10,7 +10,7 @@ run(async () => {
     {kind:'user',text:'Check it'}, {kind:'assistant',text:'The answer stands.'},
     {kind:'assistant',text:'Internal acknowledgement',author:'harness:completion'}]}}))`);
   const meaningful = await p.eval(`__mod('lib/store.ts').then(m => m.call({method:'mock_session',params:{title:'Meaningful checkmark',entries:[{kind:'user',text:'Check it'},{kind:'assistant',text:'✓ Tests pass'}]}}))`);
-  const legacyLive = await p.eval(`__mod('lib/store.ts').then(m => m.call({method:'mock_session',params:{title:'Legacy live check',entries:[
+  const legacyLive = await p.eval(`__mod('lib/store.ts').then(m => m.call({method:'mock_session',params:{title:'Legacy live check',legacy_history:true,entries:[
     {kind:'user',text:'Check it'},
     {kind:'user',text:'[Completion check] Independent work remains',author:'harness'}]}}))`);
   await p.eval(`__mod('lib/store.ts').then(m=>m.call({method:'send_notification',params:{title:'Done ✓',body:'Old queued protocol',delay_secs:7200}}))`);
@@ -63,6 +63,8 @@ run(async () => {
       // successive deltas without committing any assistant entry.
       await p.eval(`__mod('lib/workspace.ts').then(m=>m.openSession('${legacyLive.id}',{pane:m.workspace.focused()}))`);
       await p.waitFor(`document.querySelector('.pane.focused .transcript')`,6000);
+      const oldCheck = await p.eval(`__mod('lib/store.ts').then(m => m.state.sessions['${legacyLive.id}']?.entries.at(-1)?.author)`);
+      check(oldCheck === 'harness', `${name}-${theme}: old-server history still carries the check that introduces the stream`, oldCheck);
       for (const [prefix,suffix] of [['✓',' Tests passed'],['D','one with the repair'],['Ch','ecked the files'],['','Still failing']]) {
         await p.eval(`__mod('lib/store.ts').then(m=>{m.applyEvent({type:'stream_started',session_id:'${legacyLive.id}',model:'mock/m',after_seq:m.state.sessions['${legacyLive.id}'].info.last_seq});m.applyEvent({type:'stream_delta',session_id:'${legacyLive.id}',delta:{part:'text',index:0,text:${JSON.stringify(prefix)}}});})`);
         await sleep(100);

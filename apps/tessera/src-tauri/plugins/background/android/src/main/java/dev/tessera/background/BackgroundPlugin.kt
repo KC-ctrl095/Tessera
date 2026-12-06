@@ -70,6 +70,7 @@ class PullArgs {
 @InvokeArg
 class WakeArgs {
   var at: Long = 0
+  var test: Boolean = false
 }
 
 @InvokeArg
@@ -95,6 +96,9 @@ class KeepAliveArgs {
   var run: Boolean = false
   var eager: Boolean = false
 }
+
+@InvokeArg
+class TestCompleteArgs { var at: Long = 0 }
 
 /** A rect of the web view in CSS pixels, in a viewport this big. */
 @InvokeArg
@@ -154,6 +158,26 @@ class BackgroundPlugin(private val activity: Activity) : Plugin(activity) {
   /** Rust wants the connection kept alive once the app leaves the screen. */
   private var wanted = false
   private var eager = false
+  private val backgroundHandler = Handler(Looper.getMainLooper())
+  private var leftAt: Long? = null
+  private var handedOver = false
+  private val pauseTimers = Runnable { if (!inFront) webView?.pauseTimers() }
+  private val handover = ElapsedDeadline(activity) {
+    if (!inFront && !handedOver) {
+      handedOver = true
+      wanted = false
+      KeepAliveService.stop(activity)
+      PullJob.runSoon(activity)
+      // Rust closes the socket and its reconnect loop until the next resume.
+      trigger("disconnect", JSObject())
+    }
+  }
+
+  private fun budget() {
+    val left = leftAt ?: return
+    if (handedOver) return
+    handover.arm(BackgroundBudget.deadline(left, wanted))
+  }
   /** A tap that arrived before Rust was listening. */
   private var pendingOpen: String? = null
   /** The app's web view (for `capture`). */
@@ -260,6 +284,7 @@ class BackgroundPlugin(private val activity: Activity) : Plugin(activity) {
     this.webView = webView
     // On cold WebView startup load can follow the first Activity onResume.
     inFront = (activity as? AppCompatActivity)?.lifecycle?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) == true
+    if (inFront) webView.resumeTimers()
     Notifications.ensureChannels(activity)
     opened(activity.intent)
     assist(activity.intent)
@@ -277,24 +302,42 @@ class BackgroundPlugin(private val activity: Activity) : Plugin(activity) {
     voiceAdmission.cancel()
     speechAdmission.cancel()
     voiceEngine?.pause()
+    leftAt = SystemClock.elapsedRealtime()
+    handedOver = false
     if (wanted && !KeepAliveService.running) KeepAliveService.start(this.activity, eager)
+    // onPause alone does not stop WebView JavaScript. Native notifications do
+    // not need the page. Let visibility/voice cleanup finish before pausing all
+    // timers, including stream, terminal, provider and voice refresh timers.
+    backgroundHandler.postDelayed(pauseTimers, 1_000)
+    budget()
   }
 
   override fun onResume(activity: AppCompatActivity) {
     inFront = true
+    leftAt = null
+    backgroundHandler.removeCallbacks(pauseTimers)
+    handover.cancel()
+    webView?.resumeTimers()
+    KeepAliveService.stop(activity)
     // A request received while locked remains inert until the activity is visible
     // and unlocked. The UI pulls the flag again here, never the intent's extras.
     trigger("assistant", JSObject())
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
+    backgroundHandler.removeCallbacksAndMessages(null)
+    handover.cancel()
     voiceAdmission.cancel()
     speechAdmission.cancel()
     voiceEngine?.destroy(); voiceEngine = null
     // Without its activity the app can't reach the Rust side: let it go.
     if (!activity.isChangingConfigurations) {
-      wanted = false
+      inFront = false
+      webView?.pauseTimers()
+      handedOver = true
+      disconnectRequested()
       KeepAliveService.stop(activity)
+      PullJob.runSoon(activity)
     }
   }
 
@@ -346,34 +389,6 @@ class BackgroundPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(status())
   }
 
-  // Only on the user's explicit "stay connected: always" choice.
-  @SuppressLint("BatteryLife")
-  @Command
-  fun requestBatteryExemption(invoke: Invoke) {
-    if (!batteryOptimized()) {
-      invoke.resolve(status())
-      return
-    }
-    val intent = Intent(
-      Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-      Uri.parse("package:" + activity.packageName)
-    )
-    try {
-      startActivityForResult(invoke, intent, "batteryAnswered")
-    } catch (e: ActivityNotFoundException) {
-      // Some vendors remove the dialog: open the list instead.
-      try {
-        activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-      } catch (_: Exception) {
-      }
-      invoke.resolve(status())
-    }
-  }
-
-  @ActivityCallback
-  private fun batteryAnswered(invoke: Invoke, result: ActivityResult) {
-    invoke.resolve(status())
-  }
 
   @Command
   fun openSettings(invoke: Invoke) {
@@ -402,9 +417,10 @@ class BackgroundPlugin(private val activity: Activity) : Plugin(activity) {
       KeepAliveService.stop(activity)
     } else if (KeepAliveService.running) {
       if (changed) refresh()
-    } else if (args.eager || !onScreen()) {
+    } else if (!inFront && !handedOver && leftAt?.let { SystemClock.elapsedRealtime() < BackgroundBudget.deadline(it, true) } == true) {
       KeepAliveService.start(activity, args.eager)?.let { out.put("error", it) }
     }
+    budget()
     out.put("running", KeepAliveService.running)
     invoke.resolve(out)
   }
@@ -420,7 +436,14 @@ class BackgroundPlugin(private val activity: Activity) : Plugin(activity) {
   /** A scheduled message is due then: check for it, even with the app closed. */
   @Command
   fun wakeAt(invoke: Invoke) {
-    PullJob.wakeAt(activity, invoke.parseArgs(WakeArgs::class.java).at)
+    val args = invoke.parseArgs(WakeArgs::class.java)
+    PullJob.wakeAt(activity, args.at, args.test)
+    invoke.resolve()
+  }
+
+  @Command
+  fun testComplete(invoke: Invoke) {
+    PullJob.testComplete(activity, invoke.parseArgs(TestCompleteArgs::class.java).at)
     invoke.resolve()
   }
 

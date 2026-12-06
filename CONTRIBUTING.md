@@ -94,7 +94,7 @@ A few things that are easy to miss:
 
 - **Protocol changes** (`crates/proto`): new fields get serde defaults so
   older apps keep working; regenerate the interface's types with
-  `TS_RS_EXPORT_DIR="$PWD/apps/tessera/ui/src/proto" cargo test -p tessera-proto --features ts`,
+  `python3 scripts/export-bindings.py` (runs the export tests, then removes generator whitespace),
   and update [docs/PROTOCOL.md](docs/PROTOCOL.md).
 - **The fake server** must behave like the real one for everything the
   interface relies on: change both.

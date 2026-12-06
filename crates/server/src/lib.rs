@@ -172,7 +172,9 @@ const CODE_ATTEMPTS: u32 = 3;
 /// Brakes on pairing, kept apart for this computer (a browser or app on the
 /// server itself), the network and web browsers ("Use Tessera in a web
 /// browser", which strangers can reach), so strangers can't lock the owner
-/// out at the server: 10 failures and 60 attempts per 10 minutes each, a few
+/// out at the server. The network source is limited to 3 wrong answers and
+/// 4 starts before charging its shared pool (10 failures and 60 attempts per
+/// 10 minutes). Local pairing has a separate pool. There are also a few
 /// wrong answers per code, and a small number of attempts in flight. The
 /// web door counts by address instead (5 failures and 10 attempts each; 1
 /// and 2 while the door as a whole is past its limits): an address there
@@ -182,6 +184,7 @@ const CODE_ATTEMPTS: u32 = 3;
 struct Pairing {
     local: Budget,
     network: Budget,
+    network_by_ip: HashMap<IpAddr, Budget>,
     web: Budget,
     /// The web door's tries by address.
     web_by_ip: HashMap<IpAddr, Budget>,
@@ -230,7 +233,7 @@ enum Door {
     /// The server's own computer.
     Local,
     /// The apps, from the network.
-    Network,
+    Network(IpAddr),
     /// A web browser at `/web/api/pair/*`, from this address.
     Web(IpAddr),
 }
@@ -249,6 +252,7 @@ impl Pairing {
         Self {
             local: Budget::new(),
             network: Budget::new(),
+            network_by_ip: HashMap::new(),
             web: Budget::new(),
             web_by_ip: HashMap::new(),
             code_tries: HashMap::new(),
@@ -261,33 +265,47 @@ impl Pairing {
             .retain(|_, p| p.created.elapsed() < PAIRING_TTL);
         match door {
             Door::Local => &mut self.local,
-            Door::Network => &mut self.network,
+            Door::Network(_) => &mut self.network,
             Door::Web(_) => &mut self.web,
         }
     }
 
-    /// The web door's budget for the address it comes from.
+    /// Each remote door's budget for its trusted source address.
     fn ip_budget(&mut self, door: Door) -> Option<&mut Budget> {
-        let Door::Web(ip) = door else {
-            return None;
+        let map = match door {
+            Door::Web(_) => &mut self.web_by_ip,
+            Door::Network(_) => &mut self.network_by_ip,
+            Door::Local => return None,
         };
-        if self.web_by_ip.len() > 4096 {
-            self.web_by_ip
-                .retain(|_, b| b.window_start.elapsed() <= PAIRING_WINDOW);
-            // Made-up addresses can be had without end: past this many, all
-            // start afresh. Nothing is lost by it, as each code takes only
-            // a few wrong answers wherever they come from.
-            if self.web_by_ip.len() > 16_384 {
-                self.web_by_ip.clear();
+        let ip = match door {
+            Door::Web(ip) | Door::Network(ip) => ip,
+            Door::Local => unreachable!(),
+        };
+        if map.len() > 4096 {
+            map.retain(|_, b| b.window_start.elapsed() <= PAIRING_WINDOW);
+            // Never clear active network limits, which would let one source
+            // consume the shared pool again by flooding made-up addresses.
+            if map.len() > 16_384 {
+                if matches!(door, Door::Web(_)) {
+                    map.clear();
+                } else {
+                    return None;
+                }
             }
         }
-        Some(self.web_by_ip.entry(ip).or_insert_with(Budget::new))
+        Some(map.entry(ip).or_insert_with(Budget::new))
     }
 
     /// Another attempt may start through `door` (counted if so).
     fn start(&mut self, door: Door) -> bool {
+        // Reject a noisy address before charging the shared network budget.
+        if matches!(door, Door::Network(_)) && !self.ip_budget(door).is_some_and(|b| b.within(3, 4))
+        {
+            return false;
+        }
         let busy = !self.budget(door).within(10, 60);
         let ok = match self.ip_budget(door) {
+            Some(_) if matches!(door, Door::Network(_)) => !busy,
             Some(b) if busy => b.within(1, 2),
             Some(b) => b.within(5, 10),
             None => !busy,
@@ -303,8 +321,14 @@ impl Pairing {
 
     /// May still try through `door` (not too many failures).
     fn allowed(&mut self, door: Door) -> bool {
+        if matches!(door, Door::Network(_))
+            && !self.ip_budget(door).is_some_and(|b| b.within(3, u32::MAX))
+        {
+            return false;
+        }
         let busy = !self.budget(door).allowed();
         match self.ip_budget(door) {
+            Some(_) if matches!(door, Door::Network(_)) => !busy,
             Some(b) => b.within(if busy { 1 } else { 5 }, u32::MAX),
             None => !busy,
         }
@@ -413,21 +437,16 @@ fn inline_script_hashes(html: &str) -> String {
     hashes
 }
 
-#[derive(serde::Deserialize)]
-struct BoardQuery {
-    #[serde(default)]
-    theme: Option<String>,
-}
-
 /// A whiteboard's page for the browser UI on this machine. The page token
 /// comes from an authenticated `board_link` request; the page itself gets a
-/// policy with no network access, and the UI frames it sandboxed.
+/// policy with no network access, and the UI frames it sandboxed. The query
+/// says how it is drawn (`tessera_proto::board::Look`).
 async fn board_page(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     axum::extract::Path((id, token)): axum::extract::Path<(String, String)>,
-    Query(q): Query<BoardQuery>,
+    axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> Response {
     if !direct_local(peer, &headers) {
         return e2ee_required();
@@ -435,7 +454,7 @@ async fn board_page(
     let Some(html) = st.engine.board_page(&id, &token) else {
         return error(StatusCode::NOT_FOUND, "no such whiteboard");
     };
-    framed_page(&html, &headers, q.theme.as_deref() != Some("light"))
+    framed_page(&html, &headers, q.as_deref().unwrap_or(""))
 }
 
 /// A preview of a note's HTML (`preview_page`): served like a whiteboard's
@@ -445,7 +464,7 @@ async fn preview_page(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     axum::extract::Path(token): axum::extract::Path<String>,
-    Query(q): Query<BoardQuery>,
+    axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> Response {
     if !direct_local(peer, &headers) {
         return e2ee_required();
@@ -453,12 +472,12 @@ async fn preview_page(
     let Some(html) = st.engine.preview_page(&token) else {
         return error(StatusCode::NOT_FOUND, "this preview has expired");
     };
-    framed_page(&html, &headers, q.theme.as_deref() != Some("light"))
+    framed_page(&html, &headers, q.as_deref().unwrap_or(""))
 }
 
 /// A board or preview page: the policy with no network (also in the page),
 /// framed only by this origin, never cached.
-fn framed_page(html: &str, headers: &HeaderMap, dark: bool) -> Response {
+fn framed_page(html: &str, headers: &HeaderMap, query: &str) -> Response {
     // Only reached directly on this machine, so over plain http.
     let origin = headers
         .get(header::HOST)
@@ -474,8 +493,14 @@ fn framed_page(html: &str, headers: &HeaderMap, dark: bool) -> Response {
             ),
             (header::X_FRAME_OPTIONS, "SAMEORIGIN".to_string()),
             (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::REFERRER_POLICY, "no-referrer".to_string()),
+            (header::X_DNS_PREFETCH_CONTROL, "off".to_string()),
         ],
-        tessera_proto::board::document(html, dark, origin),
+        tessera_proto::board::document_with(
+            html,
+            &tessera_proto::board::Look::from_query(query),
+            origin,
+        ),
     )
         .into_response()
 }
@@ -806,7 +831,7 @@ async fn pair(
     let door = if direct_local(peer, &headers) {
         Door::Local
     } else {
-        Door::Network
+        Door::Network(client_ip(peer, &headers))
     };
     if !st.pairing.lock().allowed(door) {
         return error(
@@ -852,7 +877,7 @@ async fn pair_start(
     let door = if direct_local(peer, &headers) {
         Door::Local
     } else {
-        Door::Network
+        Door::Network(client_ip(peer, &headers))
     };
     start_pairing(&st, req, door)
 }
@@ -883,7 +908,7 @@ fn start_pairing(st: &AppState, req: PairStart, door: Door) -> Response {
             matches!(
                 (pp.door, door),
                 (Door::Local, Door::Local)
-                    | (Door::Network, Door::Network)
+                    | (Door::Network(_), Door::Network(_))
                     | (Door::Web(_), Door::Web(_))
             )
         })
@@ -1320,6 +1345,23 @@ struct Outgoing {
     event: bool,
 }
 
+/// Keep large board bodies off the shared live stream. The authenticated
+/// `get_board` reply still carries the body when a view actually needs it.
+fn board_reference(mut board: tessera_proto::Whiteboard) -> tessera_proto::Whiteboard {
+    use tessera_proto::BoardContent;
+    let body = match &mut board.content {
+        BoardContent::Image { data, .. } => data,
+        BoardContent::Html { html } => html,
+        BoardContent::Markdown { markdown } => markdown,
+        _ => return board,
+    };
+    if body.len() > 32 << 10 {
+        body.clear();
+        board.content_ref = true;
+    }
+    board
+}
+
 /// What a machine's login may ask: hello, how to reach the server, then
 /// serving as that machine.
 fn machine_may(req: &Request) -> bool {
@@ -1460,6 +1502,8 @@ async fn connection(
     // for the socket instead (`QUEUE_LIMIT`), which slows only this client.
     // Connection-local, deliberately not persisted across an app downgrade.
     let automatic_notifications = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let light_events = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer_light = light_events.clone();
     let writer_automatic = automatic_notifications.clone();
     let writer_node = node.clone();
     let (writer_engine, writer_device) = (st.engine.clone(), device.clone());
@@ -1484,7 +1528,8 @@ async fn connection(
                     events = None;
                     stats.machine.store(true, Relaxed);
                 }
-                if behind && event_bytes.load(Relaxed) <= EVENT_BACKLOG / 4 {
+                if behind && event_bytes.load(Relaxed) <= EVENT_BACKLOG / 4
+                    && events.as_ref().is_none_or(|rx| rx.is_empty()) {
                     behind = false;
                     let resync = ServerMessage::Event {
                         event: Event::Resync,
@@ -1554,6 +1599,11 @@ async fn connection(
                             behind = true;
                             continue;
                         }
+                        let event = match event {
+                            Event::BoardUpdated { board } if writer_light.load(Relaxed) =>
+                                Event::BoardUpdated { board: board_reference(board) },
+                            event => event,
+                        };
                         let Ok(text) = serde_json::to_string(&ServerMessage::Event { event }) else { continue };
                         (text, true)
                     }
@@ -1753,6 +1803,7 @@ async fn connection(
         let cancel = cancel.clone();
         let node = node.clone();
         let automatic_notifications = automatic_notifications.clone();
+        let light_events = light_events.clone();
         requests.spawn(async move {
             let _permit = permit;
             let _ = while_live(&cancel, async {
@@ -1763,6 +1814,15 @@ async fn connection(
                             Err(e)
                         } else if (machine || node.is_node()) && !machine_may(&request) {
                             Err(ApiError::new(ErrorCode::Unauthorized, MACHINE_ONLY))
+                        } else if matches!(request, Request::NegotiateEvents) {
+                            light_events.store(true, std::sync::atomic::Ordering::Relaxed);
+                            Ok(json!(true))
+                        } else if matches!(request, Request::ListBoards { .. }) && light_events.load(std::sync::atomic::Ordering::Relaxed) {
+                            let result = engine.handle_as(request, Some(&device), Some(&viewer)).await?;
+                            let boards: Vec<tessera_proto::Whiteboard> = serde_json::from_value(result)
+                                .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
+                            serde_json::to_value(boards.into_iter().map(board_reference).collect::<Vec<_>>())
+                                .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))
                         } else if matches!(request, Request::NegotiateNotifications) {
                             automatic_notifications
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2020,6 +2080,54 @@ mod tests {
         assert_eq!(client_ip(local, &xff).to_string(), "198.51.100.4");
         let junk = headers(&[("cf-connecting-ip", "not an address")]);
         assert_eq!(client_ip(local, &junk), local.ip());
+    }
+
+    #[test]
+    fn network_pairing_source_uses_only_trusted_forwarding() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", "203.0.113.2".parse().unwrap());
+        headers.insert("x-forwarded-for", "203.0.113.3".parse().unwrap());
+        assert_eq!(
+            client_ip("198.51.100.1:1".parse().unwrap(), &headers),
+            "198.51.100.1".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(
+            client_ip("127.0.0.1:1".parse().unwrap(), &headers),
+            "203.0.113.2".parse::<IpAddr>().unwrap()
+        );
+        headers.remove("cf-connecting-ip");
+        assert_eq!(
+            client_ip("[::ffff:127.0.0.1]:1".parse().unwrap(), &headers),
+            "203.0.113.3".parse::<IpAddr>().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_network_address_cannot_exhaust_the_shared_pairing_pool() {
+        let mut p = Pairing::new();
+        let noisy = Door::Network("203.0.113.1".parse().unwrap());
+        let owner = Door::Network("203.0.113.2".parse().unwrap());
+        for _ in 0..4 {
+            assert!(p.start(noisy));
+        }
+        for _ in 0..100 {
+            assert!(!p.start(noisy));
+        }
+        assert_eq!(p.network.starts, 4);
+        assert!(p.start(owner));
+        for _ in 0..3 {
+            p.failed(noisy);
+        }
+        for _ in 0..100 {
+            assert!(!p.allowed(noisy));
+        }
+        assert!(p.allowed(owner));
+        assert!(p.allowed(Door::Local));
+        p.network_by_ip
+            .get_mut(&"203.0.113.1".parse().unwrap())
+            .unwrap()
+            .window_start = Instant::now() - PAIRING_WINDOW - Duration::from_secs(1);
+        assert!(p.start(noisy), "address allowance resets after the window");
     }
 
     #[test]

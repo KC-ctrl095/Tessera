@@ -772,6 +772,7 @@ pub fn protected(paths: &Paths) -> Protected {
     roots.extend(dirs::config_dir().map(|d| d.join("tessera")));
     roots.extend(dirs::data_dir().map(|d| d.join("tessera")));
     roots.extend(Paths::app_data_dir());
+    roots.extend(Protected::android_signing_dirs(dirs::home_dir().as_deref()));
     // Windows: the desktop app's web storage (WebView2) is in LocalAppData
     // (elsewhere this is the folder above again).
     roots.extend(dirs::data_local_dir().map(|d| d.join("dev.tessera.app")));
@@ -780,6 +781,7 @@ pub fn protected(paths: &Paths) -> Protected {
         roots.push(h.join(".config/tessera"));
         roots.push(h.join(".local/share/tessera"));
         roots.push(h.join(".local/share/dev.tessera.app"));
+        roots.extend(Protected::android_signing_dirs(Some(&h)));
     }
     roots.sort();
     roots.dedup();

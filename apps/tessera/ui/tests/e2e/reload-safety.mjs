@@ -1,5 +1,5 @@
 // Native-backed backup UI uses the real PartError/workspace/saveText path.
-import { APP, MOCK, check, device, finish, mock, run, sleep, wsClient } from './cdp.mjs';
+import { APP, MOCK, check, device, finish, mock, openLive, run, sleep, wsClient } from './cdp.mjs';
 
 function shell(token) {
  return `(()=>{
@@ -41,7 +41,8 @@ run(async()=>{
  await p.eval(`window.__heroComposer=document.querySelector('.private-hero .composer textarea');__mod('lib/workspace.ts').then(m=>m.openSession(${JSON.stringify(f.id)},{pane:window.__heroPane}))`);
  check(await p.eval(`!window.__heroComposer.isConnected`),'private hero unmounted after switching to a public chat');
  await p.waitFor(`document.querySelector('.composer textarea')`);await p.click('.composer textarea');await p.type('Blocking public composer');
- await peer.rpc('mock_recall_lazy',{phase:'stream'});for(let i=0;i<125&&!paused[0];i++)await sleep(80);
+ // The streaming recall is in the running turn's live line: open it, so its card loads (and fails here).
+ await peer.rpc('mock_recall_lazy',{phase:'stream'});check(await openLive(p),'the streaming recall shows in an opened live line');for(let i=0;i<125&&!paused[0];i++)await sleep(80);
  await p.send('Fetch.failRequest',{requestId:paused[0].requestId,errorReason:'Failed'});await p.waitFor(`document.querySelector('.part-error')`);
  await p.eval(`{const dt=new DataTransfer();dt.items.add(new File(['Only blocking bytes'],'blocking.bin'));const el=document.querySelector('.composer input[type="file"][multiple]');el.files=dt.files;el.dispatchEvent(new Event('change',{bubbles:true}));}`);
  await p.waitFor(`document.querySelector('.file-chip')`);await p.click('.part-reload');

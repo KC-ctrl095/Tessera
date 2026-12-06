@@ -25,6 +25,9 @@ mod native_tests;
 
 /// How long a stopped turn may take to wind down before it is killed.
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(8);
+/// Silence alone is not a failure. Give the CLI time to answer a free probe.
+const TURN_QUIET: Duration = Duration::from_secs(15 * 60);
+const LIVENESS_GRACE: Duration = Duration::from_secs(10);
 /// Once what Claude Code left running in the background is done, how long it
 /// may stay quiet before its input closes (it takes the turn up again by itself).
 const BACKGROUND_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
@@ -66,6 +69,61 @@ enum BackgroundTick {
     Expired,
     Stale,
     Current,
+}
+
+fn stream_progress(event: &Value) -> bool {
+    match event.get("type").and_then(Value::as_str) {
+        Some("message_start" | "message_delta" | "message_stop" | "content_block_stop") => true,
+        Some("content_block_start") => matches!(
+            event.pointer("/content_block/type").and_then(Value::as_str),
+            Some("text" | "thinking" | "tool_use" | "redacted_thinking")
+        ),
+        Some("content_block_delta") => matches!(
+            event.pointer("/delta/type").and_then(Value::as_str),
+            Some("text_delta" | "thinking_delta" | "input_json_delta" | "signature_delta")
+        ),
+        _ => false,
+    }
+}
+
+fn wire_progress(value: &Value) -> bool {
+    match value.get("type").and_then(Value::as_str) {
+        Some("stream_event") => stream_progress(value.get("event").unwrap_or(&Value::Null)),
+        Some("system") => matches!(
+            value.get("subtype").and_then(Value::as_str),
+            Some(
+                "init"
+                    | "api_retry"
+                    | "status"
+                    | "compact_boundary"
+                    | "task_started"
+                    | "task_progress"
+                    | "task_notification"
+                    | "task_updated"
+                    | "thinking_tokens"
+            )
+        ),
+        Some("control_request") => matches!(
+            value.pointer("/request/subtype").and_then(Value::as_str),
+            Some("can_use_tool" | "hook_callback" | "mcp_message")
+        ),
+        Some("assistant" | "user" | "tool_progress" | "tool_use_summary") => true,
+        Some("result") => terminal_result(value),
+        _ => false,
+    }
+}
+
+fn terminal_result(value: &Value) -> bool {
+    matches!(
+        value.get("subtype").and_then(Value::as_str),
+        Some(
+            "success"
+                | "error_during_execution"
+                | "error_max_turns"
+                | "error_max_budget_usd"
+                | "error_max_structured_output_retries"
+        )
+    )
 }
 
 impl BackgroundWait {
@@ -116,7 +174,8 @@ impl BackgroundWait {
     fn answers(v: &Value) -> bool {
         let kind = v.get("type").and_then(Value::as_str);
         v.get("parent_tool_use_id").is_none_or(Value::is_null)
-            && (matches!(kind, Some("assistant" | "stream_event"))
+            && (kind == Some("assistant")
+                || (kind == Some("stream_event") && wire_progress(v))
                 || (kind == Some("system")
                     && v.get("subtype").and_then(Value::as_str) == Some("init")))
     }
@@ -207,8 +266,33 @@ impl Inner {
         }
     }
 
+    /// Usage checks only revisit accounts already set up here.
+    pub(super) async fn claude_code_refresh_known(&self) {
+        for cfg in self
+            .providers
+            .configs()
+            .into_iter()
+            .filter(|c| c.kind == ProviderKind::ClaudeCode)
+        {
+            let a = self.providers.claude_account(&cfg);
+            if self
+                .providers
+                .claude_code(&a.key())
+                .is_some_and(|d| d.path.is_some())
+                && self
+                    .providers
+                    .claim_claude_check(&a.key(), std::time::Duration::from_secs(10 * 60))
+            {
+                self.claude_code_detect(&a).await;
+            }
+        }
+    }
+
     /// Run `claude` to ask it about an account, and keep the answer.
     pub(super) async fn claude_code_detect(&self, account: &cc::Account) -> cc::Detection {
+        // A user's explicit Check again must notice a just-finished sign-in.
+        // Chat and Usage checks are throttled by their callers.
+        self.providers.record_claude_check(&account.key());
         let d = cc::detect(account).await;
         self.claude_code_known(&account.key(), d.clone());
         d
@@ -217,7 +301,17 @@ impl Inner {
     /// Keep what is known about a Claude account (by `Account::key`; also
     /// for after a restart, so nothing has to run `claude` then) and tell
     /// clients when it changed.
-    fn claude_code_known(&self, key: &str, d: cc::Detection) {
+    pub(super) fn claude_code_known(&self, key: &str, d: cc::Detection) {
+        if d.signed_in
+            && !d.api_key
+            && let Some(plan) = &d.plan
+        {
+            for cfg in self.providers.configs().into_iter().filter(|c| {
+                c.kind == ProviderKind::ClaudeCode && self.providers.claude_account(c).key() == key
+            }) {
+                self.follow_subscription(&cfg.id, cfg.kind, plan);
+            }
+        }
         if !self.providers.set_claude_code(key, d) {
             return;
         }
@@ -328,8 +422,7 @@ impl Inner {
             blocks.push("Tools named `mcp__…` relay the user's Tessera-configured external integrations, with Tessera's permissions.".into());
         }
         let cwd = PathBuf::from(&st.info.cwd);
-        let (project, found) =
-            crate::prompt::project_context_scanned(&cwd, &self.protected_paths());
+        let (project, found) = crate::prompt::claude_project_context(&cwd, &self.protected_paths());
         if !project.is_empty() {
             blocks.push(format!("# Project instructions\n{project}"));
         }
@@ -395,10 +488,6 @@ impl Inner {
         }
         self.report_findings(st, findings);
         let persona = speaker.as_ref().map(crate::bots::persona);
-        blocks.push(format!(
-            "# Environment\n{}",
-            crate::prompt::current_environment(&self.effective_model(st))
-        ));
         crate::tools::redact_known(
             &cc::context(&names, persona.as_deref(), &blocks),
             &self.redaction_secrets(),
@@ -596,7 +685,11 @@ impl Inner {
         let failed = |msg: String| Ok((Outcome::Failed(msg), None));
         // The Claude account the chat's model is on (its own folder, for any but the usual one).
         let account = self.claude_account(&model.provider);
-        if self.providers.claude_code(&account.key()).is_none() {
+        if self.providers.claude_code(&account.key()).is_none()
+            || self
+                .providers
+                .claude_check_due(&account.key(), std::time::Duration::from_secs(15 * 60))
+        {
             self.claude_code_detect(&account).await;
         }
         let Some(path) = cc::locate(&account.command) else {
@@ -658,6 +751,9 @@ impl Inner {
                 prompt(&entries, seen, &label)
             }
         };
+        if !room && rt.st.lock().voice_turn {
+            prompt.push(ContentPart::text(super::voice::TURN_INSTRUCTION));
+        }
         // Private chats keep nothing on disk: a scratch folder, no history.
         let dir = if private {
             let d = std::env::temp_dir().join(format!("tessera-private-{sid}"));
@@ -695,7 +791,7 @@ impl Inner {
             let context = (!private && !helper).then(|| {
                 link.as_ref()
                     .and_then(|l| l.context.clone())
-                    .filter(|c| c.tools == names || st.internal.claude_secure_entry)
+                    .filter(|c| c.distinct && (c.tools == names || st.internal.claude_secure_entry))
                     .map(|mut c| {
                         c.tools = names.clone();
                         c
@@ -703,6 +799,7 @@ impl Inner {
                     .unwrap_or_else(|| cc::FrozenContext {
                         text: self.claude_context(&mut st, &tools),
                         tools: names,
+                        distinct: true,
                     })
             });
             (tools, context)
@@ -756,7 +853,10 @@ impl Inner {
         // rewind) and the verification note. Not in private chats (nothing is
         // kept) or Tessera's own helpers (no tools of Claude Code's).
         let hooks = !private && !helper;
-        let fast = fast && !helper && self.providers.model_info(&model).is_some_and(|i| i.fast);
+        let fast = fast
+            && !helper
+            && !cc::fast_mode_retired(&model.model)
+            && self.providers.model_info(&model).is_some_and(|i| i.fast);
         let uploads = self.paths.uploads_dir().join(&sid);
         let mut launch = cc::Launch {
             model: &model.model,
@@ -891,6 +991,8 @@ impl Inner {
                 initial_prompt = None;
             }
         }
+        // A kept process already accepted this handshake on its first turn.
+        t.hooks_ready = warm;
         if warm && let Some(prompt) = initial_prompt.take() {
             let _ = t.send_input(&wtx, &prompt, initial_ledger.clone(), initial_boundary);
         }
@@ -910,6 +1012,7 @@ impl Inner {
                 tools,
                 done: Default::default(),
                 cancel: cancel.child_token(),
+                pending: Default::default(),
             });
         }
         let inventory = serde_json::to_string(&self.claude_bridge_tools(&rt.st.lock()))
@@ -950,7 +1053,7 @@ impl Inner {
         tokio::pin!(deadline);
         // The next queued message (none in a channel: that starts a new round).
         let next_queued = |t: &Turn| {
-            if t.failure.is_some() || room {
+            if !t.hooks_ready || t.failure.is_some() || room {
                 return None;
             }
             let mut st = rt.st.lock();
@@ -967,6 +1070,9 @@ impl Inner {
                     update
                 };
                 content.insert(0, ContentPart::text(update));
+            }
+            if w.voice && w.author.is_none() {
+                content.push(ContentPart::text(super::voice::TURN_INSTRUCTION));
             }
             if w.author.is_none() {
                 t.nudged = false;
@@ -1014,7 +1120,7 @@ impl Inner {
         let mut waiting = BackgroundWait::default();
         // It went on after its input closed (noticed once).
         let mut carried_on = false;
-        let mut heard = tokio::time::Instant::now();
+        let mut init_refused = false;
         // Lines read, and the last few that weren't its JSON (an error printed
         // as plain text says why a run ended, when nothing else does).
         let (mut lines_in, mut stray) = (0usize, Vec::<String>::new());
@@ -1044,8 +1150,9 @@ impl Inner {
                     .reset(tokio::time::Instant::now() + STOP_GRACE);
             }
             tokio::select! {
-                _ = tokio::time::sleep_until(init_deadline), if initial_prompt.is_some() => {
-                    t.failure = Some("Claude Code did not accept Tessera's permission hooks; no user work was sent.".into());
+                _ = tokio::time::sleep_until(init_deadline), if !t.hooks_ready && !stopping => {
+                    init_refused = true;
+                    t.failure = Some("Claude Code did not accept Tessera's permission hooks. No user work was sent. Send a message to try again.".into());
                     break;
                 }
                 _ = changes.recv(), if !stopping && !refreshing => {
@@ -1053,12 +1160,11 @@ impl Inner {
                 }
                 line = proc.next_line() => {
                     let Ok(Some(line)) = line else { break };
-                    heard = tokio::time::Instant::now();
                     lines_in += 1;
                     let Ok(v) = serde_json::from_str::<Value>(&line) else {
                         let text = line.trim();
                         if !text.is_empty() {
-                            tracing::debug!("session {sid}: Claude Code wrote a line that isn't JSON: {}", crate::util::truncate(text, 200));
+                            t.unrecognized("non-JSON line");
                             stray.push(crate::util::truncate(text, 300));
                             if stray.len() > 6 {
                                 stray.remove(0);
@@ -1066,6 +1172,13 @@ impl Inner {
                         }
                         continue;
                     };
+                    let probe_reply = t.liveness_probe.as_ref().is_some_and(|(id, _)| {
+                        v.get("type").and_then(Value::as_str) == Some("control_response")
+                            && v.pointer("/response/request_id").and_then(Value::as_str) == Some(id)
+                    });
+                    if probe_reply || wire_progress(&v) {
+                        t.note_activity();
+                    }
                     if waiting.heard(&v) {
                         // Busy again, in a turn of its own: the chat shows it,
                         // and it ends with its result like any turn.
@@ -1083,13 +1196,17 @@ impl Inner {
                             "Claude Code carried on by itself after Tessera stopped waiting for its background work: in this part it can't ask for approvals or use Tessera's tools. Send a message to continue properly.",
                         );
                     }
-                    if initial_prompt.is_some() && v.get("type").and_then(Value::as_str) == Some("control_response")
+                    if !t.hooks_ready && v.get("type").and_then(Value::as_str) == Some("control_response")
                         && v.pointer("/response/request_id").and_then(Value::as_str) == Some("init") {
-                        if v.pointer("/response/subtype").and_then(Value::as_str) != Some("success") {
-                            t.failure = Some("Claude Code refused Tessera's permission hooks; no user work was sent.".into());
+                        if v.pointer("/response/subtype").and_then(Value::as_str) != Some("success")
+                            || v.pointer("/response/response/hooks_applied").and_then(Value::as_bool) == Some(false)
+                        {
+                            init_refused = true;
+                            t.failure = Some("Claude Code refused Tessera's permission hooks. No user work was sent. Update Claude Code and try again.".into());
                             break;
                         }
-                        if let (Some(prompt), Some(tx)) = (initial_prompt.take(), wtx.as_ref())
+                        t.hooks_ready = true;
+                        if !stopping && let (Some(prompt), Some(tx)) = (initial_prompt.take(), wtx.as_ref())
                             && !t.send_input(tx, &prompt, initial_ledger.clone(), initial_boundary)
                         {
                             break;
@@ -1099,6 +1216,24 @@ impl Inner {
                     if refreshing && v.get("type").and_then(Value::as_str) == Some("control_request") {
                         if let Some(tx) = wtx.as_ref() {
                             let _ = tx.send(cc::decline_request(&v, "Not performed: this chat's tools changed. Claude Code restarts with the updated list and continues; submit the action again if it is still needed."));
+                        }
+                        continue;
+                    }
+                    let startup_error = v.get("type").and_then(Value::as_str) == Some("result")
+                        && v.get("is_error").and_then(Value::as_bool) == Some(true);
+                    if !t.hooks_ready && !startup_error {
+                        // Startup can send inventory requests, but an untimely
+                        // result must not close input or drain the user queue.
+                        if v.get("type").and_then(Value::as_str) == Some("control_request")
+                            && let Some(tx) = &wtx
+                        {
+                            if v.pointer("/request/subtype").and_then(Value::as_str) == Some("mcp_message")
+                                && v.pointer("/request/message/method").and_then(Value::as_str) != Some("tools/call")
+                            {
+                                self.claude_message(rt, &mut t, v, wtx.as_ref(), cancel);
+                            } else {
+                                let _ = tx.send(cc::decline_request(&v, "Not performed: waiting for Claude Code to accept Tessera's permission hooks."));
+                            }
                         }
                         continue;
                     }
@@ -1183,6 +1318,28 @@ impl Inner {
                 }
                 _ = tick.tick(), if !stopping && !refreshing => {
                     self.check_budget(rt);
+                    let waiting_on_tessera = t.gates.values().any(|g| g.result.borrow().is_none())
+                        || t.questions.values().any(|q| q.result.borrow().is_none())
+                        || t.bridge.as_ref().is_some_and(|b| b.pending.load(std::sync::atomic::Ordering::Relaxed) > 0);
+                    if waiting_on_tessera || t.has_unfinished_tool() || t.retain_background() {
+                        t.note_activity();
+                    } else if t.hooks_ready && !waiting.waiting() && (!t.finished || t.taken < t.sent)
+                        && let Some(tx) = wtx.as_ref()
+                        && t.heard.elapsed() >= TURN_QUIET
+                    {
+                        if let Some((_, started)) = &t.liveness_probe {
+                            if started.elapsed() >= LIVENESS_GRACE {
+                                t.failure = Some("Claude Code stopped responding, including to a liveness check. Any reply and tool results received so far are kept. Send a message to continue, and check any unfinished work before retrying it.".into());
+                                break;
+                            }
+                        } else {
+                            // Even an unsupported request's error proves the CLI
+                            // is alive. Do not change its context-meter state.
+                            let id = format!("liveness-{}", new_id());
+                            let _ = tx.send(cc::context_usage_line(&id));
+                            t.liveness_probe = Some((id, tokio::time::Instant::now()));
+                        }
+                    }
                     // Subagents the user stopped alone.
                     let stops = self.claude.stops.lock().remove(&sid).unwrap_or_default();
                     for call in stops {
@@ -1206,7 +1363,7 @@ impl Inner {
                     // Mid-turn, steering goes in at once: Claude Code takes it up
                     // at its next step, in this turn. Follow-ups wait for its end.
                     if !waiting.waiting() && !context_changed() && !rt.st.lock().internal.claude_secure_entry {
-                        let steer = if room || t.finished {
+                        let steer = if !t.hooks_ready || room || t.finished || wtx.is_none() {
                             None
                         } else {
                             let mut st = rt.st.lock();
@@ -1229,7 +1386,7 @@ impl Inner {
                         // here for hours: quiet as long as usual, the run ends.
                         if wtx.is_some()
                             && t.finished
-                            && gone_quiet(t.retain_background(), heard.elapsed(), t.carry_on_expected)
+                            && gone_quiet(t.retain_background(), t.heard.elapsed(), t.carry_on_expected)
                         {
                             tracing::info!("session {sid}: Claude Code went quiet after its answer; the run ends");
                             self.claude_close(&mut t);
@@ -1245,7 +1402,7 @@ impl Inner {
                         self.set_status(rt, SessionStatus::Running);
                         continue;
                     }
-                    let quiet = gone_quiet(t.retain_background(), heard.elapsed(), t.carry_on_expected);
+                    let quiet = gone_quiet(t.retain_background(), t.heard.elapsed(), t.carry_on_expected);
                     if quiet && wtx.is_some() && can_park(&t) {
                         parking = true;
                         break;
@@ -1415,7 +1572,12 @@ impl Inner {
         // when it never got that far (no output at all, and its error isn't
         // about the conversation: an option it doesn't know, a crash at start).
         let reached = lines_in > 0 || ended.stderr.to_ascii_lowercase().contains("conversation");
-        if link.is_some() && !t.started && reached && (t.failure.is_some() || !t.finished) {
+        if !init_refused
+            && link.is_some()
+            && !t.started
+            && reached
+            && (t.failure.is_some() || !t.finished)
+        {
             return Err(Retry::Afresh);
         }
         if let Some(f) = t.failure {
@@ -1427,6 +1589,9 @@ impl Inner {
             return Ok((Outcome::Failed(msg), hit));
         }
         if !t.finished {
+            if t.unknown.contains("result subtype") {
+                return failed("Claude Code ended with an unrecognized or incomplete result; this turn is not confirmed as finished. Send a message to try again.".into());
+            }
             let version = self
                 .providers
                 .claude_code(&t.command)
@@ -1600,7 +1765,10 @@ impl Inner {
                     let _ = tx.send(cc::hook_line(&request_id, out));
                 }
             }
-            _ => carry_on(&tx, &request_id),
+            _ => {
+                t.unrecognized("hook callback");
+                carry_on(&tx, &request_id);
+            }
         }
     }
 
@@ -1639,13 +1807,17 @@ impl Inner {
             let mut st = rt.st.lock();
             let RtState { info, internal, .. } = &mut *st;
             let ledger = info.task.get_or_insert_with(TaskLedger::default);
-            cc::task_result(
+            let changed = cc::task_result(
                 &mut ledger.plan,
                 &mut internal.claude_tasks,
                 name,
                 args,
                 message.get("tool_use_result").unwrap_or(&Value::Null),
-            )
+            );
+            if changed {
+                ledger.updated_at = crate::util::now_ms();
+            }
+            changed
         };
         if changed {
             self.save(rt);
@@ -1753,15 +1925,15 @@ impl Inner {
         let Some(a) = t.agents.get_mut(call).filter(|a| !a.done && !a.stop_asked) else {
             return;
         };
-        let task = t
-            .tasks
-            .iter()
-            .find(|(_, (c, _))| c == call)
-            .map(|(k, _)| k.clone());
-        match (task, wtx) {
+        // agentId can also appear in `tasks` for correlation, but stop_task
+        // accepts the task id, not an agent id.
+        match (a.task_id.as_deref(), wtx) {
             (Some(task), Some(tx)) => {
-                a.stop_asked = true;
-                let _ = tx.send(cc::stop_task_line(&new_id(), &task));
+                let id = new_id();
+                if tx.send(cc::stop_task_line(&id, task)).is_ok() {
+                    a.stop_asked = true;
+                    a.stop_request = Some(id);
+                }
             }
             // Its task isn't known yet (it is just starting): next time.
             (None, Some(_)) if !a.stop_asked => {
@@ -2004,7 +2176,22 @@ impl Inner {
                     t.api_error = None;
                 }
                 let msg = v.get("message").unwrap_or(&Value::Null);
-                let parts = cc::assistant_parts(msg.get("content").unwrap_or(&Value::Null));
+                let blocks = msg.get("content").unwrap_or(&Value::Null);
+                for block in blocks.as_array().into_iter().flatten() {
+                    match block.get("type").and_then(Value::as_str) {
+                        Some("tool_use") => {
+                            if let Some(name) = block.get("name").and_then(Value::as_str)
+                                && !name.starts_with("mcp__")
+                                && !cc::BUILTINS.iter().any(|(tool, _)| *tool == name)
+                            {
+                                t.unrecognized("tool name");
+                            }
+                        }
+                        Some("text" | "thinking" | "redacted_thinking") => {}
+                        _ => t.unrecognized("assistant content block"),
+                    }
+                }
+                let parts = cc::assistant_parts(blocks);
                 if sub {
                     // A subagent's steps go to its own session (shown like one of
                     // Tessera's subagents), and as progress on its card for
@@ -2088,6 +2275,8 @@ impl Inner {
                         continue;
                     };
                     let (_, name) = t.open.remove(i);
+                    t.journal_failed.remove(&call_id);
+                    t.tool_blocks.retain(|_, (id, _)| *id != call_id);
                     let failed = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                     self.claude_tool_done(t, &call_id, &name, failed);
                     t.background_result(&call_id, &name, &v, failed);
@@ -2207,7 +2396,8 @@ impl Inner {
                     Some("mcp_message") => self.claude_mcp(rt, t, id, &req, wtx),
                     Some("hook_callback") => self.claude_hook(rt, t, id, &req, wtx),
                     _ => {
-                        // Nothing else is served from here.
+                        t.unrecognized("control request");
+                        // Still answer: the CLI may be waiting for this call.
                         if let Some(tx) = wtx {
                             let _ = tx.send(cc::refusal_line(&id, "not supported by Tessera"));
                         }
@@ -2244,6 +2434,18 @@ impl Inner {
                         });
                     }
                 }
+                if let Some(id) = id
+                    && let Some(a) = t
+                        .agents
+                        .values_mut()
+                        .find(|a| a.stop_request.as_deref() == Some(id))
+                {
+                    a.stop_request = None;
+                    if v.pointer("/response/subtype").and_then(Value::as_str) == Some("error") {
+                        a.stop_asked = false;
+                        self.notice(rt, NoticeLevel::Warning, "Claude Code did not stop the helper. It may already have finished. The parent turn was not stopped.");
+                    }
+                }
                 let models = cc::models_from_init(reply, &t.model.provider);
                 if !models.is_empty()
                     && self
@@ -2259,6 +2461,7 @@ impl Inner {
                 }
             }
             "rate_limit_event" => self.claude_rate_limit(rt, t, &v),
+            "result" if !terminal_result(&v) => t.unrecognized("result subtype"),
             "result" => {
                 let failed = !cc::result_confirmed(&v);
                 if failed || cancel.is_cancelled() {
@@ -2332,7 +2535,8 @@ impl Inner {
                 t.carry_on_expected = false;
                 return true;
             }
-            _ => {}
+            "tool_use_summary" | "tool_progress" | "keep_alive" | "command_lifecycle" => {}
+            _ => t.unrecognized("message type"),
         }
         false
     }
@@ -2486,7 +2690,28 @@ impl Inner {
                     .or_else(|| s("tool_use_id"));
                 let moved = kind == "task_updated"
                     && v.pointer("/patch/is_backgrounded").and_then(Value::as_bool) == Some(true);
-                let terminal = kind == "task_notification"
+                let status = v.get("status").or_else(|| v.pointer("/patch/status"));
+                let terminal_status = matches!(
+                    status.and_then(Value::as_str),
+                    Some("completed" | "failed" | "stopped" | "killed")
+                );
+                if status.is_some_and(|s| {
+                    !s.is_null()
+                        && !matches!(
+                            s.as_str(),
+                            Some(
+                                "pending"
+                                    | "running"
+                                    | "completed"
+                                    | "failed"
+                                    | "stopped"
+                                    | "killed"
+                            )
+                        )
+                }) {
+                    t.unrecognized("task status");
+                }
+                let terminal = (kind == "task_notification" && terminal_status)
                     || t.background_ended(task.as_deref(), call.as_deref());
                 if terminal {
                     if t.finish_background(task.as_deref(), call.as_deref()) {
@@ -2544,10 +2769,24 @@ impl Inner {
                     return;
                 }
                 let background = t.tasks.values().any(|(c, bg)| *c == call && *bg);
-                if background && let Some(a) = t.agents.get_mut(&call) {
-                    a.background = true;
-                    if moved {
-                        self.claude_progress(rt, &call, "Moved to the background; it goes on.\n");
+                if let Some(a) = t.agents.get_mut(&call) {
+                    // The card may already have closed while this task (and
+                    // its helper session) lives on. Stop still needs this ID.
+                    if !terminal
+                        && !a.done
+                        && let Some(task) = task.filter(|id| !id.is_empty())
+                    {
+                        a.task_id = Some(task);
+                    }
+                    if background {
+                        a.background = true;
+                        if moved {
+                            self.claude_progress(
+                                rt,
+                                &call,
+                                "Moved to the background; it goes on.\n",
+                            );
+                        }
                     }
                 }
                 // A background subagent's last word comes after its call's result.
@@ -2616,7 +2855,10 @@ impl Inner {
                     self.claude_progress(rt, &call, &line);
                 }
             }
-            _ => {}
+            Some("thinking_tokens") => {}
+            Some("status") if v.get("status").is_none_or(Value::is_null) => {}
+            Some("status") => t.unrecognized("system status"),
+            _ => t.unrecognized("system subtype"),
         }
     }
 
@@ -2627,11 +2869,31 @@ impl Inner {
             return;
         }
         let info = v.get("rate_limit_info").unwrap_or(&Value::Null);
+        // With `unifiedWindows` the plan's windows come in full, so a 5-hour
+        // one missing from it is gone (Ultra has none); without, only the
+        // limiting one is named.
+        let report = if info
+            .get("unifiedWindows")
+            .is_some_and(|v| v.is_object() || v.is_null())
+        {
+            crate::limits::Report::Plan
+        } else {
+            crate::limits::Report::Named
+        };
         self.providers.plan_limits().record(
             &t.model.provider,
             crate::limits::from_claude(info, now_ms()),
-            false,
+            report,
         );
+        if let Some(plan) = cc::reported_plan(info) {
+            let key = self.claude_account(&t.model.provider).key();
+            if let Some(mut detected) = self.providers.claude_code(&key) {
+                detected.plan = Some(plan.into());
+                self.claude_code_known(&key, detected);
+            } else {
+                self.follow_subscription(&t.model.provider, ProviderKind::ClaudeCode, plan);
+            }
+        }
         if let Some(hit) = limits::Hit::event(info) {
             t.limit = Some(hit);
         } else if !t.limit_noticed
@@ -2660,6 +2922,13 @@ impl Inner {
             .get("server_name")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let msg = req.get("message").cloned().unwrap_or(Value::Null);
+        if !matches!(
+            msg.get("method").and_then(Value::as_str),
+            Some("initialize" | "notifications/initialized" | "ping" | "tools/list" | "tools/call")
+        ) {
+            t.unrecognized("MCP method");
+        }
         let Some(bridge) = t.bridge.as_mut().filter(|_| server == cc::SERVER) else {
             let _ = tx.send(cc::refusal_line(
                 &request_id,
@@ -2667,7 +2936,6 @@ impl Inner {
             ));
             return;
         };
-        let msg = req.get("message").cloned().unwrap_or(Value::Null);
         // A rare settings change trades cache stability for an honest list.
         bridge.tools = self.claude_bridge_tools(&rt.st.lock());
         let (id, name, arguments, call) = match cc::mcp_request(&msg, &bridge.tools) {
@@ -2719,7 +2987,11 @@ impl Inner {
         } else {
             None
         };
-        let (done, cancel) = (bridge.done.clone(), bridge.cancel.clone());
+        let (done, cancel, pending) = (
+            bridge.done.clone(),
+            bridge.cancel.clone(),
+            bridge.pending.clone(),
+        );
         let (Some(tool), None) = (tool, refusal.clone()) else {
             let why = refusal.unwrap_or_default();
             let _ = tx.send(reply(&[ContentPart::text(why)], true));
@@ -2800,6 +3072,27 @@ impl Inner {
             ));
             return;
         }
+        // Match the native execute_tool_ext journal guard. Main calls have
+        // already attempted their start row in claude_flush; a Claude child
+        // has no main transcript card, so record its row at dispatch instead.
+        let unjournaled = if main {
+            t.journal_failed.contains(&call_id)
+        } else {
+            self.store.tool_started(&t.sid, &call_id, &name).is_err()
+        };
+        if unjournaled {
+            tracing::warn!("Could not record the start of a tool call");
+            if !matches!(name.as_str(), "read" | "glob" | "grep" | "docs" | "recall") {
+                let out = ToolOutput::error(
+                    "Tessera could not record this action in its execution journal and paused it. Check the actual state before retrying. If the journal is still unavailable, ask the user for help.",
+                );
+                let line = reply(&out.content, out.is_error);
+                t.admissions.lock().in_flight.remove(&call_id);
+                done.lock().insert(call_id, out);
+                let _ = tx.send(line);
+                return;
+            }
+        }
         let seq = t
             .calls
             .get(&call_id)
@@ -2809,6 +3102,8 @@ impl Inner {
         let me = self.clone();
         let rt = rt.clone();
         let admissions = t.admissions.clone();
+        pending.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let child_journal = (!main && !unjournaled).then(|| (self.clone(), t.sid.clone()));
         tokio::spawn(async move {
             // Claude Code waits for an answer to every call: one goes back even
             // if the tool failed outright.
@@ -2838,14 +3133,22 @@ impl Inner {
                 }
             };
             let line = reply(&out.content, out.is_error);
+            if let Some((me, sid)) = child_journal {
+                let _ = me.store.tool_finished(&sid, &call_id);
+            }
             admissions.lock().in_flight.remove(&call_id);
             done.lock().insert(call_id, out);
             let _ = tx.send(line);
+            pending.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         });
     }
 
     /// Live text, reasoning and tool-call arguments as they stream.
     fn claude_stream(&self, rt: &Rt, t: &mut Turn, ev: &Value) {
+        if !stream_progress(ev) {
+            t.unrecognized("stream event or content type");
+            return;
+        }
         let index = ev.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
         let llm = match ev.get("type").and_then(Value::as_str).unwrap_or_default() {
             "message_start" => {
@@ -3096,7 +3399,9 @@ impl Inner {
             Err(e) => tracing::error!("claude code: saving a reply: {e}"),
         }
         for (id, name) in calls {
-            let _ = self.store.tool_started(&t.sid, &id, &name);
+            if self.store.tool_started(&t.sid, &id, &name).is_err() {
+                t.journal_failed.insert(id.clone());
+            }
             {
                 let mut st = rt.st.lock();
                 if st.budget.is_none() {
@@ -5613,6 +5918,7 @@ struct Bridge {
     /// What bridged calls of the main conversation returned, by call id,
     /// for their transcript entries.
     done: Arc<Mutex<HashMap<String, ToolOutput>>>,
+    pending: Arc<std::sync::atomic::AtomicUsize>,
     /// Cancelled when the turn ends: a call still running stops, and one
     /// that arrives later is refused.
     cancel: CancellationToken,
@@ -5642,6 +5948,9 @@ struct AgentRun {
     open: Vec<(String, String)>,
     started: bool,
     done: bool,
+    /// The CLI's canonical id for `stop_task`, separate from the agent id.
+    task_id: Option<String>,
+    stop_request: Option<String>,
     /// The user stopped it alone (`stop_task`).
     stop_asked: bool,
 }
@@ -5728,6 +6037,11 @@ struct Turn {
     mode: PermissionMode,
     author: Option<String>,
     command: String,
+    unknown: HashSet<&'static str>,
+    /// Kept processes inherit their already accepted registration.
+    hooks_ready: bool,
+    heard: tokio::time::Instant,
+    liveness_probe: Option<(String, tokio::time::Instant)>,
     /// No earlier Claude Code conversation for this chat.
     first: bool,
     /// A channel: queued messages start a new round instead.
@@ -5756,6 +6070,9 @@ struct Turn {
     deltas: super::deltas::Batcher,
     /// Tool calls without a result yet.
     open: Vec<(String, String)>,
+    /// Failed start rows for currently open tools. Presentation does not
+    /// make an unjournaled action safe to dispatch.
+    journal_failed: HashSet<String>,
     /// The transcript entry each tool call is in.
     calls: HashMap<String, u64>,
     /// Permission prompts waiting for the user, by request id.
@@ -5859,6 +6176,27 @@ fn input_fingerprint(message: &Value) -> Option<String> {
 }
 
 impl Turn {
+    fn note_activity(&mut self) {
+        self.heard = tokio::time::Instant::now();
+        self.liveness_probe = None;
+    }
+
+    fn has_unfinished_tool(&self) -> bool {
+        !self.open.is_empty()
+            || !self.tool_blocks.is_empty()
+            || self.pending.as_ref().is_some_and(|p| {
+                p.parts
+                    .iter()
+                    .any(|part| matches!(part, AssistantPart::ToolCall { .. }))
+            })
+    }
+
+    fn unrecognized(&mut self, stage: &'static str) {
+        if self.unknown.insert(stage) {
+            tracing::info!(stage, "Ignored an unrecognized Claude Code protocol item");
+        }
+    }
+
     /// Task IDs (including result-only identities) and Agent calls are two
     /// views of the same work. Multiple IDs for one call count only once.
     fn background_count(&self) -> usize {
@@ -5986,6 +6324,9 @@ impl Turn {
             }
             if let Some(a) = self.agents.get_mut(call) {
                 a.background = true;
+                if let Some(task) = task {
+                    a.task_id = Some(task.to_string());
+                }
             }
         } else {
             // agentId alone is correlation metadata, not launch evidence.
@@ -6067,6 +6408,7 @@ impl Turn {
             completion_dependency: false,
         });
         self.sent += 1;
+        self.note_activity();
         true
     }
 
@@ -6125,6 +6467,10 @@ impl Turn {
             mode,
             author,
             command: String::new(),
+            unknown: HashSet::new(),
+            hooks_ready: false,
+            heard: tokio::time::Instant::now(),
+            liveness_probe: None,
             first: false,
             room: false,
             started: false,
@@ -6143,6 +6489,7 @@ impl Turn {
             streaming: false,
             deltas: Default::default(),
             open: Vec::new(),
+            journal_failed: HashSet::new(),
             calls: HashMap::new(),
             approvals: HashMap::new(),
             gates: HashMap::new(),
@@ -6467,6 +6814,7 @@ mod tests {
                 used: 0,
                 calls: HashMap::new(),
                 soft_deadline: None,
+                warning: Default::default(),
                 wrapped: false,
                 closed: false,
             });
@@ -6544,6 +6892,7 @@ mod tests {
             used: 0,
             calls: HashMap::new(),
             soft_deadline: None,
+            warning: Default::default(),
             wrapped: false,
             closed: false,
         });
@@ -6588,6 +6937,7 @@ mod tests {
                 used: 0,
                 calls: HashMap::new(),
                 soft_deadline: None,
+                warning: Default::default(),
                 wrapped: false,
                 closed: false,
             });
@@ -7440,6 +7790,7 @@ mod tests {
                     tools,
                     done: Default::default(),
                     cancel: CancellationToken::new(),
+                    pending: Default::default(),
                 });
                 turn.open.push(("actor-call".into(), name.into()));
                 let mut hook = actor.clone();

@@ -1,13 +1,13 @@
 # Notifications and files for the user
 ## `notify`: tell the user on their phone and computers
-- An alert on devices taking notifications, even with Tessera closed. One live alert per chat or job, replaced rather than stacked. An active device keeps the others quiet. Opening the chat anywhere clears its alerts.
-- Use it when the user asked to be told ("let me know when…", "remind me…"), or for a result they're waiting on during long, background or scheduled work. Not for progress, and not when they're clearly chatting with you right now.
-- `title`: the headline (≤ 80 characters). `body`: the point in plain text (≤ 600), e.g. the answer or what they need to do. No markdown.
-- `at`: send it later, a reminder: `in 20m`, `in 1h 30m`, `15:30`, `3pm`, `tomorrow 9:00`, `2026-10-02 14:00` (server time). The result gives an id; `cancel: <id>` removes it.
-- Reserve `urgent: true` for a security incident, an outage lasting minutes, or results the user asked for.
-`notify` saves an alert and reports Page, Digest, Silent, a grouped repeat id, or a scheduled time. Bot updates default to Digest. Use `urgent` only for security incidents, outages lasting minutes, or results the user asked for. Changed text and urgent news are never rate-throttled. `at` sends a reminder later (it always alerts, as the user asked for it), using the server's local time unless an ISO offset is given. Only exact repeats group. The owner can mute or downgrade a source in the inbox and restore it in Settings.
-- Recurring checks should still send only meaningful changes or requested results, not an all-clear on every run. Give temporary checks an end with `until`, `max_runs` or `end` in `docs scheduling`.
-- A phone with Tessera closed checks about every 15 minutes (on time for scheduled ones when the phone allows it); open or "Stay connected: always", at once.
+- Updates go to the digest by default, not to the phone. A normal reply, scheduled check, all-clear or routine outage report does not need a phone alert. Avoid notifying for routine progress at all.
+- A phone alert needs `reason: "requested"` only when the owner explicitly asked to be alerted for that result, or `reason: "security"` for a real security incident that needs their attention. Do not infer an alert request from asking you to do work. Asking for a result in chat is not asking for a phone interruption.
+- `urgent` alone does not page. Legacy routine urgent flags stay in the digest. Bot and scheduled security reports page at most once per source in four hours, including across restarts. Further reports remain in the inbox and digest. Approvals, questions, sign-in requests and failure of owner-started work have their own automatic alerts.
+- `title` is a plain headline up to 80 characters. `body` is the point, up to 600 characters. No markdown.
+- `at` sends an owner-requested reminder later, such as `in 20m`, `15:30` or `tomorrow 9:00`, in server time unless an ISO offset is supplied. Do not set reminders the owner did not request. The result gives an id. `cancel` removes a scheduled reminder.
+- The tool reports Page, Digest, Silent, a grouped repeat id or a scheduled time. The owner can mute a source and kind with Fewer like this, undo it, or restore defaults in Settings. Never try another source to evade a mute.
+- Recurring checks send only meaningful changes or requested results, never an all-clear every run. Give temporary checks an end with `until`, `max_runs` or `end` in `docs scheduling`.
+- A closed phone checks roughly every 15 minutes when Android allows it. Open connected apps receive updates at once. Looking at a finished reply keeps that reply silent across devices. Other action-needed alerts are suppressed only on the device already viewing the chat.
 ## `share_file`: give the user a file
 - Puts a file from the server into the chat as a download card; one tap saves it to the phone's Downloads or (computer) where they pick. Up to 1 GB. The card is a copy made when shared: later changes to the file don't change it.
 - Use it when the user wants the file itself (a report, export, image, archive, build): "send me…", "I need it on my phone". Otherwise answer in the chat.

@@ -572,7 +572,8 @@ async fn the_memory_review_is_a_hidden_helper_on_the_memory_model() {
         )]),
     );
     h.mock.route(KEY, Reply::Text("Saved.".into()));
-    // Some real work first, so the review is offered the skill tools too.
+    // Some real work first, and the user asks for a skill, so the review is
+    // offered the skill tools too (tool output alone keeps them away).
     for n in 1..=4 {
         h.mock.push(Reply::Tools(vec![(
             "bash".into(),
@@ -599,7 +600,11 @@ async fn the_memory_review_is_a_hidden_helper_on_the_memory_model() {
     )
     .await;
     let mut events = h.engine.subscribe();
-    h.send(&s.id, "please use bullet points from now on").await;
+    h.send(
+        &s.id,
+        "please use bullet points from now on, and save how you did this as a skill",
+    )
+    .await;
     // The parent chat is told what was learned, as before.
     let notice = tokio::time::timeout(Duration::from_secs(15), async {
         loop {

@@ -34,7 +34,9 @@ run(async () => {
   await p.viewport(1440, 900);
   await signIn(p, "Desktop");
   const list = await call(p, "mock_machines", { me: { name: "Desktop" } });
-  const me = (Array.isArray(list) ? list : []).find((m) => m.name === "Desktop");
+  // The fixture list already includes a Desktop. mock_machines appends this
+  // newly paired device, not the seeded machine with the same display name.
+  const me = (Array.isArray(list) ? list : []).findLast((m) => m.name === "Desktop");
   check(!!me && me.scope.webviews === true, "this device is the machine Desktop, with web views on", me?.scope);
   await ws(p, `m.openSession('${A_SID}', { pane: m.workspace.focused() })`);
   await sleep(600);

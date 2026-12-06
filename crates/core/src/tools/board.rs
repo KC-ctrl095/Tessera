@@ -1,6 +1,5 @@
-//! `whiteboard`: show the user something in a tile beside the chat, ask
-//! them for input there, or look at what a board shows (including pages the
-//! user opened themselves).
+//! `whiteboard`: draw a richer visual in the chat, ask for input, or look at
+//! what a board shows (including pages the user opened themselves).
 
 use base64::Engine as _;
 use futures::future::BoxFuture;
@@ -36,11 +35,10 @@ impl Tool for Whiteboard {
         "whiteboard"
     }
     fn description(&self) -> String {
-        "Visuals the user asked for. `show` one of: `html` (self-contained, no network; see `docs whiteboards`), \
-         `markdown`, `image_path`, `url`, `local_port` (a web app here): a card in the chat; `open: true` also \
-         opens a tile, only if asked. `id` updates it. `ask` waits for a `signature` (PNG), `text`, `choice` or \
-         `confirm`. `read`/`look` (`id`/`title`, else latest): its content, or the user's screen of it (also \
-         pages they opened); `list` shows all."
+        "Rich visuals drawn in the chat (`docs whiteboards` for styles and `card`/`chart` answer blocks). \
+         `show` `html` (no network), `markdown`, `image_path`, `url` or `local_port`; `id` updates. \
+         `open: true` only if asked or needed to act there. `ask` waits for `signature`, `text`, `choice` or \
+         `confirm`. `read`/`look` (`id`/`title`, else latest): content or user's screen; `list` shows all."
             .into()
     }
     fn schema(&self) -> Value {
@@ -175,19 +173,32 @@ impl Tool for Whiteboard {
                                     .board_list(&ctx.session_id)
                                     .iter()
                                     .any(|v| v.board.id == b.id && !v.on_screen.is_empty());
+                            let inline = !on_screen && drawn_inline(&b.content);
                             ToolOutput::text(format!(
-                                "{} whiteboard {} (\"{}\"); {}. Pass `id: {}` to update it.",
+                                "{} whiteboard {} (\"{}\"); {}. Pass `id: {}` to update it.{}",
                                 if id.is_some() { "Updated" } else { "Made" },
                                 b.id,
                                 b.title,
                                 if on_screen {
                                     "it is in a tile beside this chat"
+                                } else if inline {
+                                    "it is drawn in the chat here, where the user sees it"
                                 } else {
                                     "it is a card in the chat that the user can open"
                                 },
-                                b.id
+                                b.id,
+                                if inline {
+                                    " To place it inside your answer, put this id in a fenced `visual` block."
+                                } else {
+                                    ""
+                                },
                             ))
-                            .with_details(json!({"board": {"id": b.id, "title": b.title, "kind": kind(&b.content)}}))
+                            .with_details(json!({"board": {
+                                "id": b.id,
+                                "title": b.title,
+                                "kind": kind(&b.content),
+                                "inline": inline,
+                            }}))
                         }
                         Err(e) => ToolOutput::error(e),
                     }
@@ -243,6 +254,16 @@ async fn ask_machine_first(
         .admit_on(Some(&machine), &ctx.session_id, mark, "show", "")
         .await?;
     Ok(Some(machine))
+}
+
+/// Visuals, notes and pictures are drawn right in the chat where they are
+/// shown (clients from before this show a card); web pages and web apps are
+/// cards that open a web view.
+fn drawn_inline(c: &BoardContent) -> bool {
+    matches!(
+        c,
+        BoardContent::Html { .. } | BoardContent::Markdown { .. } | BoardContent::Image { .. }
+    )
 }
 
 fn open(args: &Value) -> bool {
@@ -592,8 +613,10 @@ async fn ask(args: &Value, id: Option<String>, title: Option<String>, ctx: &Tool
         _ => Vec::new(),
     };
     (ctx.progress)("Waiting for the user's answer…\n");
-    // The question shows in the chat; a board it is about goes on screen.
-    let tile = id.is_some() || open(args);
+    // The chat can show and ask about its own visuals. Only put a tile up
+    // when requested or when there is a web page to act in.
+    let tile = open(args)
+        || (id.is_some() && target(args, ctx).is_ok_and(|v| !drawn_inline(&v.board.content)));
     if tile
         && let Some(board) = id.as_deref()
         && let Err(e) = ask_machine_first(ctx, Some(board), None).await

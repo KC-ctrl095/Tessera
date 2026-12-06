@@ -7,7 +7,7 @@ import type { OAuthStart } from "../../proto/OAuthStart";
 import type { ProviderInfo } from "../../proto/ProviderInfo";
 import type { ProviderKind } from "../../proto/ProviderKind";
 import type { SmallMode } from "../../proto/SmallMode";
-import { accountShort, api, modelLabel, providersTick, refreshProviders, setState, state } from "../../lib/store";
+import { accountShort, api, modelLabel, modelsRefreshing, providersTick, refreshProviders, reloadModels, setState, state } from "../../lib/store";
 import { shortLabel } from "../../lib/thinking";
 import { confirmDialog, errorMessage, promptDialog, toast, toastError } from "../../lib/ui";
 import { fmtTokens, openExternal, plural } from "../../lib/util";
@@ -55,7 +55,6 @@ export function ModelsTab() {
   const [form, setForm] = createSignal<"openai" | "anthropic" | "claude" | "more-chatgpt" | "more-claude" | null>(null);
   /** A Claude account just added: its sign-in steps stay open here until it is ready. */
   const [newClaude, setNewClaude] = createSignal<string | null>(null);
-  const [refreshing, setRefreshing] = createSignal(false);
   const [starting, setStarting] = createSignal<string | null>(null);
   /** Connecting another service: open by itself while nothing is connected. */
   const [connecting, setConnecting] = createSignal(false);
@@ -194,30 +193,19 @@ export function ModelsTab() {
         </Show>
         <For each={state.providers}>{(p) => <ProviderCard p={p} onSignIn={() => startOauth(p.id)} />}</For>
         <AccountsRow />
+        <div class="models-refresh">
+          <button type="button" class="btn btn-sm" style={{ "min-height": "44px" }} disabled={modelsRefreshing()} onClick={() => void reloadModels(true)}>
+            <Show when={modelsRefreshing()} fallback={<Icon name="refresh" size={14} />}><Spinner size={13} /></Show>
+            Look for new models
+          </button>
+          <span class="muted small">Checks your connected services without loading local models.</span>
+        </div>
       </Card>
 
       <HelpersCard />
 
-      <Advanced label="More: models for titles, summaries and memory; look for new models">
+      <Advanced label="More: models for titles, summaries and memory">
         <RolesSection others />
-        <div class="models-refresh">
-          <button
-            type="button"
-            class="btn btn-sm"
-            disabled={refreshing()}
-            onClick={async () => {
-              setRefreshing(true);
-              await refreshProviders(true);
-              setRefreshing(false);
-            }}
-          >
-            <Show when={refreshing()} fallback={<Icon name="refresh" size={14} />}>
-              <Spinner size={13} />
-            </Show>
-            Look for new models
-          </button>
-          <span class="muted small">Asks each service again which models it has.</span>
-        </div>
       </Advanced>
 
       <Show when={oauth()} keyed>

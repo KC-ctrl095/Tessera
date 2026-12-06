@@ -37,6 +37,18 @@ pub struct View {
     pub messages: Vec<Msg>,
     /// Index into `entries` where the verbatim region starts.
     pub first_kept_seq: u64,
+    // From the tail so provider examples can be prepended without shifting it.
+    voice_from_tail: Option<usize>,
+}
+
+impl View {
+    pub(crate) fn append_voice_instruction(&mut self, instruction: &str) {
+        if let Some(distance) = self.voice_from_tail
+            && let Some(Msg::User(content)) = self.messages.iter_mut().rev().nth(distance)
+        {
+            content.push(ContentPart::text(instruction));
+        }
+    }
 }
 
 /// A reply the connection cut off before it finished, kept so the user still
@@ -131,6 +143,19 @@ pub fn build_view_as(
     ledger: Option<&TaskLedger>,
     who: &Perspective<'_>,
 ) -> View {
+    build_view_before(entries, internal, ledger, who, None)
+}
+
+/// Render the same prefix as a regular request, stopping before `cut`.
+/// A checkpoint is appended after the verbatim messages it kept, so look
+/// for it in the whole history, not just in the part being summarised.
+pub(crate) fn build_view_before(
+    entries: &[Entry],
+    internal: &SessionInternal,
+    ledger: Option<&TaskLedger>,
+    who: &Perspective<'_>,
+    cut: Option<u64>,
+) -> View {
     let compaction = last_compaction(entries);
     let (boundary_seq, first_kept) = compaction
         .map(|(seq, _, first)| (seq, first))
@@ -147,7 +172,11 @@ pub fn build_view_as(
             summary, ledger,
         ))]));
     }
+    let mut voice_index = None;
     let mut open_calls: Vec<String> = Vec::new();
+    let entries = cut.map_or(entries, |cut| {
+        &entries[..entries.partition_point(|e| e.seq < cut)]
+    });
     for e in entries {
         if e.seq < first_kept || interrupted_reply(&e.body) {
             continue;
@@ -161,6 +190,9 @@ pub fn build_view_as(
                     None if who.room => prefixed(content, "[user]:"),
                     None => content.clone(),
                 };
+                if author.is_none() && internal.turn_human == Some((e.seq, true)) {
+                    voice_index = Some(messages.len());
+                }
                 messages.push(Msg::User(content));
             }
             EntryBody::Assistant {
@@ -254,6 +286,7 @@ pub fn build_view_as(
     }
     // Trailing unanswered calls are left open: the caller is about to run them.
     View {
+        voice_from_tail: voice_index.map(|i| messages.len() - 1 - i),
         messages,
         first_kept_seq: first_kept,
     }
@@ -464,6 +497,32 @@ pub fn choose_cut(entries: &[Entry], from_seq: u64, keep: u64) -> Option<u64> {
     }
     // Never cut at the very start of the region (nothing to fold).
     cut.filter(|c| region.first().is_some_and(|f| *c > f.seq))
+}
+
+/// Checkpoints may trim history, but keep the spoken question verbatim for
+/// as long as its turn is active. Ordinary tool-output pruning is unaffected.
+pub(crate) fn checkpoint_cut(
+    entries: &[Entry],
+    from: u64,
+    keep: u64,
+    internal: &SessionInternal,
+) -> Option<u64> {
+    let cut = choose_cut(entries, from, keep)?;
+    let Some((origin, true)) = internal.turn_human else {
+        return Some(cut);
+    };
+    let cut = cut.min(origin);
+    entries
+        .iter()
+        .any(|e| {
+            e.seq >= from
+                && e.seq < cut
+                && !matches!(
+                    e.body,
+                    EntryBody::Compaction { .. } | EntryBody::Notice { .. }
+                )
+        })
+        .then_some(cut)
 }
 
 /// Stage 0: tokens of reasoning still replayed in the view, which dropping
@@ -996,6 +1055,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn voice_checkpoint_keeps_the_turn_question() {
+        let entries = [
+            user(1, "Older question"),
+            user(2, "Spoken question"),
+            call(3, "call"),
+            user(4, "Typed steering"),
+        ];
+        let internal = SessionInternal {
+            turn_human: Some((2, true)),
+            ..Default::default()
+        };
+        assert_eq!(choose_cut(&entries, 0, 1), Some(4));
+        assert_eq!(checkpoint_cut(&entries, 0, 1, &internal), Some(2));
+        assert_eq!(checkpoint_cut(&entries, 2, 1, &internal), None);
+    }
+
     fn user(seq: u64, t: &str) -> Entry {
         e(
             seq,
@@ -1076,6 +1152,75 @@ mod tests {
         // Nothing before the region start to stub.
         let (cut, saved) = observation_point(&entries[..3], &internal, 1_000);
         assert_eq!((cut, saved), (0, 0));
+    }
+
+    #[test]
+    fn another_checkpoint_keeps_the_visible_prefix_when_the_previous_marker_is_late() {
+        let mut two_calls = call(2, "a");
+        let EntryBody::Assistant { content, .. } = &mut two_calls.body else {
+            unreachable!()
+        };
+        content.push(AssistantPart::ToolCall {
+            id: "b".into(),
+            name: "read".into(),
+            arguments: json!({"path": "widget.txt"}),
+        });
+        let entries = vec![
+            two_calls,
+            result(3, "a", 1_500),
+            result(4, "b", 1_500),
+            user(5, "continue"),
+            call(6, "unanswered"),
+            e(
+                7,
+                EntryBody::Compaction {
+                    summary: "Keep the existing layout. The draft is in widget.txt.".repeat(30),
+                    first_kept_seq: 2,
+                    tokens_before: 2_000,
+                    tokens_after: 1_000,
+                    external: false,
+                },
+            ),
+        ];
+        let internal = SessionInternal::default();
+        let ledger = TaskLedger {
+            goal: "Finish the draft".into(),
+            ..TaskLedger::default()
+        };
+        let who = Perspective {
+            speaker: None,
+            room: false,
+            handle: &|_| String::new(),
+        };
+        let cut = choose_cut(&entries, 2, 200).unwrap();
+        assert_eq!(
+            cut, 5,
+            "both results and their call stay on one side of the cut"
+        );
+        let full = build_view_as(&entries, &internal, Some(&ledger), &who);
+        let original = build_view_as(&entries[..3], &internal, Some(&ledger), &who);
+        let prefix = build_view_before(&entries, &internal, Some(&ledger), &who, Some(cut));
+        assert_eq!(prefix.first_kept_seq, 2);
+        assert_eq!(
+            format!("{:?}", prefix.messages),
+            format!("{:?}", &full.messages[..4])
+        );
+        assert!(
+            matches!(&prefix.messages[0], Msg::User(parts) if tessera_proto::plain_text(parts).contains("Finish the draft"))
+        );
+        assert!(matches!(&prefix.messages[2], Msg::ToolResult { call_id, .. } if call_id == "a"));
+        assert!(matches!(&prefix.messages[3], Msg::ToolResult { call_id, .. } if call_id == "b"));
+        assert!(
+            matches!(full.messages.last(), Some(Msg::Assistant(parts)) if parts.iter().any(|p| matches!(p,
+                AssistantPart::ToolCall { id, .. } if id == "unanswered"
+            )))
+        );
+        assert!(matches!(original.messages.first(), Some(Msg::Assistant(_))));
+        println!(
+            "checkpoint history prefix: 0 -> {} matching messages (~{} estimated tokens); 2/2 results kept together, 1/1 pending call retained",
+            prefix.messages.len(),
+            estimate_msgs(&prefix.messages)
+        );
     }
 
     #[test]

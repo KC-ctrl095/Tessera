@@ -357,23 +357,34 @@ async fn a_review_of_web_reading_gets_no_skill_tools() {
     assert_eq!(tools, vec!["memory"], "{tools:?}");
 }
 
+/// Tool output can carry outside text too (a command's output, a file):
+/// real work alone doesn't offer the review the skill tools.
 #[tokio::test]
-async fn a_chat_that_did_real_work_gets_the_skill_rules_and_one_new_skill() {
+async fn real_work_alone_gets_a_review_without_skill_tools() {
     let h = reviewing_harness().await;
-    // The reviewer tries two skills; the second is one too many.
+    h.mock.route(KEY, Reply::Text("Nothing to save.".into()));
+    for n in 1..=4 {
+        h.mock.push(bash(n));
+    }
+    h.mock.push(Reply::Text("Deployed.".into()));
+    let s = h.session().await;
+    h.send(&s.id, "deploy the blog to my homelab").await;
+    h.settle(&s.id).await;
+    let (_, tools) = review_request(&h).await;
+    assert_eq!(tools, vec!["memory"], "{tools:?}");
+}
+
+#[tokio::test]
+async fn a_chat_that_did_real_work_and_asked_gets_the_skill_rules() {
+    let h = reviewing_harness().await;
+    // (One new skill per turn is checked in
+    // `real_work_earns_one_skill_per_turn_and_near_duplicates_are_refused`;
+    // a user's request lifts it.)
     h.mock.route(
         KEY,
         create(
             "deploy-blog",
             "Deploy the blog to the homelab with hugo and rsync",
-            DEPLOY,
-        ),
-    );
-    h.mock.route(
-        KEY,
-        create(
-            "caddy-reload",
-            "Reload caddy on the homelab after changing files",
             DEPLOY,
         ),
     );
@@ -383,7 +394,11 @@ async fn a_chat_that_did_real_work_gets_the_skill_rules_and_one_new_skill() {
     }
     h.mock.push(Reply::Text("Deployed.".into()));
     let s = h.session().await;
-    h.send(&s.id, "deploy the blog to my homelab").await;
+    h.send(
+        &s.id,
+        "deploy the blog to my homelab, and save the steps as a skill",
+    )
+    .await;
     h.settle(&s.id).await;
     let notice = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -726,10 +741,10 @@ async fn the_prompt_and_tools_say_chat_first_and_tiles_when_asked() {
             .unwrap_or_default()
             .to_string()
     };
-    // Agents' work is cards in the chat; a tile only when asked (AGENT-TILES).
+    // Agents' visuals are drawn in the chat; a tile only when asked (AGENT-TILES).
     assert!(
-        desc("whiteboard").contains("a card in the chat")
-            && desc("whiteboard").contains("`open: true` also opens a tile, only if asked"),
+        desc("whiteboard").contains("drawn in the chat")
+            && desc("whiteboard").contains("`open: true` only if asked"),
         "{}",
         desc("whiteboard")
     );

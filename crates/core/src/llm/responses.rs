@@ -464,6 +464,7 @@ pub async fn codex_models(
     let mut rb = http
         .get(format!("{}/models", base_url.trim_end_matches('/')))
         .query(&[("client_version", "1.0.0")])
+        .header("cache-control", "no-cache")
         .timeout(std::time::Duration::from_secs(10));
     for (k, v) in headers {
         rb = rb.header(k, v);
@@ -471,11 +472,23 @@ pub async fn codex_models(
     let resp = rb.send().await.map_err(LlmError::network)?;
     super::check_redirect(&resp)?;
     let status = resp.status().as_u16();
-    let text = resp.text().await.map_err(LlmError::network)?;
+    let mut remaining = super::model_list::MAX_BYTES;
+    let text = super::model_list::text(resp, &mut remaining).await?;
     if !(200..300).contains(&status) {
         return Err(LlmError::from_http(status, &text, None));
     }
-    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| LlmError::new(super::ErrorKind::Fatal, e.to_string()))?;
+    if v.get("models")
+        .or_else(|| v.get("data"))
+        .and_then(Value::as_array)
+        .is_none()
+    {
+        return Err(LlmError::new(
+            super::ErrorKind::Fatal,
+            "ChatGPT did not return a model list.",
+        ));
+    }
     Ok(parse_codex_models(&v))
 }
 

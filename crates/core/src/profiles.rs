@@ -703,7 +703,7 @@ pub struct LeanStart {
 /// words the prompt's line gives each.
 pub const LEAN_START_LATER: &[(&str, &str)] = &[
     ("note", "the user's notes"),
-    ("whiteboard", "show visuals, ask in a card"),
+    ("whiteboard", "charts, diagrams, questions"),
     ("browser", "a real browser shared with the user"),
     ("schedule", "scheduled jobs"),
     ("notify", "notifications, reminders"),
@@ -752,10 +752,9 @@ can't add entries to an allowed home folder itself: `write` can. Each machine se
 less); nothing here widens them. `docs machines`.";
 
 /// For when `whiteboard` is on (it starts off).
-const WHITEBOARD_SHORT: &str = "Visuals the user asked for. `show` a card in the chat: `html` (self-contained, no \
-network; `docs whiteboards`), `markdown`, `image_path`, `url` or `local_port` (a web app here); `open: true` also a \
-tile, only if asked; `id` updates. `ask` waits for `input`: signature (PNG), text, choice, confirm. `read`/`look` \
-(`id`/`title`, else latest): content, or the user's screen of it (also pages they opened); `list`.";
+const WHITEBOARD_SHORT: &str = "Rich visuals drawn in the chat (`docs whiteboards`): `show` `html` (no network), \
+`markdown`, `image_path`, `url` or `local_port`; `id` updates. `open: true` only if asked or needed for input. \
+`ask` waits for signature, text, choice or confirm. `read`/`look` (`id`/`title`, else latest), `list`.";
 
 const LIST_SECRETS: &str = " `action: \"list\"`: every saved one this chat may use (names only).";
 

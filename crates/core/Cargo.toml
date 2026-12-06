@@ -32,6 +32,7 @@ url.workspace = true
 dirs.workspace = true
 toml.workspace = true
 regex.workspace = true
+pulldown-cmark.workspace = true
 globset.workspace = true
 ignore.workspace = true
 time.workspace = true

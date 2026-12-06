@@ -269,13 +269,15 @@ async fn strangers_cant_lock_the_owner_out_of_pairing_at_the_server() {
     let http = reqwest::Client::new();
     // Encrypted pairing through the tunnel (cloudflared on this computer
     // names the client), with guesses.
-    let through_tunnel = |guess: &'static str| {
+    // Each guess comes from its own address: one address has a smaller
+    // budget of its own (server unit tests); this checks the network's.
+    let through_tunnel = |guess: &'static str, from: String| {
         let (http, url) = (http.clone(), url.clone());
         async move {
             let (pake, msg) = tessera_secure::pairing::DevicePake::start(guess);
             let r = http
                 .post(format!("{url}/api/pair/start"))
-                .header("cf-connecting-ip", "203.0.113.9")
+                .header("cf-connecting-ip", from.as_str())
                 .json(&serde_json::json!({ "pake": tessera_secure::b64(&msg) }))
                 .send()
                 .await
@@ -289,7 +291,7 @@ async fn strangers_cant_lock_the_owner_out_of_pairing_at_the_server() {
                 .unwrap();
             let sealed = keys.seal_to_server(br#"{"device_name":"x"}"#);
             http.post(format!("{url}/api/pair/finish"))
-                .header("cf-connecting-ip", "203.0.113.9")
+                .header("cf-connecting-ip", from.as_str())
                 .json(&serde_json::json!({
                     "pairing": started.pairing,
                     "sealed": tessera_secure::b64(&sealed),
@@ -303,8 +305,8 @@ async fn strangers_cant_lock_the_owner_out_of_pairing_at_the_server() {
     };
     // No code is active, yet the first step answers as if one were.
     let mut statuses = Vec::new();
-    for _ in 0..12 {
-        statuses.push(through_tunnel("1234-5678").await);
+    for i in 0..12 {
+        statuses.push(through_tunnel("1234-5678", format!("203.0.113.{}", i + 1)).await);
     }
     assert_eq!(&statuses[..10], &[401; 10], "{statuses:?}");
     assert_eq!(statuses[11], 429, "the network's tries are used up");
@@ -323,7 +325,10 @@ async fn strangers_cant_lock_the_owner_out_of_pairing_at_the_server() {
         .unwrap();
     // The network still waits.
     let (_code, _) = engine.store().create_pairing_code(60_000).unwrap();
-    assert_eq!(through_tunnel("1234-5678").await, 429);
+    assert_eq!(
+        through_tunnel("1234-5678", "203.0.113.20".into()).await,
+        429
+    );
 }
 
 #[tokio::test]
@@ -865,6 +870,7 @@ async fn whiteboard_page_grants_are_bounded_and_cannot_read_a_later_revision() {
         content: BoardContent::Html {
             html: "<p>first revision</p>".into(),
         },
+        content_ref: false,
         version: 1,
         created_at: 0,
         updated_at: 0,
@@ -968,7 +974,7 @@ async fn maximum_content_round_trip(encrypted: bool) {
             cwd: Some(std::env::temp_dir().display().to_string()), model: None,
             title: Some("maximum content".into()), bot_id: None, private: false, lean: false,
         }).await.unwrap();
-        let make = |text: String| Request::Send { session_id: info.id.clone(),
+        let make = |text: String| Request::Send { voice: None, session_id: info.id.clone(),
             content: vec![ContentPart::text(text)], delivery: Delivery::Auto, attachments: vec![] };
         // First create_session is id 1, then sends are ids 2 and 3. Both have
         // the same envelope length. Exercise the actual serialized ceiling.
@@ -1035,7 +1041,7 @@ async fn private_escaped_ten_files_are_refused(encrypted: bool) {
             name: format!("escaped-{i}.txt"), mime: "text/plain".into(),
             data: tessera_secure::b64(&vec![1; 256 * 1024]),
         }).collect();
-        let make = |text: String| Request::Send { session_id: info.id.clone(),
+        let make = |text: String| Request::Send { voice: None, session_id: info.id.clone(),
             content: vec![ContentPart::text(text)], delivery: Delivery::Auto, attachments: attachments.clone() };
         // Each file is within the private inline cap, but U+0001 expands to
         // six JSON bytes after base64 decoding. Fill the admitted request to

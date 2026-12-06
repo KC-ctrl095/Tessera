@@ -1,5 +1,6 @@
 import { createEffect, onCleanup } from "solid-js";
 import { StreamRenderer, adopt, park } from "../../lib/mdstream";
+import type { Placement } from "../../lib/visuals";
 import { copyText, openExternal } from "../../lib/util";
 
 /** How many Markdown blocks are streaming right now (across all tiles). */
@@ -16,7 +17,7 @@ let live = 0;
  * is redone less often rather than taking every frame. When the reply is
  * committed, the message that replaces this copy takes its DOM as it is.
  */
-export function Markdown(props: { text: string; streaming?: boolean; class?: string }) {
+export function Markdown(props: { text: string; streaming?: boolean; class?: string; answer?: boolean; placement?: Placement }) {
   let el!: HTMLDivElement;
   let r: StreamRenderer | undefined;
   let raf = 0;
@@ -38,7 +39,8 @@ export function Markdown(props: { text: string; streaming?: boolean; class?: str
     timer = undefined;
     const text = props.text;
     const streaming = !!props.streaming;
-    r ??= adopt(text, el) ?? new StreamRenderer(el);
+    r ??= adopt(text, el, props.answer, !!props.placement) ?? new StreamRenderer(el, props.answer);
+    r.placement = props.placement;
     const t0 = performance.now();
     r.update(text, !streaming);
     if (!streaming) return;
@@ -73,7 +75,7 @@ export function Markdown(props: { text: string; streaming?: boolean; class?: str
     cancel();
     count(false);
     // A streamed reply being committed: the message that replaces it takes this DOM.
-    if (r?.streamed) park(r, seen);
+    if (r && !r.disposeVisuals() && r.streamed) park(r, seen);
   });
 
   const onClick = (e: MouseEvent) => {
@@ -120,7 +122,7 @@ export function Markdown(props: { text: string; streaming?: boolean; class?: str
     <div
       ref={el}
       class={"md" + (props.class ? " " + props.class : "")}
-      classList={{ streaming: !!props.streaming }}
+      classList={{ streaming: !!props.streaming, "md-answer": !!props.answer }}
       onClick={onClick}
       onAuxClick={onAuxClick}
       onMouseDown={onMouseDown}

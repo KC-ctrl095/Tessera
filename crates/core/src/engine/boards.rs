@@ -399,6 +399,7 @@ impl Inner {
                         .unwrap_or_else(|| default_title(&content).into()),
                     host: host.unwrap_or_else(|| self.web_host(session_id, &content, by_user)),
                     content,
+                    content_ref: false,
                     version: 1,
                     created_at: now,
                     updated_at: now,

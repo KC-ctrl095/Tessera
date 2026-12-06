@@ -37,6 +37,29 @@ run(async () => {
   check(!s?.slow && s?.warn.length === 0, "no note on a fast server", s);
   await p.shot(`${SHOTS}/webview-quality-desk-fast.png`);
 
+  // Exact-origin private-site settings are visible and round-trip.
+  check(await p.eval(`!!document.querySelector('textarea[aria-label="Allowed private sites"]')`), 'private-site allow list is available in settings');
+  await p.eval(`(() => {
+    const t = document.querySelector('textarea[aria-label="Allowed private sites"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(t, 'http://localhost:18272\\nhttp://192.168.0.1');
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+    [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Save sites').click();
+  })()`);
+  await sleep(500);
+  check(JSON.stringify((await info()).private_sites) === JSON.stringify(['http://localhost:18272', 'http://192.168.0.1']), 'private sites save as exact origins without paths');
+
+  for (const width of [344, 768, 1440]) {
+    await p.viewport(width, 900);
+    for (const theme of ['light', 'dark']) {
+      await p.theme(theme);
+      await p.eval(`document.querySelector('textarea[aria-label="Allowed private sites"]').scrollIntoView({block:'center'})`);
+      await sleep(200);
+      check(await p.eval(`document.documentElement.scrollWidth <= innerWidth + 1`), `private sites fit ${width}px ${theme}`);
+      await p.shot(`${SHOTS}/webview-private-sites-${width}-${theme}.png`);
+    }
+  }
+
   // Smooth is saved on the server and explained.
   await choose(p, "Smooth");
   s = await state(p);

@@ -1,7 +1,7 @@
 // Idle timers and one entry per second in a long-lived Claude chat. Keep the
 // workload in server state, and wait for lazy helper cards before measuring.
 import fs from 'node:fs';
-import { SCRATCH, check, device, finish, mock, run, signIn, sleep, wsClient } from './cdp.mjs';
+import { SCRATCH, check, device, finish, mock, openLive, run, signIn, sleep, wsClient } from './cdp.mjs';
 import { helperStatusChecks } from './helper-status.mjs';
 
 const T = '.pane.focused .transcript';
@@ -68,7 +68,8 @@ run(async () => {
     await p.send('Emulation.setCPUThrottlingRate', { rate: 4 });
     const began = Date.now();
     await p.eval(`__mod('lib/workspace.ts').then(m => m.openSession(${JSON.stringify(f.id)}, { pane: m.workspace.focused() }))`);
-    await p.waitFor(`document.querySelector('${T} .tool[data-status="running"]')`, 90000);
+    // The running turn draws as its live line (its steps, the running one too, are folded into it).
+    await p.waitFor(`document.querySelector('${T} .item-fold:not([hidden]) .turn-fold.live')`, 90000);
     const opened = Date.now() - began;
     await p.waitFor(`__mod('components/chat/SubagentGate.tsx').then(async m => !!(await m.subagentParts.load()) && m.childSessions(${JSON.stringify(f.id)}).length === 143)`, 60000);
     await p.waitFor(`document.querySelector('.pane.focused .composer textarea')`, 10000);
@@ -76,6 +77,10 @@ run(async () => {
     // not the intentionally bounded first-open state covered by history-paging.
     await p.eval(`__mod('lib/history.ts').then(m => m.historyTo(${JSON.stringify(f.id)}, 0))`);
     await sleep(2000);
+    // Measured with the running turn opened, as a reader looking at its steps sees it: the running
+    // call and its timer mounted (the most drawn there is; folded, the turn is one line).
+    await openLive(p, '.pane.focused', 10000);
+    await p.waitFor(`document.querySelector('${T} .tool[data-status="running"]')`, 30000);
     const workload = await p.eval(`__mod('lib/store.ts').then(m => { const s = m.state.sessions[${JSON.stringify(f.id)}], children = Object.values(m.state.sessions).filter(s => s.info.parent_id === ${JSON.stringify(f.id)}); return { entries: s.entries.length, helpers: children.length, legacy: children.filter(s => !s.info.helper_owner).length, completed: children.filter(s => s.info.status === 'idle').length, zeroSteps: children.filter(s => s.info.steps === 0).length, runningHelpers: children.filter(s => s.info.status === 'running').length, running: Object.keys(s.running), timer: !!document.querySelector('${T} .tool-time.live'), rows: document.querySelectorAll('${T} .item').length }; })`);
     check(workload.entries >= 17000 && workload.helpers === 143 && workload.legacy === Number(process.env.BUSY_LEGACY ?? 0) && workload.completed === 140 && workload.runningHelpers === 3 && workload.zeroSteps === Number(process.env.BUSY_ZERO_STEPS ?? 24) && workload.timer && workload.running.includes(f.tool), `${label}: the full saved workload and running timer are mounted`, workload);
     if (!process.env.BUSY_B24) {

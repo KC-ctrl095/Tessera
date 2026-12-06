@@ -9,6 +9,7 @@ license.workspace = true
 ts = ["dep:ts-rs"]
 
 [dependencies]
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ts-rs = { workspace = true, optional = true }

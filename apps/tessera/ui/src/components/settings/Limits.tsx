@@ -1,6 +1,6 @@
 // Settings → Usage: a subscription's usage limits (its 5-hour and weekly
 // windows, and a model's own when one comes up), as the provider last
-// reported them along with a reply. Nothing is fetched just to show them.
+// reported them. A passive ChatGPT account check can refresh them too.
 import { For, Show } from "solid-js";
 import type { PlanLimit } from "../../proto/PlanLimit";
 import { relTime } from "../../lib/util";
@@ -81,17 +81,17 @@ function Meter(props: { limit: PlanLimit; now: number }) {
 /** A plan's limits as meters, with how fresh they are; a line saying when they come, while none did
  * (nothing from older servers, which don't report them). */
 export function PlanLimits(props: { limits?: PlanLimit[]; now: number }) {
-  const list = () => props.limits ?? [];
+  const list = () => (props.limits ?? []).filter(l => l.resets_at == null ? props.now - l.updated_at < 7 * 86_400_000 : l.resets_at > props.now);
   const latest = () => Math.max(...list().map((l) => l.updated_at));
   return (
     <Show when={props.limits}>
-      <Show when={list().length} fallback={<p class="usage-limits-none">Its 5-hour and weekly limits show here after its next reply.</p>}>
+      <Show when={list().length} fallback={<p class="usage-limits-none">Reported limits show here after its next reply or account check.</p>}>
         <div class="usage-limits">
           <For each={list()}>{(l) => <Meter limit={l} now={props.now} />}</For>
         </div>
-        <p class="usage-limits-asof" title="Tessera never asks just to check.">
+        <p class="usage-limits-asof">
           <Icon name="clock" size={12} />
-          Updated {asOf(latest(), props.now)} · comes with its replies
+          Updated {asOf(latest(), props.now)} · reported by the provider
         </p>
       </Show>
     </Show>

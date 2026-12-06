@@ -26,6 +26,9 @@ use crate::util::now_ms;
 /// (`claude -p`) are recorded: a Claude Pro/Max subscription.
 pub const CLAUDE_CODE: &str = "claude-code";
 
+mod subscriptions;
+pub use subscriptions::{follow_plan, standard_plan};
+
 /// Catalog providers whose prices are kept, first-party first: an id listed
 /// by several is priced by the first. OpenRouter ids carry their vendor
 /// (`anthropic/claude-…`), so they don't collide with the others.

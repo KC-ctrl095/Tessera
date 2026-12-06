@@ -24,12 +24,12 @@ jobs:
     # use, are allowed there (24.04 restricts them through AppArmor).
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The browser tests use Chrome for Testing, which install.sh gives Linux
       # users: the runner's Chromium doesn't start, and its Google Chrome and
       # Edge make their own network calls.
@@ -82,8 +82,8 @@ jobs:
       run:
         working-directory: apps/tessera/ui
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -91,6 +91,8 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run -s typecheck
       - run: npm run build
+      # Build-script and library unit tests (startup audit, frames, voice).
+      - run: node --test tests/*.test.mjs && node tests/voice-unit.mjs
       # THIRD_PARTY_LICENSES.txt and THIRD_PARTY_NOTICES.md follow the lockfiles.
       - name: Third-party licences are up to date
         run: node ../../../scripts/licenses.mjs --check
@@ -99,13 +101,18 @@ jobs:
     name: Installer
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # The source install builds the web UI, which needs Node 22.12 or newer.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: node scripts/release-links.mjs --check
+      - name: No links to the old project address
+        run: |
+          status=0
+          git grep -Iil 'tessera-dev[/]tessera' || status=$?
+          test "$status" = 1
       - run: sh scripts/test-first-run.sh
       - run: shellcheck -S warning scripts/install.sh scripts/test-install.sh scripts/first-run.sh scripts/test-first-run.sh scripts/release-gitea.sh
       # A throwaway home: from the source tree, piped with a ready-made build,

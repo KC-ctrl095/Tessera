@@ -84,8 +84,13 @@ fn board_id(path: &str) -> Option<&str> {
     (valid_id(id) && version.parse::<u64>().is_ok()).then_some(id)
 }
 
+/// The version in `/board/<id>/<version>/`.
 fn board_version(path: &str) -> Option<u64> {
-    path.trim_matches('/').split('/').nth(1)?.parse().ok()
+    path.strip_prefix("/board/")?
+        .split('/')
+        .nth(1)?
+        .parse()
+        .ok()
 }
 
 /// A bundled library (three.js, d3…); nothing private, so no token.
@@ -139,9 +144,10 @@ async fn document(
     page(&html, query, origin)
 }
 
-/// Untrusted HTML in the page that allows no network.
+/// Untrusted HTML in the page that allows no network, drawn as the query
+/// says (theme, inline in the chat, the app's colours).
 fn page(html: &str, query: &str, origin: &str) -> Response<Vec<u8>> {
-    let dark = !query.contains("theme=light");
+    let look = tessera_proto::board::Look::from_query(query);
     Response::builder()
         .header("content-type", "text/html; charset=utf-8")
         .header(
@@ -149,8 +155,9 @@ fn page(html: &str, query: &str, origin: &str) -> Response<Vec<u8>> {
             tessera_proto::board::csp(Some(origin)),
         )
         .header("referrer-policy", "no-referrer")
+        .header("x-dns-prefetch-control", "off")
         .header("cache-control", "no-store")
-        .body(tessera_proto::board::document(html, dark, Some(origin)).into_bytes())
+        .body(tessera_proto::board::document_with(html, &look, Some(origin)).into_bytes())
         .unwrap_or_default()
 }
 
@@ -688,6 +695,11 @@ mod tests {
             "http://127.0.0.1:4000/board/wb_abc123/3/?__tessera=t"
         );
         assert_eq!(board_id("/board/wb_abc123/3/"), Some("wb_abc123"));
+        // The version is the part after the id (a page of every board answered
+        // "not found" while this read the id instead).
+        assert_eq!(board_version("/board/wb_abc123/3/"), Some(3));
+        assert_eq!(board_version("/board/wb_abc123/x/"), None);
+        assert_eq!(board_version("/preview/abc/"), None);
         assert_eq!(board_id("/../x/1/"), None);
         assert_eq!(board_id("/"), None);
         assert!(!valid_id("../x") && !valid_id("") && valid_id("wb_1"));

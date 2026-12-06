@@ -28,6 +28,8 @@ use tokio::sync::{mpsc, watch};
 
 use super::cdp::{Cdp, CdpEvent};
 use super::{Browser, Live, Shared, keys};
+#[path = "network.rs"]
+pub(crate) mod network;
 
 /// The isolated world Tessera's page scripts run in.
 pub(crate) const WORLD: &str = "tessera";
@@ -71,14 +73,16 @@ const FOCUS_JS: &str = r#"(() => {
     report();
   };
   if (document.readyState === 'loading') addEventListener('DOMContentLoaded', watch, { once: true }); else watch();
-  // A site's "prove you're a person" check: a hint for the tile (it offers
-  // to finish it elsewhere), nothing more. Looked at as the page loads.
+  // A site's human check is a hint for a live-page handoff, never an action.
   const FRAMES = 'iframe[src*="challenges.cloudflare.com"],iframe[src*="/recaptcha/"],iframe[src*="recaptcha.net"],iframe[src*="hcaptcha.com"],iframe[src*="arkoselabs.com"],iframe[src*="funcaptcha.com"],iframe[src*="captcha-delivery.com"]';
-  const WORDS = /verification challenge|verify (that )?you(\u2019|')?re (a )?human|verify you are (a )?human|are you a (robot|human)|not a robot|complete the security check|checking your browser|press and hold/i;
+  const WORDS = /verification challenge|verify(ing)? (that )?you(\u2019|')?re (a )?human|verify(ing)? you are (a )?human|are you a (robot|human)|not a robot|complete the security check|checking your browser|unusual traffic from your computer network|press and hold/i;
   let isCheck = false;
   const look = () => {
     let now = false;
-    try { now = !!document.querySelector(FRAMES) || WORDS.test(((document.body && document.body.innerText) || '').slice(0, 20000)); } catch (e) {}
+    try {
+      const frame = [...document.querySelectorAll(FRAMES)].some(f => { const r = f.getBoundingClientRect(); return r.width > 80 && r.height > 40; });
+      now = frame || /^just a moment[.\u2026\s]*$/i.test(document.title.trim()) || WORDS.test(((document.body && document.body.innerText) || '').slice(0, 20000));
+    } catch (e) {}
     // Reported once it got through (the binding comes when the tile watches).
     if (now !== isCheck) { try { __tsrCheck(now ? '1' : ''); isCheck = now; } catch (e) {} }
   };
@@ -520,6 +524,11 @@ impl Frame {
 pub(crate) struct TabState {
     link: Option<Link>,
     url: String,
+    network_agent: Option<(String, String)>,
+    network_document_site: Option<String>,
+    /// The page shown is on a private site it was let into.
+    network_document_private: bool,
+    network_navigation: u64,
     title: String,
     loading: bool,
     back: bool,
@@ -886,6 +895,7 @@ impl Tab {
         chat: Option<String>,
         url: String,
     ) -> Arc<Self> {
+        let network_agent = owner.clone().map(|session| (session, String::new()));
         Arc::new(Self {
             ident: Mutex::new(Ident {
                 key,
@@ -897,6 +907,10 @@ impl Tab {
             st: Mutex::new(TabState {
                 link: None,
                 url,
+                network_agent,
+                network_document_site: None,
+                network_document_private: false,
+                network_navigation: 0,
                 title: String::new(),
                 loading: false,
                 back: false,
@@ -1483,19 +1497,9 @@ impl Tab {
         let mut rx = cdp.subscribe(&link.session);
         let s = Some(link.session.as_str());
         let host = self.shared.upgrade().and_then(|s| s.host());
-        let patterns = host.as_ref().and_then(|h| h.own_port()).map(|port| {
-            let patterns: Vec<Value> = [
-                format!("*://127.0.0.1:{port}/*"),
-                format!("*://localhost:{port}/*"),
-                format!("*://[::1]:{port}/*"),
-                format!("*://0.0.0.0:{port}/*"),
-                format!("*.localhost:{port}/*"),
-            ]
-            .into_iter()
-            .map(|p| json!({"urlPattern": p}))
-            .collect();
-            patterns
-        });
+        // Every request, not only obvious loopback spellings. This also
+        // covers redirects, subframes and blind subresource requests.
+        let patterns = Some(vec![json!({"urlPattern":"*"})]);
         let (reload, held_events) = cdp
             .initialize_page(
                 &link.session,
@@ -1566,6 +1570,31 @@ impl Tab {
         Ok(())
     }
 
+    /// Closing a paused target releases its Fetch hold. Cancel its pending
+    /// navigation first, while that hold still protects the first request.
+    async fn close_failed_popup(self: &Arc<Self>, live: &Arc<Live>, link: &Link) {
+        if link
+            .cdp
+            .call_timeout(
+                Some(&link.session),
+                "Page.stopLoading",
+                json!({}),
+                Duration::from_secs(2),
+            )
+            .await
+            .is_ok()
+        {
+            link.cdp
+                .send(None, "Target.closeTarget", json!({"targetId": link.target}));
+        } else if let Some(browser) = self.browser() {
+            // A failed or missing stop ACK cannot release the request hold.
+            // Kill only this generation, then await its normal exit cleanup.
+            browser.recover_creation(live).await;
+        } else {
+            live.stopped.cancelled().await;
+        }
+    }
+
     /// A page opened a window (`session` waits for us): show it on top of
     /// the page that is on top now. The opener stays as it is, so the popup
     /// can talk to it and close itself, as sign-in windows do.
@@ -1610,9 +1639,10 @@ impl Tab {
             match browser.save_page(&board, &initial) {
                 Ok(board) => {
                     if let Ok(tab) = browser.board_tab(&board.id) {
+                        tab.inherit_network(&under);
                         if let Err(e) = tab.setup(&link, true).await {
                             tracing::debug!("couldn't set up a new tab: {e}");
-                            close(&link);
+                            tab.close_failed_popup(&live, &link).await;
                             return;
                         }
                         tab.refresh_title(&link);
@@ -1647,6 +1677,7 @@ impl Tab {
                 },
             )
         };
+        child.inherit_network(&under);
         child.ident.lock().popup = true;
         {
             let (view, zoom) = under.view();
@@ -1677,7 +1708,7 @@ impl Tab {
         }
         if let Err(e) = child.setup(&link, !can_access_opener).await {
             tracing::debug!("couldn't set up a popup: {e}");
-            close(&link);
+            child.close_failed_popup(&live, &link).await;
             child.popped();
             return;
         }
@@ -3122,32 +3153,13 @@ impl Tab {
                 }
             }
             "Fetch.requestPaused" => {
-                // Initial all-network hold can leave an ordinary navigation
-                // paused. Only after setup has succeeded may those continue;
-                // the protected harness port is always denied.
-                let own_port = self
-                    .shared
-                    .upgrade()
-                    .and_then(|s| s.host())
-                    .and_then(|h| h.own_port());
-                let blocked = own_port.is_none_or(|port| {
-                    url::Url::parse(p["request"]["url"].as_str().unwrap_or_default())
-                        .ok()
-                        .is_none_or(|u| u.port_or_known_default() == Some(port))
+                let tab = self.clone();
+                let link = link.clone();
+                let params = p.clone();
+                let navigation = self.network_begin(&link, &params);
+                tokio::spawn(async move {
+                    tab.network_request(&link, params, navigation).await;
                 });
-                link.cdp.send(
-                    Some(&link.session),
-                    if blocked {
-                        "Fetch.failRequest"
-                    } else {
-                        "Fetch.continueRequest"
-                    },
-                    if blocked {
-                        json!({"requestId":p["requestId"],"errorReason":"BlockedByClient"})
-                    } else {
-                        json!({"requestId":p["requestId"]})
-                    },
-                );
             }
             "Inspector.targetCrashed" => self.on_crashed(),
             _ => {}
@@ -3318,6 +3330,10 @@ impl Tab {
     /// Relay a device's input. Events go out in order without waiting for
     /// the page (a click that opens a dialog blocks its own answer).
     pub(crate) async fn input(&self, event: BrowserInputEvent) -> Result<(), String> {
+        // A person taking over a shared tile is not the agent's old turn.
+        if AGENT_CALL.try_with(|_| ()).is_err() {
+            self.st.lock().network_agent = None;
+        }
         let link = self.link()?;
         let s = Some(link.session.as_str());
         let (vw, vh) = {
@@ -3456,6 +3472,10 @@ impl Tab {
 
     pub(crate) async fn nav(self: &Arc<Self>, action: BrowserNavAction) -> Result<(), String> {
         self.st.lock().last_used = Instant::now();
+        if AGENT_CALL.try_with(|_| ()).is_err() {
+            let mut st = self.st.lock();
+            st.network_agent = None;
+        }
         match action {
             BrowserNavAction::Go { url } => self.go(&super::normalize_address(&url)?).await,
             BrowserNavAction::Back => self.history(-1).await,
@@ -3488,6 +3508,10 @@ impl Tab {
 
     /// Open an address in this tab.
     pub(crate) async fn go(&self, url: &str) -> Result<(), String> {
+        if AGENT_CALL.try_with(|_| ()).is_err() {
+            let mut st = self.st.lock();
+            st.network_agent = None;
+        }
         let own = self
             .shared
             .upgrade()
@@ -3506,7 +3530,14 @@ impl Tab {
         self.publish();
         let r = l
             .cdp
-            .call(Some(&l.session), "Page.navigate", json!({"url": url}))
+            // Fetch can hold navigation for the ordinary 15-minute user
+            // approval window. Do not turn that decision into a 30s CDP error.
+            .call_timeout(
+                Some(&l.session),
+                "Page.navigate",
+                json!({"url": url}),
+                Duration::from_secs(16 * 60),
+            )
             .await?;
         if let Some(e) = r["errorText"].as_str().filter(|e| !e.is_empty()) {
             let mut st = self.st.lock();
@@ -4126,6 +4157,102 @@ mod r5_admission_tests {
             started: Instant::now(),
             stopped: tokio_util::sync::CancellationToken::new(),
         }));
+    }
+
+    #[tokio::test]
+    async fn a_failed_popup_cancels_navigation_before_closing_its_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_host, browsers) = crate::browser::tests::fixture_browsers(
+            tmp.path(),
+            super::super::BrowserConfig {
+                virtual_screens: false,
+                ..Default::default()
+            },
+        );
+        let b = browsers.server();
+        let (cdp, mut out, _events) = Cdp::channel();
+        running(b, &cdp);
+        let live = b.0.live.read().clone().unwrap();
+        let tab = b.new_agent_tab("chat", "about:blank").unwrap();
+        let link = Link {
+            cdp: cdp.clone(),
+            target: "popup".into(),
+            session: "popup-session".into(),
+            generation: 1,
+        };
+        let cleanup = tokio::spawn(async move {
+            tab.close_failed_popup(&live, &link).await;
+        });
+        let stop: Value = serde_json::from_slice(&out.recv().await.unwrap()).unwrap();
+        assert_eq!(stop["method"], "Page.stopLoading");
+        assert_eq!(stop["sessionId"], "popup-session");
+        assert!(
+            out.try_recv().is_err(),
+            "keep the network hold until navigation is canceled"
+        );
+        cdp.feed(
+            json!({"id":stop["id"], "sessionId":"popup-session", "result":{}})
+                .to_string()
+                .as_bytes(),
+        );
+        let close: Value = serde_json::from_slice(&out.recv().await.unwrap()).unwrap();
+        assert_eq!(close["method"], "Target.closeTarget");
+        assert_eq!(close["params"]["targetId"], "popup");
+        cleanup.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_popup_without_a_stop_ack_keeps_its_hold_until_browser_exit() {
+        for missing in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (_host, browsers) = crate::browser::tests::fixture_browsers(
+                tmp.path(),
+                super::super::BrowserConfig {
+                    virtual_screens: false,
+                    ..Default::default()
+                },
+            );
+            let b = browsers.server();
+            let (cdp, mut out, events) = Cdp::channel();
+            running(b, &cdp);
+            let original = b.0.live.read().clone().unwrap();
+            let exit = tokio_util::sync::CancellationToken::new();
+            let (killed, stopped) = tokio::sync::oneshot::channel();
+            *b.0.run.lock().await = Some(super::super::Proc::Fixture {
+                cdp: cdp.clone(),
+                exit: exit.clone(),
+                killed: Some(killed),
+            });
+            let event_loop = tokio::spawn(b.clone().events_loop(original.clone(), events));
+            let tab = b.new_agent_tab("chat", "about:blank").unwrap();
+            let link = Link {
+                cdp: cdp.clone(),
+                target: "popup".into(),
+                session: "popup-session".into(),
+                generation: 1,
+            };
+            let live = original.clone();
+            let cleanup = tokio::spawn(async move {
+                tab.close_failed_popup(&live, &link).await;
+            });
+            let stop: Value = serde_json::from_slice(&out.recv().await.unwrap()).unwrap();
+            assert_eq!(stop["method"], "Page.stopLoading");
+            if missing {
+                tokio::time::advance(Duration::from_secs(2)).await;
+            } else {
+                cdp.feed(json!({"id":stop["id"], "sessionId":"popup-session", "error":{"code":-32000,"message":"fixture stop failure"}}).to_string().as_bytes());
+            }
+            stopped.await.unwrap();
+            assert!(
+                out.try_recv().is_err(),
+                "never detach a target whose navigation may still run"
+            );
+            assert!(!cleanup.is_finished() && !original.stopped.is_cancelled());
+            exit.cancel();
+            cleanup.await.unwrap();
+            event_loop.await.unwrap();
+            assert!(original.stopped.is_cancelled());
+        }
     }
 
     #[tokio::test]

@@ -72,7 +72,7 @@
   padding: 0 6px 0 10px;
   border-radius: var(--r-xs);
   background: var(--stone);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   color: var(--faint);
   transition: box-shadow var(--t-fast);
   flex: none;
@@ -82,10 +82,10 @@
   background: var(--sunken);
 }
 .sb-search:hover {
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .sb-search:focus-within {
-  box-shadow: inset 0 0 0 1px var(--accent);
+  box-shadow: inset 0 0 0 var(--hair) var(--accent);
   color: var(--muted);
 }
 .sb-search input {
@@ -148,7 +148,7 @@
   border-radius: var(--r-xs);
   font-size: 0.78rem;
   color: var(--muted);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .sb-ws-all:hover {
   color: var(--text);
@@ -520,6 +520,26 @@
   padding: calc(9px + var(--safe-t)) 0 10px;
   background: var(--grout);
 }
+/* Showing the sidebar (Ctrl B, or the logo on the rail): the panel slides in and the tiles take
+   their new width at once (nothing is laid out frame by frame); hiding it, the rail fades in. Only
+   on a person's toggle (App.tsx data-sb-anim). */
+@keyframes sb-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+}
+.shell[data-sb-anim="open"] > .sidebar {
+  animation: sb-panel-in var(--t-slow) var(--ease-out);
+}
+.shell[data-sb-anim="close"] > .rail {
+  animation: fade-in var(--t) var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  .shell[data-sb-anim] > :is(.sidebar, .rail) {
+    animation: fade-in var(--t-fast) linear;
+  }
+}
 .rail-logo {
   width: 36px;
   height: 36px;
@@ -534,7 +554,7 @@
 }
 .rail-sep {
   width: 18px;
-  height: 1px;
+  height: var(--hair);
   background: var(--hairline);
   margin: 6px 0;
 }
@@ -571,7 +591,7 @@
   width: min(86vw, 320px);
   transform: translateX(-102%);
   transition: transform 180ms var(--ease);
-  box-shadow: 1px 0 0 var(--hairline-strong);
+  box-shadow: var(--hair) 0 0 var(--hairline-strong);
   padding-left: var(--safe-l);
   background: var(--stone);
   touch-action: pan-y;
@@ -604,6 +624,7 @@
 
 /* ── Top bar ───────────────────────────────────────────────────────────── */
 .topbar {
+  position: relative;
   flex: none;
   height: 42px;
   display: flex;
@@ -634,10 +655,10 @@
   max-width: 180px;
   justify-content: flex-start;
   border-radius: var(--r-xs) var(--r-xs) 0 0;
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .mosaic-tabs .ws-pill.active {
-  box-shadow: inset 0 2px 0 var(--accent), inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 2px 0 var(--accent), inset 0 0 0 var(--hair) var(--hairline);
 }
 .ws-title {
   overflow: hidden;
@@ -693,7 +714,7 @@
   color: var(--text-2);
 }
 .ws-pill.ws-waiting:not(.active) {
-  box-shadow: inset 0 0 0 1px rgba(var(--warn-rgb), 0.55);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--warn-rgb), 0.55);
 }
 .ws-pill .ws-lock {
   margin-left: -3px;
@@ -739,7 +760,7 @@
   place-items: center;
   border-radius: 2px;
   background: var(--overlay);
-  box-shadow: 0 0 0 1px var(--hairline-strong);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong);
   color: var(--muted);
   opacity: 0;
   transform: scale(0.8);
@@ -768,7 +789,7 @@
   place-items: center;
   border-radius: var(--r-xs);
   color: var(--faint);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   transition:
     color var(--t-fast),
     background var(--t-fast),
@@ -779,7 +800,7 @@
 }
 .ws-add:hover {
   color: var(--accent-text);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.5);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.5);
 }
 
 .tb-icon {
@@ -823,7 +844,7 @@
 }
 .tb-new-more {
   padding: 0 7px;
-  box-shadow: inset 1px 0 0 color-mix(in srgb, var(--accent-fg) 22%, transparent);
+  box-shadow: inset var(--hair) 0 0 color-mix(in srgb, var(--accent-fg) 22%, transparent);
 }
 .tb-new .icon {
   color: currentColor;
@@ -877,10 +898,8 @@
   touch-action: pan-y pinch-zoom;
 }
 
-/* Where you are among the pages (phones, foldables): one row over the top edge of the screen's
-   tile (its header has one line, centred, so the row never meets the title), or in the grout
-   above the pair on a foldable. */
-.ws-dots {
+/* Page position, distinct from the tiny tile map inside each mosaic tab. */
+:is(.workspace, .topbar) > .ws-dots {
   position: absolute;
   top: 3px;
   left: 50%;
@@ -890,10 +909,19 @@
   gap: 3px;
   pointer-events: none;
 }
-.workspace[data-mode="dual"] .ws-dots {
-  top: max(0px, calc(var(--tile-gap, 6px) / 2 - 2px));
+.topbar > .ws-dots {
+  top: 50%;
+  transform: translate(-50%, -50%);
 }
-.ws-dots i {
+/* Keep all nine possible page marks clear, even with a full strip of scrollable tabs. */
+.topbar:has(> .ws-dots) .mosaic-tabs {
+  max-width: calc(50% - 198px);
+}
+/* A message temporarily takes the free middle. It never shares it with the page marks. */
+.app:has(.toasts.in-bar .toast-pill.newest) .topbar > .ws-dots {
+  visibility: hidden;
+}
+:is(.workspace, .topbar) > .ws-dots i {
   width: 4px;
   height: 4px;
   border-radius: 0.5px;
@@ -901,7 +929,7 @@
   opacity: 0.6;
   transition: background 150ms;
 }
-.ws-dots i.on {
+:is(.workspace, .topbar) > .ws-dots i.on {
   background: var(--accent);
   opacity: 1;
 }
@@ -978,7 +1006,7 @@
   z-index: 40;
   pointer-events: none;
   box-shadow:
-    0 0 0 1px rgba(var(--accent-rgb), 0.55),
+    0 0 0 var(--hair) rgba(var(--accent-rgb), 0.55),
     0 30px 60px -24px rgba(0, 0, 0, 0.5),
     0 12px 24px -14px rgba(0, 0, 0, 0.35);
   will-change: transform;
@@ -986,7 +1014,7 @@
 }
 [data-theme="light"] .pane.lifted {
   box-shadow:
-    0 0 0 1px rgba(var(--accent-rgb), 0.55),
+    0 0 0 var(--hair) rgba(var(--accent-rgb), 0.55),
     0 30px 60px -26px rgba(60, 48, 30, 0.38),
     0 12px 24px -14px rgba(60, 48, 30, 0.22);
 }
@@ -1053,7 +1081,7 @@
   border-radius: var(--r-xs);
   background: var(--overlay);
   box-shadow:
-    0 0 0 1px var(--hairline-strong),
+    0 0 0 var(--hair) var(--hairline-strong),
     var(--shadow-pop);
   font-size: 0.8rem;
   font-weight: 560;
@@ -1078,7 +1106,7 @@
   background: var(--overlay);
   box-shadow:
     inset 0 2px 0 var(--accent),
-    0 0 0 1px var(--hairline-strong),
+    0 0 0 var(--hair) var(--hairline-strong),
     0 14px 30px -14px rgba(0, 0, 0, 0.55);
   font-size: 0.84rem;
   font-weight: 550;
@@ -1354,7 +1382,7 @@
   padding: 12px 14px;
   border-radius: var(--r);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   text-align: left;
   transition:
     background var(--t) var(--ease),
@@ -1362,10 +1390,10 @@
 }
 .launch-card:hover {
   background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .launch-card.primary {
-  box-shadow: inset 0 2px 0 var(--accent), inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 2px 0 var(--accent), inset 0 0 0 var(--hair) var(--hairline);
 }
 .launch-card.private .launch-icon {
   color: var(--porphyry);
@@ -1378,7 +1406,7 @@
   place-items: center;
   border-radius: var(--r-sm);
   background: var(--stone);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   color: var(--text-2);
 }
 .launch-card.primary .launch-icon {
@@ -1422,14 +1450,14 @@
   padding: 14px 8px 12px;
   border-radius: var(--r);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   transition:
     background var(--t),
     box-shadow var(--t);
 }
 .bot-tile:hover {
   background: var(--hover);
-  box-shadow: inset 0 2px 0 var(--bot), inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 2px 0 var(--bot), inset 0 0 0 var(--hair) var(--hairline);
 }
 .bot-tile-av {
   position: relative;
@@ -1523,7 +1551,7 @@
   font-size: 0.8rem;
   color: var(--text-2);
   background: var(--overlay);
-  box-shadow: 0 0 0 1px var(--hairline-strong), var(--shadow-pop);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
   animation: rise-spring 320ms var(--spring) both;
 }
 /* A phone's chat header holds the menu, the title and the close button: the pill sits under it. */
@@ -1637,7 +1665,7 @@
   padding: 10px 12px;
   border-radius: var(--r-xs);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   font-size: 0.82rem;
   line-height: 1.45;
 }
@@ -1647,14 +1675,14 @@
 }
 .sec-note.ok {
   background: rgba(var(--ok-rgb), 0.07);
-  box-shadow: inset 0 0 0 1px rgba(var(--ok-rgb), 0.2);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--ok-rgb), 0.2);
 }
 .sec-note.ok > .icon {
   color: var(--ok);
 }
 .sec-note.warn {
   background: rgba(var(--warn-rgb), 0.08);
-  box-shadow: inset 0 0 0 1px rgba(var(--warn-rgb), 0.3);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--warn-rgb), 0.3);
 }
 .sec-note.warn > .icon,
 .sec-note.warn .sec-title {
@@ -1770,7 +1798,7 @@
   padding: 6px;
   border-radius: var(--r);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .connect-card .conn-error {
   width: 100%;
@@ -1823,7 +1851,7 @@
   padding: 28px 32px 32px;
   background: var(--stone);
   border-radius: var(--r-lg);
-  box-shadow: inset 0 2px 0 var(--accent), 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 2px 0 var(--accent), 0 0 0 var(--hair) var(--hairline);
   animation: modal-in 180ms var(--ease);
 }
 @media (max-width: 520px) {
@@ -1861,7 +1889,7 @@
 .stepper li + li::before {
   content: "";
   width: 18px;
-  height: 1px;
+  height: var(--hair);
   margin-right: 2px;
   background: var(--hairline-strong);
 }
@@ -1873,7 +1901,7 @@
   border-radius: var(--r-xs);
   font-size: 0.7rem;
   font-weight: 700;
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   transition: all var(--t) var(--ease);
 }
 .stepper li.on {
@@ -1998,7 +2026,7 @@
 .addr-icon.remote {
   background: var(--hover);
   color: var(--muted);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .addr-main {
   flex: 1;
@@ -2065,7 +2093,7 @@
   padding: 14px;
   border-radius: var(--r);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   animation: rise-in var(--t) var(--ease);
 }
 .endpoint-row,
@@ -2138,7 +2166,7 @@
   padding: 14px 16px;
   border-radius: var(--r);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   text-align: left;
 }
 .fingerprint > .icon {
@@ -2206,7 +2234,7 @@
   padding: 10px 10px 11px;
   border-radius: var(--r);
   background: var(--stone);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   cursor: pointer;
   -webkit-user-select: none;
   user-select: none;
@@ -2218,10 +2246,10 @@
     background var(--t-fast);
 }
 .mz-card.current {
-  box-shadow: inset 0 2px 0 var(--accent), inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 2px 0 var(--accent), inset 0 0 0 var(--hair) var(--hairline);
 }
 .mz-card.mz-asking:not(.sel) {
-  box-shadow: inset 0 0 0 1px rgba(var(--warn-rgb), 0.55);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--warn-rgb), 0.55);
 }
 .mz-card.sel,
 .mz-card:focus-visible {
@@ -2235,10 +2263,10 @@
   /* Touch: nothing is "selected" but the mosaic on screen. */
   .mz-card.sel:not(.current) {
     background: var(--stone);
-    box-shadow: inset 0 0 0 1px var(--hairline);
+    box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   }
   .mz-card.sel.current {
-    box-shadow: inset 0 2px 0 var(--accent), inset 0 0 0 1px var(--hairline);
+    box-shadow: inset 0 2px 0 var(--accent), inset 0 0 0 var(--hair) var(--hairline);
   }
 }
 .mz-head {
@@ -2304,7 +2332,7 @@
 }
 .mz-preview {
   background: var(--grout);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .mz-empty {
   position: absolute;
@@ -2335,7 +2363,7 @@
   box-shadow: inset 0 2px 0 var(--porphyry);
 }
 .mz-tile[data-st="approval"] {
-  box-shadow: inset 0 0 0 1px rgba(var(--warn-rgb), 0.7);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--warn-rgb), 0.7);
 }
 .mz-tile[data-st="error"] .mz-tile-top {
   color: var(--err);
@@ -2516,21 +2544,28 @@
 }
 /* The notification center's bell (NotificationBell.tsx); its own styles load with it. */
 .notification-bell { position: relative; }
+/* The unread count: small, on the bell's shoulder (wherever the button's edge is), set off from the
+   bell by a ring of the bar's colour; past 9 it says 9+ (the label has the number). */
 .notification-badge {
   position: absolute;
-  right: -2px;
-  top: -2px;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 3px;
-  border-radius: 8px;
+  left: calc(50% + 2px);
+  top: calc(50% - 13px);
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3.5px;
+  border-radius: 7px;
   background: var(--accent);
   color: var(--accent-fg);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 15px;
+  box-shadow: 0 0 0 2px var(--grout);
+  font-size: 9px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
   text-align: center;
   pointer-events: none;
+}
+.sidebar.drawer .notification-badge {
+  box-shadow: 0 0 0 2px var(--stone);
 }
 /* Something unread in the notification center: a dot on a folded phone's sidebar button. */
 .inbox-news .head-menu,
@@ -2541,8 +2576,9 @@
 .inbox-news .launcher-menu::after {
   content: "";
   position: absolute;
-  top: 5px;
-  right: 5px;
+  /* On the icon's shoulder, however big the button around it is. */
+  top: calc(50% - 12px);
+  left: calc(50% + 5px);
   width: 7px;
   height: 7px;
   border-radius: 50%;

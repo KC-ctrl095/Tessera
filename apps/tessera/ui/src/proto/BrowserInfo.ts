@@ -4,37 +4,41 @@ import type { BrowserQuality } from "./BrowserQuality";
 /**
  * The server's browser (Settings).
  */
-export type BrowserInfo = { 
+export type BrowserInfo = {
 /**
  * Web views may run in a browser on this server (`[browser]
  * enabled`; off by default on a machine with little memory).
  */
-enabled?: boolean, 
+enabled?: boolean,
 /**
  * This server's memory in bytes, when it is little enough that its
  * own browser is off unless the user turns it on.
  */
-low_memory?: number, 
+low_memory?: number,
 /**
  * A Chromium-family browser is installed (or `[browser] path` exists).
  */
-found: boolean, path?: string, 
+found: boolean, path?: string,
 /**
  * e.g. "Chromium 153".
  */
-name?: string, running: boolean, 
+name?: string, running: boolean,
 /**
  * Without a window (`false`: windows on the server's desktop).
  */
-headless: boolean, 
+headless: boolean,
 /**
  * Tabs open now.
  */
-tabs: number, 
+tabs: number,
 /**
  * How sharp the web view's moving pictures are (`[browser] quality`).
  */
-quality?: BrowserQuality, 
+quality?: BrowserQuality,
+/**
+ * Exact private-network origins agents may open without asking.
+ */
+private_sites?: Array<string>,
 /**
  * How fast this server draws pages, measured when its browser first
  * started: sharp frames a second of a 1280×800 page at twice its

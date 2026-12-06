@@ -7,7 +7,7 @@
 .settings-nav {
   min-width: 0;
   background: var(--grout);
-  box-shadow: inset -1px 0 0 var(--hairline);
+  box-shadow: inset calc(-1 * var(--hair)) 0 0 var(--hairline);
   padding: 16px 10px;
   display: flex;
   flex-direction: column;
@@ -34,13 +34,13 @@
   padding: 0 10px;
   border-radius: var(--r-sm);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   color: var(--faint);
   cursor: text;
   flex: none;
 }
 .settings-search:focus-within {
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.55);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.55);
 }
 .settings-search input {
   flex: 1;
@@ -286,7 +286,7 @@
     flex-direction: column;
     border-radius: var(--r);
     background: var(--raised);
-    box-shadow: inset 0 0 0 1px var(--hairline);
+    box-shadow: inset 0 0 0 var(--hair) var(--hairline);
     overflow: hidden;
   }
   .settings-group-rows:first-child {
@@ -318,7 +318,7 @@
     white-space: normal;
   }
   .settings-tab + .settings-tab {
-    box-shadow: inset 0 1px 0 var(--hairline);
+    box-shadow: inset 0 var(--hair) 0 var(--hairline);
   }
   .settings-tab:hover {
     background: transparent;
@@ -331,7 +331,7 @@
     box-shadow: none;
   }
   .settings-tab + .settings-tab.active {
-    box-shadow: inset 0 1px 0 var(--hairline);
+    box-shadow: inset 0 var(--hair) 0 var(--hairline);
   }
   .settings-tab-icon {
     flex: none;
@@ -387,7 +387,7 @@
     gap: 4px;
     padding: var(--safe-t) calc(4px + var(--safe-r)) 0 calc(2px + var(--safe-l));
     min-height: calc(60px + var(--safe-t));
-    box-shadow: inset 0 -1px 0 var(--hairline);
+    box-shadow: inset 0 calc(-1 * var(--hair)) 0 var(--hairline);
   }
   .settings-head h3 {
     font-size: 1.4rem;
@@ -440,7 +440,7 @@
 .card {
   border-radius: var(--r);
   background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   padding: 16px 18px;
 }
 [data-theme="light"] .card {
@@ -454,10 +454,10 @@ button.card {
     transform var(--t-fast) var(--ease);
 }
 button.card:hover {
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .form-card {
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.3), 0 10px 30px -18px rgba(var(--accent-rgb), 0.5);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.3), 0 10px 30px -18px rgba(var(--accent-rgb), 0.5);
   animation: rise-in 220ms var(--ease);
 }
 .actions-row {
@@ -587,7 +587,7 @@ button.card:hover {
   padding: 14px 16px;
   border-radius: var(--r);
   background: var(--raised);
-  box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 var(--hair) var(--hairline);
 }
 .explain > .icon {
   color: var(--accent-text);
@@ -618,7 +618,7 @@ button.card:hover {
   padding: 14px;
   border-radius: var(--r);
   background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   text-align: left;
   transition:
     box-shadow var(--t-fast),
@@ -629,10 +629,10 @@ button.card:hover {
 }
 .connect-card-btn:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .connect-card-btn.on {
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.55);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.55);
 }
 .cc-icon {
   width: 34px;
@@ -671,7 +671,7 @@ button.card:hover {
   display: grid;
   place-items: center;
   background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   color: var(--accent-text);
   flex: none;
 }
@@ -833,7 +833,7 @@ button.card:hover {
   padding: 14px;
   border-radius: var(--r);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .code-big {
   font-size: 2rem;
@@ -848,7 +848,7 @@ button.card:hover {
   padding: 8px 10px;
   border-radius: var(--r-xs);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   font-size: 0.78rem;
 }
 .oauth-url a {
@@ -898,18 +898,18 @@ button.card:hover {
   padding: 12px;
   border-radius: var(--r-xs);
   text-align: left;
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   transition:
     background var(--t-fast),
     box-shadow var(--t-fast);
 }
 .preset-card:hover {
   background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .preset-card.on {
   background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.55);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.55);
 }
 .preset-top {
   display: flex;
@@ -985,7 +985,7 @@ button.card:hover {
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--ok);
-  box-shadow: inset 0 0 0 1px rgba(var(--ok-rgb), 0.4);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--ok-rgb), 0.4);
 }
 .add-field {
   grid-column: 1 / -1;
@@ -1008,11 +1008,11 @@ button.card:hover {
   gap: 2px;
   border-radius: var(--r-xs);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   padding-right: 3px;
 }
 .sv-row:focus-within {
-  box-shadow: inset 0 0 0 1px var(--accent);
+  box-shadow: inset 0 0 0 var(--hair) var(--accent);
 }
 .sv-row .input {
   flex: 1;
@@ -1093,10 +1093,10 @@ button.card:hover {
   padding: 9px 10px 10px 12px;
   border-radius: var(--r-sm);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .secret-item.editing {
-  box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 var(--hair) var(--hairline);
 }
 .secret-kind {
   grid-area: kind;
@@ -1371,7 +1371,7 @@ button.card:hover {
   flex: none;
   border-radius: var(--r-xs);
   background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   color: var(--muted);
 }
 .device .strong {
@@ -1399,7 +1399,7 @@ button.card:hover {
   padding: 9px 12px;
   border-radius: var(--r-xs);
   background: rgba(var(--ok-rgb), 0.06);
-  box-shadow: inset 0 0 0 1px rgba(var(--ok-rgb), 0.18);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--ok-rgb), 0.18);
   font-size: 0.82rem;
 }
 .fp-row > .icon {
@@ -1407,7 +1407,7 @@ button.card:hover {
 }
 .fp-row.warn {
   background: rgba(var(--warn-rgb), 0.07);
-  box-shadow: inset 0 0 0 1px rgba(var(--warn-rgb), 0.25);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--warn-rgb), 0.25);
   color: var(--warn);
 }
 .fp-row.warn > .icon {
@@ -1433,17 +1433,20 @@ button.card:hover {
   gap: 8px;
   padding: 8px;
   border-radius: var(--r);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   transition: box-shadow var(--t-fast);
 }
 .theme-card:hover {
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .theme-card.on {
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 .theme-preview {
   position: relative;
+  display: block;
+  /* Its own width: some engines (Chrome 124, Android's WebView) give a span in a flex button none. */
+  width: 100%;
   height: 64px;
   border-radius: var(--r-xs);
   overflow: hidden;
@@ -1520,7 +1523,7 @@ button.card:hover {
   padding: 9px 10px;
   border-radius: var(--r-sm);
   text-align: left;
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   transition: box-shadow var(--t-fast), background var(--t-fast);
   --m: var(--m-dark);
 }
@@ -1633,7 +1636,7 @@ button.card:hover {
   padding: 10px;
   border-radius: var(--r-sm);
   background: #fff;
-  box-shadow: 0 0 0 1px var(--hairline-strong), inset 0 3px 0 var(--accent);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), inset 0 3px 0 var(--accent);
   animation: fade-in 180ms var(--ease);
 }
 .qr-card svg {
@@ -1667,7 +1670,7 @@ button.card:hover {
   padding: 11px 12px;
   border-radius: var(--r-sm);
   text-align: left;
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   transition:
     background var(--t-fast),
     box-shadow var(--t-fast);
@@ -1711,11 +1714,11 @@ button.card:hover {
   padding-left: 10px;
   border-radius: var(--r-xs);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   color: var(--faint);
 }
 .search-field:focus-within {
-  box-shadow: inset 0 0 0 1px var(--accent);
+  box-shadow: inset 0 0 0 var(--hair) var(--accent);
 }
 .search-field .input {
   border: 0;
@@ -1853,12 +1856,12 @@ button.card:hover {
   display: grid;
   place-items: center;
   color: #14110c;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+  box-shadow: inset 0 0 0 var(--hair) rgba(0, 0, 0, 0.18);
   cursor: pointer;
 }
 .swatch:hover {
   box-shadow:
-    inset 0 0 0 1px rgba(0, 0, 0, 0.18),
+    inset 0 0 0 var(--hair) rgba(0, 0, 0, 0.18),
     0 0 0 2px var(--stone),
     0 0 0 3px var(--hairline-strong);
 }
@@ -1871,7 +1874,7 @@ button.card:hover {
 .swatch.custom {
   background: repeating-conic-gradient(var(--hover) 0 25%, var(--raised) 0 50%) 50% / 10px 10px;
   color: var(--muted);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .swatch.custom.on {
   background: var(--sw);
@@ -1909,7 +1912,7 @@ button.card:hover {
   min-height: 36px;
   padding: 0 4px 0 10px;
   border-radius: var(--r-xs);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .stored-header .input {
   flex: 1;
@@ -1952,7 +1955,7 @@ button.card:hover {
   padding: 4px 10px 4px 12px;
   border-radius: var(--r-xs);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   text-align: left;
   transition:
     background var(--t-fast),
@@ -2093,7 +2096,7 @@ button.card:hover {
   min-height: 40px;
   padding: 4px 6px 4px 12px;
   border-radius: var(--r-xs);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .sec-folder > .icon {
   flex: none;
@@ -2256,7 +2259,7 @@ button.card:hover {
   margin: 0 6px 0 4px;
   padding: 0 6px;
   border-radius: var(--r-xs);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   color: var(--muted);
   font-size: 0.68rem;
   font-weight: 500;
@@ -2310,7 +2313,7 @@ button.card:hover {
   padding: 14px 16px;
   border-radius: var(--r);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 [data-theme="light"] .stack > .page-row {
   background: #fff;
@@ -2326,7 +2329,7 @@ button.card:hover {
   height: 28px;
   border-radius: var(--r-xs);
   background: var(--m-dark);
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+  box-shadow: inset 0 0 0 var(--hair) rgba(0, 0, 0, 0.25);
   transition: transform var(--t-fast);
 }
 [data-theme="light"] .accent-swatch {
@@ -2350,7 +2353,7 @@ button.card:hover {
   margin: 0;
 }
 .models-connected .card.provider {
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .models-none {
   margin: 0;

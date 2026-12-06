@@ -41,12 +41,12 @@ run(async () => {
     await sleep(150);
     check(await p.eval(`window.__notificationSettings.enabled === ${mode !== 'off'} && window.__notificationSettings.finished === ${mode === 'on'} && !window.__notificationSettings.subagents && window.__notificationSettings.approvals && window.__notificationSettings.errors`), `${mode} saves existing compatible settings and disables old helper preference`);
   }
-  await p.waitFor(`document.querySelector('select[aria-label="Digest rhythm"]')`);
-  check(await p.eval(`document.querySelector('select[aria-label="Digest rhythm"]').value === 'daily' && document.querySelector('input[aria-label="Digest times"]').value === '18:00'`), 'daily 18:00 is the quiet digest default');
-  await p.eval(`(() => { const e = document.querySelector('select[aria-label="Digest rhythm"]'); e.value = 'hourly'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await p.waitFor(`document.querySelector('select[aria-label="Digest preset"]')`);
+  check(await p.eval(`document.querySelector('select[aria-label="Digest preset"]').value === 'daily' && !document.querySelector('input[aria-label="Digest times"]')`), 'daily 18:00 is the quiet digest default');
+  await p.eval(`(() => { const e = document.querySelector('select[aria-label="Digest preset"]'); e.value = 'hourly'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   await sleep(200);
   check((await peer.rpc('get_notification_policy')).result.hourly, 'digest rhythm is saved on the server');
-  await p.eval(`(() => { const e = document.querySelector('select[aria-label="Digest rhythm"]'); e.value = 'daily'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await p.eval(`(() => { const e = document.querySelector('select[aria-label="Digest preset"]'); e.value = 'daily'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   const source = (await peer.rpc('mock_inbox', { add: { title: 'Synthetic monitoring result', source_key: 'bot_settings', source: 'bot', from: 'Monitor', urgent: true } })).result;
   await peer.rpc('set_notification_source', { key: source.source_key, level: 'digest' });
   await p.eval(`__mod('lib/ui.ts').then(m => m.setSettingsTab(null))`);

@@ -15,6 +15,8 @@ export interface HistoryHost {
   content: HTMLDivElement;
   follow: Follow;
   pickReading: () => void;
+  /** Open the folded turn holding entry `seq`, if one does. */
+  reveal?: (seq: number) => void;
   restoreReading?: () => void;
   releaseReading?: () => void;
   alive: () => boolean;
@@ -112,6 +114,7 @@ export async function jump(h: HistoryHost, target: NonNullable<ReturnType<typeof
   try {
     await historyTo(target.sessionId, target.seq, valid);
     if (!valid()) return;
+    h.reveal?.(target.seq);
     const items = h.items(), index = items.findIndex((it) => itemSeq(it) >= target.seq);
     if (index >= 0) h.setLimit(Math.max(h.limit(), items.length - index + 10));
     await frame();

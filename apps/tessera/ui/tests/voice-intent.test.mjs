@@ -63,7 +63,7 @@ try {
   await test('capture entry retains both cancellation checks around the permission prompt', () => {
     assert.match(source, /if \(signal\?\.aborted\)/);
     assert.match(source, /getUserMedia[\s\S]*signal\?\.aborted[\s\S]*getTracks/);
-    const host = readFileSync(new URL('../src/lib/voice-host.ts', import.meta.url), 'utf8');
+    const host = readFileSync(new URL('../src/lib/voice/host.ts', import.meta.url), 'utf8');
     assert.match(host, /voicePart\.load\(\)[\s\S]*disposed \|\| gen !== generation[\s\S]*new part\.Conversation/);
   });
 } finally {

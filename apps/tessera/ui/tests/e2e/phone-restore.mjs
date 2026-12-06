@@ -116,12 +116,22 @@ run(async () => {
     check(stats.panes === chats, `${label}: every saved chat tile is preserved`, stats);
     check(stats.chats <= (width < 600 ? 1 : 2), `${label}: unseen restored chats do not mount heavy views`, stats.chats);
     check(stats.loaded <= (width < 600 ? 1 : 2), `${label}: unseen chats do not fan out history snapshots at launch`, stats.loaded);
-    // Selecting an unseen mosaic and tile still loads its full history through the normal path.
+    // An unseen chat opens on its latest page. Older pages are read on demand.
     if (chats > 1) {
       await p.eval(`__mod('lib/workspace.ts').then(m => m.openSession(${JSON.stringify(ids.at(-1))}))`);
       await p.waitFor(`document.querySelector('.pane.focused .transcript .item')`, 20000);
-      const accessible = await p.eval(`__mod('lib/store.ts').then(m => m.state.sessions[${JSON.stringify(ids.at(-1))}]?.entries.length)`);
-      check(accessible === result.result.entries, `${label}: selecting a previously unseen tile fetches all ${result.result.entries} entries`, accessible);
+      const accessible = await p.eval(`__mod('lib/store.ts').then(async m => {
+        const id = ${JSON.stringify(ids.at(-1))}, s = m.state.sessions[id], total = ${result.result.entries};
+        const opened = s.entries.length, newest = s.entries.at(-1)?.seq, older = s.hasOlderHistory;
+        while (s.hasOlderHistory) {
+          const count = s.entries.length;
+          await m.loadOlderHistory(id);
+          if (s.entries.length <= count || s.entries.length > total) break;
+        }
+        return { opened, newest, older, complete: !s.hasOlderHistory && s.entries.length === total && s.entries.every((e, i) => e.seq === i + 1) };
+      })`);
+      check(accessible.opened > 0 && accessible.opened <= 120 && accessible.newest === result.result.entries && accessible.older === (accessible.opened < result.result.entries), `${label}: an unseen tile opens on the newest bounded page`, accessible);
+      check(accessible.complete, `${label}: all ${result.result.entries} entries are available in order when requested`, accessible);
     }
     check(!p.errors.length, `${label}: no page errors`, p.errors);
     await p.close();

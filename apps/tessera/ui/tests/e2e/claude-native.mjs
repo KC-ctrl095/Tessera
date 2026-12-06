@@ -1,5 +1,5 @@
 // Public plan resets stay localized in-app; browser OS notices stay generic.
-import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from './cdp.mjs';
+import { SHOTS, check, device, finish, mock, openLive, run, signIn, sleep, unfold, wsClient } from './cdp.mjs';
 
 // Drive both real backend event paths. T6 keeps the browser OS surface
 // generic; T10 localizes the reset on the authenticated in-app surface.
@@ -13,27 +13,33 @@ async function alertBodies(p, ws, stamps, terminal = false) {
   await p.eval(`__mod('lib/alerts.ts').then(async m => {
     window.__native27AlertOld = { notification: window.Notification, visibility: Object.getOwnPropertyDescriptor(document, 'visibilityState'), pref: localStorage.getItem('tessera.browserNotifications') };
     window.__native27Bodies = []; window.__native27Titles = [];
-    window.Notification = class { static permission = 'granted'; constructor(title, options) { window.__native27Bodies.push(options.body); window.__native27Titles.push(title); } };
+    window.Notification = class { static permission = 'granted'; constructor(title, options) { window.__native27Bodies.push(options.body); window.__native27Titles.push(title); } close() {} };
     Object.defineProperty(document, 'visibilityState', {configurable:true, get:() => 'hidden'});
     await m.setBrowserNotifications(true); m.watchAlerts();
   })`);
-  const shownIds = [];
+  // Sources group identical alerts across devices. Use distinct chats for each
+  // delivery scenario, as a real second sender would, without disabling grouping.
+  const source = async () => (await ws.rpc('create_session', {title:'Plan reset alerts'})).result.id;
+  const shownKeys = [];
   try {
-    for (const body of bodies) await ws.rpc('mock_notify', {title, body});
+    const hidden = await source();
+    for (const body of bodies) await ws.rpc('mock_notify', {session_id:hidden, title, body});
     await p.waitFor(`window.__native27Bodies.length === ${stamps.length}`,6000);
     const generic = await p.eval('({bodies:window.__native27Bodies,titles:window.__native27Titles})');
     check(generic.bodies.every(body => body === 'New activity. Open Tessera for details.') && generic.titles.every(title => title === 'Tessera'), 'browser OS plan notices reveal neither reset times nor chat details', generic);
     await p.eval(`Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'visible'})`);
     const localized = [];
+    const visible = await source();
     for (const body of bodies) {
-      const sent = (await ws.rpc('mock_notify', {title, body})).result;
-      shownIds.push(sent.id);
-      await p.waitFor(`__mod('lib/ui.ts').then(m => m.toasts().some(t => t.key === 'n${sent.id}'))`,6000);
-      localized.push(await p.eval(`__mod('lib/ui.ts').then(m => m.toasts().find(t => t.key === 'n${sent.id}').message)`));
+      const sent = (await ws.rpc('mock_notify', {session_id:visible, title, body})).result;
+      const key = `notification:${sent.source_key}`;
+      shownKeys.push(key);
+      await p.waitFor(`__mod('lib/ui.ts').then(m => m.toasts().some(t => t.key === ${JSON.stringify(key)}))`,6000);
+      localized.push(await p.eval(`__mod('lib/ui.ts').then(m => { const t = m.toasts().find(t => t.key === ${JSON.stringify(key)}); m.dismissToast(t.id); return t.message; })`));
     }
     return localized;
   } finally {
-    await p.eval(`__mod('lib/ui.ts').then(m => { for (const t of m.toasts()) if (${JSON.stringify(shownIds)}.some(id => t.key === 'n' + id)) m.dismissToast(t.id); })`);
+    await p.eval(`__mod('lib/ui.ts').then(m => { for (const t of m.toasts()) if (${JSON.stringify(shownKeys)}.includes(t.key)) m.dismissToast(t.id); })`);
     await p.eval(`(() => {const old=window.__native27AlertOld; window.Notification=old.notification; if(old.visibility) Object.defineProperty(document,'visibilityState',old.visibility); else delete document.visibilityState; if(old.pref===null) localStorage.removeItem('tessera.browserNotifications'); else localStorage.setItem('tessera.browserNotifications',old.pref); delete window.__native27AlertOld; delete window.__native27Bodies; delete window.__native27Titles; })()`);
   }
 }
@@ -92,6 +98,7 @@ run(async () => {
         await p.waitFor(`document.querySelector('${t} .composer')`,6000);
         const text = 'native27 streaming stays here. '.repeat(16);
         await ws.rpc('mock_stream',{session_id:info.id,text,thinking:600,chunk:[20,30],delay:[35,45]});
+        check(await openLive(p), `${name}/${theme}/${engine}: the running turn opens to show its reasoning`);
         await p.waitFor(`document.querySelector('${t} .thinking.live .thinking-head')`,6000);
         await p.eval(`document.querySelector('${t} .thinking.live .thinking-head').click()`);
         await p.waitFor(`document.querySelector('${t} .msg-assistant .md.streaming > p')`,6000);
@@ -99,7 +106,10 @@ run(async () => {
         const samples = await p.eval(`new Promise(resolve => { const sizes=[]; let i=0; const timer=setInterval(() => { sizes.push(document.querySelector('${t} .msg-assistant .md')?.textContent.length ?? 0); if (++i===12) {clearInterval(timer);resolve(sizes);} },35); })`);
         check(samples.every((n,i) => i === 0 || n >= samples[i-1]), `${name}/${theme}/${engine}: streamed text never shrinks`,samples);
         await p.waitFor(`!document.querySelector('${t} .md.streaming') && !document.querySelector('${t} .send-btn.stop')`,6000);
-        const final = await p.eval(`(() => { const md=document.querySelector('${t} .msg-assistant .md'); return {text:md.textContent,kept:md.firstElementChild.__native27===1,thinking:!!document.querySelector('${t} .thinking.open .thinking-body .md')}; })()`);
+        const final = await p.eval(`(() => { const md=document.querySelector('${t} .msg-assistant .md'); return {text:md.textContent,kept:md.firstElementChild.__native27===1,fold:document.querySelector('${t} .turn-fold-head')?.textContent ?? ''}; })()`);
+        // Done, the reasoning folds into the turn's one line (batch 31), the same for both engines.
+        await unfold(p);
+        final.thinking = /^Thought/.test(final.fold) && !!(await p.eval(`document.querySelector('${t} .thinking .thinking-head')`));
         check(final.text.trim()===text.trim() && final.thinking, `${name}/${theme}/${engine}: same final text and thinking`,final);
         if (engine === 'native') nativeTransition = final.kept;
         else check(final.kept === nativeTransition, `${name}/${theme}: bridge uses the native final DOM reconciliation`,{native:nativeTransition,bridge:final.kept});

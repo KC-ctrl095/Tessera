@@ -386,6 +386,7 @@ async fn uploads_can_be_downloaded_again_from_any_device() {
     h.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text("here")],
                 delivery: Delivery::Auto,
@@ -490,8 +491,14 @@ async fn long_work_ends_with_a_notification_unless_the_agent_sent_one() {
     let mut events = h.engine.subscribe();
     h.send(&s.id, "Translate the site").await;
     h.settle(&s.id).await;
-    let n = notifications(&mut events);
+    assert!(
+        notifications(&mut events).is_empty(),
+        "a finished reply alone never pages"
+    );
+    let n: Vec<UserNotification> = call(&h, Request::ListNotificationInbox, None).await;
+    let n: Vec<_> = n.into_iter().filter(|n| n.kind == "finished").collect();
     assert_eq!(n.len(), 1, "{n:?}");
+    assert!(n[0].quiet && n[0].level == NotificationLevel::Digest);
     assert_eq!(n[0].title, "Finished");
     assert_eq!(n[0].body, "Worked 1 min. All 12 pages are translated.");
     assert_eq!(n[0].session_id.as_deref(), Some(s.id.as_str()));
@@ -530,7 +537,15 @@ async fn long_work_ends_with_a_notification_unless_the_agent_sent_one() {
     let p: SessionInfo = serde_json::from_value(v).unwrap();
     h.send(&p.id, "hello").await;
     h.settle(&p.id).await;
-    let n = notifications(&mut events);
+    assert!(
+        notifications(&mut events).is_empty(),
+        "a private finished reply never pages implicitly"
+    );
+    let n: Vec<UserNotification> = call(&h, Request::ListNotificationInbox, None).await;
+    let n: Vec<_> = n
+        .into_iter()
+        .filter(|n| n.session_id.as_deref() == Some(p.id.as_str()))
+        .collect();
     assert_eq!(n.len(), 1, "{n:?}");
     assert_eq!((n[0].title.as_str(), n[0].body.as_str()), ("Tessera", ""));
 }

@@ -23,6 +23,10 @@ impl WavInfo {
 
 /// Reads the header of a RIFF/WAVE file (PCM or float samples).
 pub fn info(bytes: &[u8]) -> Option<WavInfo> {
+    layout(bytes).map(|(info, _, _)| info)
+}
+
+fn layout(bytes: &[u8]) -> Option<(WavInfo, u16, &[u8])> {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return None;
     }
@@ -51,17 +55,36 @@ pub fn info(bytes: &[u8]) -> Option<WavInfo> {
             // Recorders that stream a WAV write 0 or u32::MAX as the length.
             let avail = (bytes.len() - body) as u32;
             let data_bytes = if len == 0 || len > avail { avail } else { len };
-            return Some(WavInfo {
-                rate,
-                channels,
-                bits,
-                data_bytes,
-            });
+            return Some((
+                WavInfo {
+                    rate,
+                    channels,
+                    bits,
+                    data_bytes,
+                },
+                format,
+                &bytes[body..body + data_bytes as usize],
+            ));
         }
         // Chunks are padded to an even length.
         at = body.checked_add(len as usize + (len as usize & 1))?;
     }
     None
+}
+
+/// A near-zero PCM capture cannot contain speech. Leave other WAV formats to
+/// the decoder and don't guess whether normal quiet speech is a pause.
+pub(super) fn silent(bytes: &[u8]) -> bool {
+    layout(bytes).is_some_and(|(info, format, data)| {
+        let (samples, remainder) = data.as_chunks::<2>();
+        format == 1
+            && info.bits == 16
+            && !samples.is_empty()
+            && remainder.is_empty()
+            && samples
+                .iter()
+                .all(|sample| i16::from_le_bytes(*sample).unsigned_abs() <= 16)
+    })
 }
 
 /// A mono 16-bit PCM WAV file.

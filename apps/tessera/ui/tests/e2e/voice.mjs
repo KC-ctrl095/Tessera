@@ -1,4 +1,4 @@
-import { SHOTS, check, device, finish, mock, run, signIn, sleep } from './cdp.mjs';
+import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from './cdp.mjs';
 
 const fakeDevice = `(() => {
   window.__voice = { starts: 0, cancels: 0, utterances: [], stopped: 0 };
@@ -12,7 +12,7 @@ const fakeDevice = `(() => {
   window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
   Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: {
     getVoices: () => [{ localService: true, lang: 'en-US', name: 'Offline test voice' }],
-    speak: u => { __voice.utterances.push(u.text); __voice.playing = u; },
+    speak: u => { __voice.utterances.push(u.text); __voice.playing = u; u.onstart?.(); },
     cancel: () => { __voice.stopped++; __voice.playing = null; }, addEventListener() {}, removeEventListener() {}
   } });
   window.__words = (text, final = false) => { __voice.words = text; __voice.current.onresult?.({ results: [{ 0: { transcript: text }, isFinal: final }] }); };
@@ -55,6 +55,7 @@ run(async () => {
       await until(p, `__voice.utterances.length > 0`, 'answer spoken');
       check(await p.eval(`!!document.querySelector('.composer-dock .voice-status')`), `${label}/${theme}: voice survives hero to normal chat`);
       check(await p.eval(`__voice.utterances.every(t => !t.includes('thinking'))`), `${label}/${theme}: speaks answer, not reasoning`);
+      check(await hitArea(p, '.voice-status button:not([aria-label])'), `${label}/${theme}: Interrupt has a 44px hit area`);
       const before = await p.eval(`__voice.stopped`);
       const spoken = await p.eval(`__voice.utterances.at(-1)`);
       await p.eval(`__words(${JSON.stringify(spoken)})`);
@@ -64,7 +65,7 @@ run(async () => {
       await p.shot(`${SHOTS}/voice-${label}-${theme}.png`);
       check(await p.eval(`document.documentElement.scrollWidth <= innerWidth && document.querySelector('.voice-status').getBoundingClientRect().right <= innerWidth + 1`), `${label}/${theme}: status fits viewport`);
       check(await hitArea(p, '.voice-status button'), `${label}/${theme}: End retains 44px hit area`);
-      await p.click('.voice-status button');
+      await p.click('[aria-label="End voice conversation"]');
       check(await p.eval(`!document.querySelector('.voice-status') && __voice.cancels > 0`), `${label}/${theme}: End releases recognizer`);
       const requests = await p.eval(`__mod('lib/store.ts').then(m => m.call({ method: 'mock_voice', params: {} }))`);
       check(requests.requests.length === 0, `${label}/${theme}: offline device sends no audio or speech requests`);
@@ -104,7 +105,7 @@ run(async () => {
   const privateRejected = await p.eval(`__mod('lib/store.ts').then(async m => { try { await m.api.transcribe('AAAA', 'audio/wav', 'openai'); return false; } catch { return true; } })`);
   check(privateRejected, 'server rejects paid route in Automatic');
   await p.eval(`__mod('lib/workspace.ts').then(m => m.setDraft(m.workspace.focused(), ''))`);
-  await p.eval(`window.__audio = { played: 0, paused: 0, urls: [] }; window.Audio = class { constructor(url) { __audio.urls.push(url); } play() { __audio.played++; return Promise.resolve(); } pause() { __audio.paused++; } removeAttribute() {} load() {} };`);
+  await p.eval(`window.__audio = { played: 0, paused: 0, urls: [] }; window.Audio = class { constructor(url) { __audio.urls.push(url); } play() { __audio.played++; this.onplaying?.(); return Promise.resolve(); } pause() { __audio.paused++; } removeAttribute() {} load() {} };`);
   await p.click('[aria-label="Start voice conversation"]'); await until(p, phase('listening'), 'server conversation'); await sleep(1100);
   await p.eval(`__voiceGain.gain.value = 0`);
   await until(p, `__audio.played > 0`, 'Piper answer playback');
@@ -114,7 +115,7 @@ run(async () => {
   await sleep(700); await p.eval(`__voiceGain.gain.value = .05`);
   await until(p, `__audio.paused > 0`, 'server barge-in');
   check(true, 'sustained microphone audio interrupts server playback');
-  await p.click('.voice-status button');
+  await p.click('[aria-label="End voice conversation"]');
   await p.eval(`__mod('lib/workspace.ts').then(m => m.setDraft(m.workspace.focused(), ''))`);
   await p.eval(`__mod('lib/ui.ts').then(m => m.openSettings('voice'))`);
   await until(p, `!!document.querySelector('[aria-label="Where speech is handled"]')`, 'voice settings');
@@ -158,7 +159,30 @@ run(async () => {
   check(router.requests.filter(r => r.method === 'transcribe' && r.engine === 'openrouter').length === 1 && !router.requests.some(r => r.engine === 'openrouter' && r.partial), 'OpenRouter conversation transcribes once, with no paid partials');
   check(router.requests.some(r => r.method === 'transcribe' && r.engine === 'openrouter' && r.language === 'en'), 'cloud input carries a device-language hint without changing shared settings');
   check(router.requests.some(r => r.method === 'speak' && r.engine === 'openrouter' && r.voice === 'george'), 'OpenRouter conversation uses the saved voice for speech');
-  await p.click('.voice-status button');
+  await p.click('[aria-label="End voice conversation"]');
+  const peer = await wsClient('Voice settings on another device');
+  try {
+    const config = (await peer.rpc('get_voice')).result;
+    await p.eval(`__mod('lib/workspace.ts').then(m => m.setPaneContent(m.workspace.focused(), {type:'chat', sessionId:null, draft:{}}))`);
+    for (const [from, to] of [['openrouter', 'server'], ['server', 'off']]) {
+      await until(p, `!!document.querySelector('[aria-label="Start voice conversation"]')`, 'voice ready on the listening device');
+      const firstTrack = await p.eval(`__voiceTracks.length`);
+      await p.click('[aria-label="Start voice conversation"]');
+      await until(p, phase('listening'), `capture on ${from}`);
+      const res = await peer.rpc('save_voice', { config: { ...config, engine: to } });
+      check(res.result?.engine === to, `other device saves ${to}`);
+      await until(p, `!document.querySelector('.voice-status')`, `remote ${to} ends capture`);
+      check(await p.eval(`__voiceTracks.length > ${firstTrack} && __voiceTracks.slice(${firstTrack}).every(t => t.readyState === 'ended')`), `remote ${to} releases all microphone tracks`);
+    }
+    await peer.rpc('save_voice', { config });
+    await until(p, `__mod('lib/store.ts').then(m => m.state.server.voice_engine === 'openrouter')`, 'peer restores the fixture route');
+  } finally { peer.close(); }
+  const beforeDeviceChange = await p.eval(`__voiceTracks.length`);
+  await p.eval(`__mod('lib/workspace.ts').then(m => m.setPaneContent(m.workspace.focused(), {type:'chat', sessionId:null, draft:{}}))`);
+  await until(p, `!!document.querySelector('[aria-label="Start voice conversation"]')`, 'empty chat for the audio device change');
+  await p.click('[aria-label="Start voice conversation"]'); await until(p, phase('listening'), 'voice before audio route change');
+  await p.eval(`navigator.mediaDevices.dispatchEvent(new Event('devicechange'))`);
+  check(await p.eval(`!document.querySelector('.voice-status') && __voiceTracks.slice(${beforeDeviceChange}).length > 0 && __voiceTracks.every(t => t.readyState === 'ended')`), 'switching audio devices ends voice and releases the microphone');
   await p.close();
   for (const [label, w, h, mobile] of [['desktop', 1440, 900, false], ['phone', 344, 812, true], ['fold', 841, 701, true]]) for (const theme of ['dark', 'light']) {
     await mock('/__mock/reset'); await mock('/__mock/mosaics/reset');

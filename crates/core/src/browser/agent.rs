@@ -308,6 +308,14 @@ impl Drop for Acting<'_> {
     }
 }
 
+fn navigation_context_lost(error: &str) -> bool {
+    error.contains("Execution context was destroyed")
+        || error.contains("Cannot find context with specified id")
+        || error.contains("Cannot find context with specified unique id")
+        || error.contains("No frame with given id found")
+        || error.contains("Inspected target navigated or closed")
+}
+
 impl Tab {
     /// Hold the tab for one agent action (others wait their turn).
     pub async fn acting(&self) -> Acting<'_> {
@@ -384,9 +392,31 @@ impl Tab {
         self.eval_in(&link, expr, true).await
     }
 
+    /// Only idempotent reads may be repeated across a document replacement.
+    /// Input and arbitrary page evaluation are never replayed.
+    async fn read_page(&self, expression: &str) -> Result<Value, String> {
+        let link = self.link()?;
+        for attempt in 0..3 {
+            match self.eval_in(&link, expression, true).await {
+                Err(error) if attempt < 2 && navigation_context_lost(&error) => {
+                    self.link().and_then(|now| {
+                        if now.session == link.session && now.generation == link.generation {
+                            Ok(())
+                        } else {
+                            Err("the browser page changed; take a new snapshot".into())
+                        }
+                    })?;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                result => return result,
+            }
+        }
+        unreachable!()
+    }
+
     pub async fn snapshot(&self, filter: Option<&str>, max: usize) -> Result<Snapshot, String> {
         let v = self
-            .page(&format!(
+            .read_page(&format!(
                 "__tsr.snapshot({})",
                 json!({"filter": filter.unwrap_or(""), "max": max})
             ))
@@ -591,10 +621,40 @@ impl Tab {
 
     /// Wait until `text` shows on the page (or is gone), up to `ms`.
     pub async fn wait_text(&self, text: &str, ms: u64, gone: bool) -> Result<bool, String> {
-        let v = self
-            .page(&format!("__tsr.waitText({}, {ms}, {gone})", json!(text)))
-            .await?;
-        Ok(v == json!(true))
+        let deadline = Instant::now() + Duration::from_millis(ms.min(60_000));
+        let link = self.link()?;
+        loop {
+            let current = self.link()?;
+            if current.generation != link.generation || current.session != link.session {
+                return Err("the browser page changed; take a new snapshot".into());
+            }
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(20_000);
+            let expression = format!("__tsr.waitText({}, {remaining}, {gone})", json!(text));
+            let result = tokio::time::timeout(
+                deadline.saturating_duration_since(Instant::now()),
+                self.eval_in(&link, &expression, true),
+            )
+            .await;
+            let Ok(result) = result else {
+                return Ok(false);
+            };
+            match result {
+                Ok(serde_json::Value::Bool(true)) => return Ok(true),
+                Ok(_) if Instant::now() >= deadline => return Ok(false),
+                Ok(_) => {}
+                Err(error) if navigation_context_lost(&error) && Instant::now() < deadline => {
+                    tokio::time::sleep(
+                        Duration::from_millis(100)
+                            .min(deadline.saturating_duration_since(Instant::now())),
+                    )
+                    .await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     /// The focused element, if any.

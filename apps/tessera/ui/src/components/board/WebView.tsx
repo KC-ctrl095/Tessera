@@ -42,7 +42,7 @@ import { knownMachine } from "../../lib/machines";
 import { call, state } from "../../lib/store";
 import { fillDraft, urlContent } from "../../lib/spawn";
 import { bookmarkPage, rememberTabGroup, webBookmarks, webPageScope, webTabGroup } from "../../lib/webViewPrefs";
-import { confirmDialog, promptDialog, errorMessage, setDrawerOpen, toast } from "../../lib/ui";
+import { promptDialog, errorMessage, setDrawerOpen, toast } from "../../lib/ui";
 import { coarsePointer, copyText, openExternal, touchUi } from "../../lib/util";
 import { closePane, openBoard, openSession, workspace } from "../../lib/workspace";
 import { Icon, Tessellate } from "../icons";
@@ -186,15 +186,11 @@ export default function WebView(props: { paneId: string; board?: Whiteboard; con
   /** The page looks like a site's "prove you're a person" check (the server says so): offer the way out, once per page. */
   const [checkDismissed, setCheckDismissed] = createSignal(false);
   createEffect(on(url, () => setCheckDismissed(false), { defer: true }));
+  createEffect(on(() => tab()?.check, (check) => { if (!check) setCheckDismissed(false); }));
   const checkHint = () => !!tab()?.check && !checkDismissed() && onScreen() === null && !hostDown();
-  /** A web view on the server: there is no screen to finish a check on; say what works instead. */
-  const noScreen = async () => {
-    const ok = await confirmDialog({
-      title: "Finish a check yourself",
-      body: `Some sites ask you to prove you're a person before you sign in. This web view runs on ${serverName()}, which has no screen, so you can't do that here. Open the page in your own browser instead (you sign in there, not in this web view), or use web views on one of your computers: turn on Web views here on it, and pages you open there can be shown on its screen.`,
-      confirmLabel: "Open in your browser",
-    });
-    if (ok) openOutside();
+  const continueCheck = () => {
+    setCheckDismissed(!!tab()?.check);
+    if (!coarsePointer()) focusPage();
   };
 
   const [moving, setMoving] = createSignal(false);
@@ -977,7 +973,7 @@ export default function WebView(props: { paneId: string; board?: Whiteboard; con
                 disabled: !!hostDown() || onScreen() !== null,
                 onSelect: () => void toScreen(),
               }
-            : { label: "Finish a check yourself…", icon: "shieldCheck", description: "When a site asks you to prove you're a person", onSelect: () => void noScreen() },
+            : { label: "Continue on live page", icon: "shieldCheck", description: "Complete the check here without changing browser or sign-in", onSelect: continueCheck },
         );
         items.push({ label: "Copy address", icon: "copy", onSelect: () => void copyText(url()) });
         items.push({ label: "Share link", icon: "external", onSelect: () => {
@@ -1248,16 +1244,10 @@ export default function WebView(props: { paneId: string; board?: Whiteboard; con
         <Show when={checkHint()}>
           <div class="wv-check" role="status">
             <Icon name="shieldAlert" size={14} />
-            <span class="grow">This site wants to check you're a person, which a web view can't always pass.</span>
-            <Show
-              when={hostId()}
-              fallback={
-                <button type="button" class="btn btn-xs" onClick={() => void noScreen()}>
-                  Finish it yourself
-                </button>
-              }
-            >
-              <button type="button" class="btn btn-xs btn-primary" disabled={screenBusy()} onClick={() => void toScreen()}>
+            <span class="grow">Complete this check on the live page below. Only you can do it.</span>
+            <button type="button" class="btn btn-xs btn-primary" onClick={continueCheck}>Continue on page</button>
+            <Show when={hostId()}>
+              <button type="button" class="btn btn-xs" disabled={screenBusy()} onClick={() => void toScreen()}>
                 Show on {hostName()}'s screen
               </button>
             </Show>

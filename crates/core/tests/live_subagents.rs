@@ -89,7 +89,7 @@ async fn background_subagents_keep_the_chat_responsive() {
     )
     .unwrap();
     let t0 = Instant::now();
-    e.handle(Request::Send { session_id: s.id.clone(), content: vec![ContentPart::text("Kick off two background subagents (don't wait for them, I want to keep chatting): one counts the words in notes.txt, the other reports how many fruits in total notes.txt lists. When their reports come in, give me both answers.")], delivery: Delivery::Auto, attachments: Vec::new() }, None).await.unwrap();
+    e.handle(Request::Send { voice: None, session_id: s.id.clone(), content: vec![ContentPart::text("Kick off two background subagents (don't wait for them, I want to keep chatting): one counts the words in notes.txt, the other reports how many fruits in total notes.txt lists. When their reports come in, give me both answers.")], delivery: Delivery::Auto, attachments: Vec::new() }, None).await.unwrap();
     // Wait for the parent's first turn to end (it should not block on the subagents).
     tokio::time::sleep(Duration::from_millis(500)).await;
     tokio::time::timeout(Duration::from_secs(300), e.wait_idle(&s.id))
@@ -100,6 +100,7 @@ async fn background_subagents_keep_the_chat_responsive() {
     let t1 = Instant::now();
     e.handle(
         Request::Send {
+            voice: None,
             session_id: s.id.clone(),
             content: vec![ContentPart::text(
                 "While they work: what's the capital of Norway? One word.",
@@ -241,7 +242,7 @@ async fn a_swarm_on_a_local_model_reports_and_wraps_up() {
     )
     .unwrap();
     let t0 = Instant::now();
-    e.handle(Request::Send { session_id: s.id.clone(), content: vec![ContentPart::text("There are 8 files, box1.txt to box8.txt. Start 8 background subagents in one `agent` call, one per file (readonly), each reporting how many marbles its box holds. When all reports are in, tell me the total number of marbles.")], delivery: Delivery::Auto, attachments: Vec::new() }, None).await.unwrap();
+    e.handle(Request::Send { voice: None, session_id: s.id.clone(), content: vec![ContentPart::text("There are 8 files, box1.txt to box8.txt. Start 8 background subagents in one `agent` call, one per file (readonly), each reporting how many marbles its box holds. When all reports are in, tell me the total number of marbles.")], delivery: Delivery::Auto, attachments: Vec::new() }, None).await.unwrap();
     let mut done = None;
     let mut last_dump = Instant::now();
     for _ in 0..1200 {
@@ -396,7 +397,7 @@ async fn a_worktree_subagent_edits_in_isolation_and_the_parent_applies() {
     )
     .unwrap();
     let t0 = Instant::now();
-    e.handle(Request::Send { session_id: s.id.clone(), content: vec![ContentPart::text("Use the `agent` tool to start ONE subagent named \"greeter\" with `isolation: \"worktree\"` and this task: \"In greet.py, change the greeting string from \\\"Hello \\\" to \\\"Hi \\\". Change nothing else.\" Don't edit greet.py yourself. When its report arrives, apply its changes with the `agents` tool (action `apply`, name `greeter`), then read greet.py and tell me its return line.")], delivery: Delivery::Auto, attachments: Vec::new() }, None).await.unwrap();
+    e.handle(Request::Send { voice: None, session_id: s.id.clone(), content: vec![ContentPart::text("Use the `agent` tool to start ONE subagent named \"greeter\" with `isolation: \"worktree\"` and this task: \"In greet.py, change the greeting string from \\\"Hello \\\" to \\\"Hi \\\". Change nothing else.\" Don't edit greet.py yourself. When its report arrives, apply its changes with the `agents` tool (action `apply`, name `greeter`), then read greet.py and tell me its return line.")], delivery: Delivery::Auto, attachments: Vec::new() }, None).await.unwrap();
     let mut done = None;
     for _ in 0..1200 {
         tokio::time::sleep(Duration::from_millis(500)).await;

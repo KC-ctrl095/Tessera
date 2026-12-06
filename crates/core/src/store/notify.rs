@@ -141,6 +141,7 @@ pub struct NewNotification {
     pub level: NotificationLevel,
     pub source: String,
     pub reason: String,
+    pub alert_reason: String,
 }
 
 /// What [`Store::record_notification`] did.
@@ -175,6 +176,8 @@ struct NoteData {
     source: String,
     #[serde(default)]
     reason: String,
+    #[serde(default)]
+    alert_reason: String,
     #[serde(default)]
     repeat_count: u32,
     #[serde(default)]
@@ -213,6 +216,7 @@ fn note_row(r: &rusqlite::Row) -> rusqlite::Result<UserNotification> {
         level: d.level,
         source: d.source,
         reason: d.reason,
+        alert_reason: d.alert_reason,
         repeat_count: d.repeat_count.max(1),
         grouped_into: None,
     })
@@ -306,6 +310,7 @@ impl Store {
             level: n.level,
             source: n.source.clone(),
             reason: n.reason.clone(),
+            alert_reason: n.alert_reason.clone(),
             repeat_count: 1,
             digest_done: false,
             delivered: Vec::new(),
@@ -354,7 +359,14 @@ impl Store {
                 && due <= now
                 && !matches!(
                     n.kind.as_str(),
-                    "finished" | "test" | "digest" | "approval" | "secret" | "error"
+                    "finished"
+                        | "test"
+                        | "digest"
+                        | "approval"
+                        | "secret"
+                        | "error"
+                        | "question"
+                        | "sign_in"
                 );
             let exact = if by_source {
                 tx.query_row(
@@ -438,6 +450,7 @@ impl Store {
                 Some((id, old, sent))
                     if !repeat
                         && sent == state
+                        && n.kind != "finished"
                         && serde_json::from_str::<NoteData>(&old).is_ok_and(|o| o == data) =>
                 {
                     (id, Recorded::Same)
@@ -982,7 +995,7 @@ impl Store {
     pub fn update_notification_policy(&self, n: &UserNotification) -> Result<()> {
         store_call!(self.update_notification_policy(n));
         self.on_both(|conn| {
-            conn.execute("UPDATE notifications SET sent = ?2, data = json_set(data, '$.level', ?3, '$.reason', ?4) WHERE id = ?1", params![n.id as i64, if n.quiet { QUIET } else { ALERT }, serde_json::to_value(n.level)?.as_str(), n.reason])?;
+            conn.execute("UPDATE notifications SET sent = ?2, data = json_set(data, '$.level', ?3, '$.reason', ?4, '$.urgent', json(?5)) WHERE id = ?1", params![n.id as i64, if n.quiet { QUIET } else { ALERT }, serde_json::to_value(n.level)?.as_str(), n.reason, if n.urgent { "true" } else { "false" }])?;
             Ok(Vec::<()>::new())
         })?;
         Ok(())

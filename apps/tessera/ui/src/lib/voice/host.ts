@@ -2,13 +2,15 @@
 // The owner is ChatPane, not Composer: sending the first message replaces the hero.
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { abortSession, startChat } from "../actions";
-import { api, sendMessage, setState, state, type SessionState } from "../store";
+import { api, sendMessage, setState, state, voiceRouteTick, type SessionState } from "../store";
 import { draftIdentity, getDraft, setDraft, workspaceServer } from "../workspace";
 import { onDemand } from "../onDemand";
 import { errorMessage, toastError } from "../ui";
 import { connectionGeneration } from "../connectionGeneration";
 import type { Conversation } from "./conversation";
 import type { View } from "./flow";
+
+export { VoiceStatus } from "../../components/chat/VoiceStatus";
 
 const voicePart = onDemand(() => import("./conversation"), "voice");
 let activeStop: (() => void) | undefined;
@@ -33,17 +35,20 @@ export function createVoiceHost(paneId: string, session: () => SessionState | un
   let loading: Promise<Conversation> | undefined;
   let generation = 0, disposed = false, lastId = session()?.info.id, lastServer = workspaceServer();
   let interrupting: Promise<void> | undefined;
-  let sendFromComposer: ((text: string) => Promise<void>) | undefined;
-  const bindSend = (send: (text: string) => Promise<void>) => {
+  let sendFromComposer: ((text: string, conversation: boolean) => Promise<void>) | undefined;
+  const bindSend = (send: (text: string, conversation: boolean) => Promise<void>) => {
     sendFromComposer = send;
     return () => { if (sendFromComposer === send) sendFromComposer = undefined; };
   };
   const stop = () => { generation++; controller()?.stop(); setChoice(undefined); pendingChoice = undefined; setView({ phase: "idle", conversation: false, level: 0, note: "" }); if (activeStop === stop) activeStop = undefined; };
+  let routeTick = voiceRouteTick();
   createEffect(() => {
-    const s = session(), id = s?.info.id, server = workspaceServer();
+    const s = session(), id = s?.info.id, server = workspaceServer(), nextTick = voiceRouteTick();
+    const changed = nextTick !== routeTick;
+    routeTick = nextTick;
     if ((lastId && id !== lastId) || server !== lastServer) stop();
     lastId = id; lastServer = server;
-    if (!state.ready || state.server?.voice_engine === "off") stop();
+    if (!state.ready || (activeStop === stop && !pendingChoice && (changed || state.server?.voice_engine === "off"))) stop();
   });
   // start() is asynchronous. Re-enter update on readiness so an existing chat
   // subscribes to nested streaming fields, without re-running the off guard.
@@ -61,8 +66,10 @@ export function createVoiceHost(paneId: string, session: () => SessionState | un
   };
   document.addEventListener("visibilitychange", away);
   document.addEventListener("keydown", key, true);
+  const routeChanged = () => { if (view().phase !== "idle") { stop(); toastError(new Error("Audio device changed. Tap voice to start again."), "Voice"); } };
   window.addEventListener("pagehide", stop);
-  onCleanup(() => { disposed = true; stop(); document.removeEventListener("visibilitychange", away); document.removeEventListener("keydown", key, true); window.removeEventListener("pagehide", stop); });
+  navigator.mediaDevices?.addEventListener?.("devicechange", routeChanged);
+  onCleanup(() => { disposed = true; stop(); document.removeEventListener("visibilitychange", away); document.removeEventListener("keydown", key, true); window.removeEventListener("pagehide", stop); navigator.mediaDevices?.removeEventListener?.("devicechange", routeChanged); });
   const start = async (conversation: boolean, selection?: [number, number]) => {
     activeStop?.(); activeStop = stop;
     const gen = ++generation;
@@ -83,16 +90,16 @@ export function createVoiceHost(paneId: string, session: () => SessionState | un
       loading ??= Promise.resolve(new part.Conversation({
         view: setView,
         draft: (text) => setDraft(paneId, text),
-        async send(text) {
+        async send(text, conversation) {
           const identity = draftIdentity(paneId), s = session(), sendingGeneration = generation;
           try {
             await interrupting; interrupting = undefined;
             if (disposed || sendingGeneration !== generation || !state.ready || identity !== draftIdentity(paneId)) throw new Error("Voice ended before the message could be sent.");
-            if (sendFromComposer) await sendFromComposer(text);
+            if (sendFromComposer) await sendFromComposer(text, conversation);
             else {
               setDraft(paneId, "", identity);
-              if (s) await sendMessage(s.info.id, [{ type: "text", text }], "interrupt");
-              else await startChat(paneId, [{ type: "text", text }]);
+              if (s) await sendMessage(s.info.id, [{ type: "text", text }], "interrupt", [], conversation || undefined);
+              else await startChat(paneId, [{ type: "text", text }], [], conversation || undefined);
             }
           } catch (e) { setDraft(paneId, text, identity); throw e; }
         },
@@ -115,5 +122,5 @@ export function createVoiceHost(paneId: string, session: () => SessionState | un
       if (!disposed && gen === generation) await start(pending.conversation, pending.selection);
     } catch (e) { if (!disposed && gen === generation) setChoice({ ...offered, busy: false, error: errorMessage(e) }); }
   };
-  return { view, start, stop, bindSend, choice, choose, error: voicePart.error, finish: (send = false) => controller()?.finish(send) };
+  return { view, start, stop, bindSend, choice, choose, error: voicePart.error, interrupt: () => controller()?.interrupt(), finish: (send = false) => controller()?.finish(send) };
 }

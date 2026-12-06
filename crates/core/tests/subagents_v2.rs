@@ -1987,7 +1987,104 @@ async fn stopped_and_exhausted_continuations_never_read_back_an_old_success_as_c
                 current.contains("exhausted its budget without a final answer"),
                 "{result:?}"
             );
+            assert!(
+                current.contains("What its history shows (1 tool calls)"),
+                "{result:?}"
+            );
         }
+        h.engine.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn helpers_get_one_early_warning_without_an_extra_request_or_cache_prefix_change() {
+    let h = harness_agent(vec![], 100_000, "subagent_steps = 10").await;
+    h.mock.route(
+        "PARENT warning fixture",
+        Reply::Tools(vec![(
+            "agent".into(),
+            json!({
+                "wait": true, "tasks": [{"name":"budget helper", "prompt":"CHILD warning fixture"}]
+            }),
+        )]),
+    );
+    h.mock
+        .route("PARENT warning fixture", Reply::Text("Received.".into()));
+    for i in 0..9 {
+        let path = format!("item-{i}.txt");
+        std::fs::write(h.work.join(&path), format!("item {i}")).unwrap();
+        h.mock.route(
+            "CHILD warning fixture",
+            Reply::Tools(vec![("read".into(), json!({"path":path}))]),
+        );
+    }
+    h.mock.route(
+        "CHILD warning fixture",
+        Reply::Text("Checked nine files. The last remains unverified.".into()),
+    );
+    let s = h.session().await;
+    h.send(&s.id, "PARENT warning fixture").await;
+    h.settle(&s.id).await;
+    let requests: Vec<_> = h
+        .mock
+        .agent_requests()
+        .into_iter()
+        .filter(|r| first_user(r).contains("CHILD warning fixture"))
+        .collect();
+    assert_eq!(
+        requests.len(),
+        10,
+        "nine tools and one report, no warning request"
+    );
+    assert_eq!(requests[0]["messages"][0], requests[9]["messages"][0]);
+    assert_eq!(requests[0]["tools"], requests[9]["tools"]);
+    assert!(!requests[8].to_string().contains("[Budget nearly reached]"));
+    assert_eq!(
+        requests[9]
+            .to_string()
+            .matches("[Budget nearly reached]")
+            .count(),
+        1
+    );
+    assert_ne!(requests[9]["tool_choice"], "none");
+    assert!(!tool_results(&h.entries(&s.id).await)[0].1);
+    h.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn builtin_review_inherits_a_larger_budget_but_keeps_configured_caps() {
+    for (budget, calls) in [(60, 45), (2, 2)] {
+        let h = harness_agent(vec![], 100_000, &format!("subagent_steps = {budget}")).await;
+        h.mock.route("PARENT review budget fixture", Reply::Tools(vec![("agent".into(), json!({
+            "wait":true, "tasks":[{"agent":"review", "name":"reviewer", "prompt":"CHILD review budget fixture"}]
+        }))]));
+        h.mock.route(
+            "PARENT review budget fixture",
+            Reply::Text("Received.".into()),
+        );
+        for i in 0..calls {
+            let path = format!("part-{i}.txt");
+            std::fs::write(h.work.join(&path), format!("part {i}")).unwrap();
+            h.mock.route(
+                "CHILD review budget fixture",
+                Reply::Tools(vec![("read".into(), json!({"path":path}))]),
+            );
+        }
+        h.mock.route(
+            "CHILD review budget fixture",
+            Reply::Text("Reviewed the requested files.".into()),
+        );
+        let s = h.session().await;
+        h.send(&s.id, "PARENT review budget fixture").await;
+        h.settle(&s.id).await;
+        let child = h.engine.store().children_of(&s.id).unwrap().pop().unwrap();
+        assert_eq!(child.steps, calls);
+        let request = child_request(&h, "CHILD review budget fixture");
+        assert_eq!(
+            request.to_string().contains("[Budget reached]"),
+            calls == budget
+        );
+        assert!(!tool_names(&request).contains(&"edit".into()));
         h.engine.shutdown().await;
     }
 }

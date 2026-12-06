@@ -448,7 +448,9 @@ pub(crate) enum Action {
     /// Tell the server these agents' messages were handled here.
     Ack(Ack),
     /// A scheduled message is due then: a phone wakes up to fetch it.
-    WakeAt(u64),
+    WakeAt(u64, bool),
+    /// Stop the temporary Off-test job after this due time was handled.
+    TestComplete(u64),
 }
 
 /// Session ids come from the server. Only plain ids ever reach a
@@ -569,6 +571,32 @@ struct SyncToken {
     revision: u64,
 }
 
+/// The transport checks this before handling each native frame. Unlike
+/// Instant, Android's boot clock includes CPU suspend time.
+#[cfg(any(target_os = "android", test))]
+#[derive(Default)]
+struct BackgroundVisit { left_at: Option<u64> }
+
+#[cfg(any(target_os = "android", test))]
+impl BackgroundVisit {
+    fn foreground(&mut self, front: bool, now: u64) {
+        if front { self.left_at = None; }
+        else { self.left_at.get_or_insert(now); }
+    }
+    fn expired(&self, now: u64, busy: bool) -> bool {
+        self.left_at.is_some_and(|left| now.saturating_sub(left) >= if busy { 300_000 } else { 30_000 })
+    }
+}
+
+#[cfg(target_os = "android")]
+fn boottime_ms() -> u64 {
+    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: CLOCK_BOOTTIME exists on every supported Android kernel and
+    // clock_gettime only writes the correctly sized output passed here.
+    let ok = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) };
+    assert_eq!(ok, 0, "Android boot clock unavailable");
+    time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000
+}
 struct Inner {
     stored: Stored,
     permission: Permission,
@@ -584,6 +612,8 @@ struct Inner {
     paused: bool,
     /// Android: the activity is gone; the Kotlin side can't be reached.
     activity_gone: bool,
+    #[cfg(any(target_os = "android", test))]
+    background: BackgroundVisit,
     sessions: HashMap<String, Sess>,
     /// The harness's own helper sessions (the memory review): never
     /// counted, reported or kept alive for.
@@ -630,6 +660,8 @@ impl Inner {
             link: false,
             paused: false,
             activity_gone: false,
+            #[cfg(any(target_os = "android", test))]
+            background: BackgroundVisit::default(),
             sessions: HashMap::new(),
             internal: HashSet::new(),
             automatic_notifications: None,
@@ -690,7 +722,7 @@ impl Inner {
             && self
                 .sessions
                 .values()
-                .any(|s| s.status.is_some_and(is_busy))
+                .any(|s| s.kind == Some(SessionKind::Chat) && matches!(s.status, Some(SessionStatus::Running | SessionStatus::Compacting)))
     }
 
     /// The linger counts from the moment the work stopped: note it before
@@ -853,17 +885,23 @@ impl Inner {
             return vec![self.acknowledge(vec![n.id])];
         }
         if !n.sent {
-            return vec![Action::WakeAt(n.due_at)];
+            return if self.settings().enabled || n.kind == "test" {
+                vec![Action::WakeAt(n.due_at, n.kind == "test" && !self.settings().enabled)]
+            } else {
+                Vec::new()
+            };
         }
         if self
             .accepted_receipts
             .get(&self.server_scope)
             .is_some_and(|ids| ids.contains(&n.id))
         {
-            return vec![self.acknowledge(vec![n.id])];
+            let mut out = vec![self.acknowledge(vec![n.id])];
+            if n.kind == "test" { out.push(Action::TestComplete(n.due_at)); }
+            return out;
         }
         if n.seen || self.agent_shown.contains_key(&n.id) {
-            return Vec::new();
+            return if n.seen && n.kind == "test" { vec![Action::TestComplete(n.due_at)] } else { Vec::new() };
         }
         let Some(note) = server_note(self.settings(), n) else {
             return vec![self.acknowledge(vec![n.id])];
@@ -899,7 +937,9 @@ impl Inner {
         for n in &p.new {
             out.extend(self.agent_message(now, n));
         }
-        out.extend(p.next_due.map(Action::WakeAt));
+        if self.settings().enabled {
+            out.extend(p.next_due.map(|at| Action::WakeAt(at, false)));
+        }
         out
     }
 
@@ -1288,18 +1328,16 @@ impl Inner {
             run: false,
             eager: false,
         };
-        if !self.attached || self.paused {
+        if !self.attached || self.paused || !self.settings().enabled {
             return off;
         }
         self.mark_busy(now);
         let busy = self.busy();
         match self.settings().keep_alive {
             KeepAlive::Off => off,
-            KeepAlive::Always => Service {
-                run: true,
-                eager: true,
-            },
-            KeepAlive::WhileBusy => Service {
+            // Old clients may still save Always. It now uses the same bounded
+            // handover as WhileBusy rather than keeping a phone awake all day.
+            KeepAlive::Always | KeepAlive::WhileBusy => Service {
                 run: busy || self.busy_until.is_some_and(|t| now < t),
                 eager: false,
             },
@@ -1589,7 +1627,11 @@ impl Notifier {
     }
 
     fn settings(&self) -> Settings {
-        self.inner.lock().settings().clone()
+        let mut settings = self.inner.lock().settings().clone();
+        if settings.keep_alive == KeepAlive::Always {
+            settings.keep_alive = KeepAlive::WhileBusy;
+        }
+        settings
     }
 
     async fn apply_settings(&self, settings: Settings) -> Result<(), String> {
@@ -1697,6 +1739,8 @@ impl Notifier {
 
     pub fn foreground(&self, foreground: bool) {
         self.with(|i, now| {
+            #[cfg(target_os = "android")]
+            i.background.foreground(foreground, boottime_ms());
             if foreground {
                 i.activity_gone = false;
             }
@@ -1719,7 +1763,14 @@ impl Notifier {
     /// connect again.
     #[cfg_attr(not(mobile), allow(dead_code))]
     pub fn take_paused(&self) -> bool {
-        std::mem::take(&mut self.inner.lock().paused)
+        let mut i = self.inner.lock();
+        i.foreground && !i.activity_gone && std::mem::take(&mut i.paused)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn background_expired(&self) -> bool {
+        let i = self.inner.lock();
+        i.background.expired(boottime_ms(), i.service.is_some_and(|s| s.run))
     }
 
     #[cfg_attr(not(mobile), allow(dead_code))]

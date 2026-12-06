@@ -80,6 +80,7 @@ impl Inner {
             may,
         );
         let note = Waiting {
+            voice: false,
             id: new_id(),
             content: vec![ContentPart::text(text)],
             author: Some("harness".to_string()),

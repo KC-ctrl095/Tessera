@@ -280,6 +280,7 @@ mod tests {
             content: BoardContent::Markdown {
                 markdown: String::new(),
             },
+            content_ref: false,
             version: 1,
             created_at: 0,
             updated_at: 1,

@@ -24,6 +24,7 @@ fn fixture(count: usize, bytes: usize) -> Client {
 }
 fn mutation(n: usize) -> Request {
     Request::Send {
+        voice: None,
         session_id: "fixture".into(),
         content: vec![tessera_proto::ContentPart::text("x".repeat(n))],
         delivery: tessera_proto::Delivery::Auto,
@@ -216,6 +217,7 @@ async fn waiting_admission_progresses_when_a_prior_payload_is_released() {
 
 fn upload(raw_sizes: &[usize]) -> Request {
     Request::Send {
+        voice: None,
         session_id: "fixture".into(),
         content: vec![],
         delivery: tessera_proto::Delivery::Auto,

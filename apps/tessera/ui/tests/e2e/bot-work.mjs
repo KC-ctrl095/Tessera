@@ -7,7 +7,7 @@
 // waits for the user); stopping the chat stops its bots too. "… and wait" still
 // waits in the call. Desktop, a folded phone (344 px) and the unfolded Fold,
 // dark and light.
-import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
+import { SHOTS, check, device, finish, mock, run, signIn, sleep, unfold, wsClient } from "./cdp.mjs";
 
 const FORGE = "bot_forge1", SCOUT = "bot_scout1", NOVA = "bot_nova01";
 
@@ -24,9 +24,12 @@ const waitFor = async (fn, ms = 10000) => {
 };
 const session = async (c, sid) => (await c.rpc("get_session", { session_id: sid })).result;
 const dmOf = async (c, bot) => (await c.rpc("list_sessions", { archived: false })).result.find((s) => s.kind === "channel" && s.bot_id === bot && s.members.length === 1);
-/** The focused chat: the hand-off card, the bar, the reply cards. */
-const look = (p) =>
-  p.eval(`(() => {
+/**
+ * The focused chat: the hand-off card, the bar, the reply cards. A finished turn folds into one line
+ * (batch 31), its hand-off card with it: they are opened first.
+ */
+const look = async (p) =>
+  (await unfold(p), p.eval(`(() => {
     const pane = document.querySelector('.pane.focused');
     // The newest hand-off's card (a chat may have several).
     const card = [...pane.querySelectorAll('.bot-handoff')].pop() ?? null;
@@ -44,7 +47,7 @@ const look = (p) =>
       replies: [...pane.querySelectorAll('.bot-reply')].map((r) => ({ name: r.querySelector('.report-name')?.textContent.trim(), meta: r.querySelector('.report-meta')?.textContent.trim(), failed: r.classList.contains('failed'), gist: r.querySelector('.report-gist')?.textContent.trim() ?? '' })),
       paneRight: pane.getBoundingClientRect().right,
     };
-  })()`);
+  })()`));
 
 run(async () => {
   for (const [label, w, h, mobile, dpr] of [["desktop", 1440, 900, false, 1], ["folded", 344, 882, true, 3], ["unfolded", 884, 1104, true, 2.5]]) {
@@ -130,6 +133,9 @@ run(async () => {
         // Stopped while the chat itself is idle (in a running turn the note is simply read at its next step).
         const idleWhileScout = await waitFor(async () => ((await session(c, chat.id)).info.status === "idle" && (await dmOf(c, SCOUT))?.status === "running" ? true : null));
         check(!!idleWhileScout, "…while the chat itself is free");
+        // Its turn is finished now and folds into one line (batch 31): open it to reach the card.
+        await sleep(300);
+        await unfold(p);
         await p.eval(`[...document.querySelectorAll('.pane.focused .bot-handoff')].pop().querySelector('[aria-label^="Stop"]').click()`);
         const stopped = await waitFor(async () => {
           const v = await look(p);

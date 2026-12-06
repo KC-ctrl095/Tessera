@@ -27,7 +27,15 @@ pub(super) async fn engine() -> (Engine, tempfile::TempDir, Arc<Rt>) {
 
 /// A throwaway read-only tool context. No provider requests or user data.
 pub(crate) async fn read_only_ctx() -> (ToolCtx, tempfile::TempDir) {
+    read_ctx(None, true).await
+}
+
+pub(crate) async fn read_ctx(saved: Option<&str>, patterns: bool) -> (ToolCtx, tempfile::TempDir) {
     let (engine, dir, rt) = engine().await;
+    if let Some(value) = saved {
+        engine.0.auth.set_secret("FIXTURE_SECRET", value).unwrap();
+    }
+    engine.0.config.write().security.redact_patterns = patterns;
     let session_id = rt.st.lock().info.id.clone();
     let ctx = ToolCtx {
         session_id,
@@ -57,6 +65,7 @@ pub(super) fn admit_helper(rt: &Rt) {
         used: 0,
         calls: Default::default(),
         soft_deadline: None,
+        warning: Default::default(),
         wrapped: false,
         closed: false,
     });

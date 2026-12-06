@@ -283,6 +283,7 @@ async fn reconnect_scenario() {
         .send(QueuedRequest {
             id: 1,
             request: Request::Send {
+                voice: None,
                 session_id: "fixture".into(),
                 content: vec![tessera_proto::ContentPart::text("x".repeat(65_536))],
                 delivery: tessera_proto::Delivery::Auto,
@@ -558,6 +559,7 @@ async fn healthy_slow_manager(secure: bool) {
         .send(QueuedRequest {
             id: 1,
             request: Request::Send {
+                voice: None,
                 session_id: "fixture".into(),
                 content: vec![tessera_proto::ContentPart::text("x".repeat(3 * 65_518))],
                 delivery: tessera_proto::Delivery::Auto,
@@ -688,6 +690,7 @@ async fn reconnect_deadline_control(
         ));
         let post = if slow {
             Request::Send {
+                voice: None,
                 session_id: "fixture".into(),
                 content: vec![tessera_proto::ContentPart::text("x".repeat(65_536))],
                 delivery: tessera_proto::Delivery::Auto,

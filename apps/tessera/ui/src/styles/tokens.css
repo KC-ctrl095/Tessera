@@ -146,6 +146,9 @@
   --tile-border: 0px;
   --tile-border-c: transparent;
   --edge: 2px;
+  /* A drawn line's width (box-shadow hairlines): 1 px, made whole device pixels on screens that
+     scale by a fraction, such as 2.625 or 1.25 (lib/prefs.ts), so it never blurs at one edge. */
+  --hair: 1px;
 
   --row-h: 30px;
   --gap: 16px;

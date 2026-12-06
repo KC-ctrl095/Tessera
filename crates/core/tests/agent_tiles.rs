@@ -140,8 +140,10 @@ async fn whiteboards_and_notes_are_cards_until_asked_for() {
     let entries = h.entries(&s.id).await;
     let r = tool_results(&entries);
     let d = details(&entries);
-    assert!(!r[0].1 && r[0].2.contains("card in the chat"), "{r:?}");
+    assert!(!r[0].1 && r[0].2.contains("drawn in the chat"), "{r:?}");
     assert_eq!(d[0]["board"]["title"], "Plan");
+    // Drawn right in the chat (clients that know `inline`; others show the card).
+    assert_eq!(d[0]["board"]["inline"], true);
     let plan = d[0]["board"]["id"].as_str().unwrap().to_string();
     assert_eq!(d[1]["note"]["title"], "Router notes");
     assert_eq!(d[1]["note"]["action"], "create");
@@ -186,6 +188,8 @@ async fn whiteboards_and_notes_are_cards_until_asked_for() {
     assert!(r[4].2.contains("in a tile beside this chat"), "{r:?}");
     assert!(r[5].2.contains("open beside this chat"), "{r:?}");
     assert_eq!(details(&entries)[5]["note"]["id"], note.as_str());
+    // In its tile: the chat keeps a card instead of drawing it a second time.
+    assert_eq!(details(&entries)[4]["board"]["inline"], false);
     let l = layout(&h).await;
     assert_eq!(l.mosaics.len(), 1, "no new mosaic");
     let ids: Vec<String> = l.mosaics[0].tiles.iter().map(|t| t.id.clone()).collect();
@@ -205,13 +209,69 @@ async fn whiteboards_and_notes_are_cards_until_asked_for() {
     h.mock.push(Reply::Text("Updated.".into()));
     h.send(&s.id, "tweak it").await;
     h.settle(&s.id).await;
-    let r = tool_results(&h.entries(&s.id).await);
-    assert!(r[6].2.contains("card in the chat"), "{r:?}");
+    let entries = h.entries(&s.id).await;
+    let r = tool_results(&entries);
+    assert!(r[6].2.contains("drawn in the chat"), "{r:?}");
+    let d = details(&entries);
+    assert_eq!(
+        (d[6]["board"]["id"].as_str(), &d[6]["board"]["inline"]),
+        (Some(plan.as_str()), &json!(true))
+    );
     assert!(!tiles(&h).await.0.contains(&plan));
 }
 
 #[tokio::test]
-async fn questions_come_to_the_chat_and_boards_they_are_about_go_on_screen() {
+async fn visuals_are_drawn_in_the_chat_and_web_pages_stay_cards() {
+    let h = harness(vec![], 100_000).await;
+    let s = h.session().await;
+    chat_on_screen(&h, &s.id).await;
+    h.mock.push(Reply::Tools(vec![
+        (
+            "whiteboard".into(),
+            json!({"action": "show", "title": "Latency", "html": "<div id=c></div><script src=/board-lib/chart.js></script>"}),
+        ),
+        (
+            "whiteboard".into(),
+            json!({"action": "show", "title": "Docs", "url": "https://example.com/"}),
+        ),
+    ]));
+    h.mock.push(Reply::Text("Here it is.".into()));
+    h.send(&s.id, "compare the latency").await;
+    h.settle(&s.id).await;
+    let entries = h.entries(&s.id).await;
+    let r = tool_results(&entries);
+    let d = details(&entries);
+    assert!(r[0].2.contains("drawn in the chat") && !r[0].1, "{r:?}");
+    assert_eq!(
+        (d[0]["board"]["kind"].as_str(), &d[0]["board"]["inline"]),
+        (Some("html"), &json!(true))
+    );
+    assert!(r[1].2.contains("card in the chat"), "{r:?}");
+    assert_eq!(
+        (d[1]["board"]["kind"].as_str(), &d[1]["board"]["inline"]),
+        (Some("url"), &json!(false))
+    );
+    assert_eq!(tiles(&h).await, (vec![], vec![]), "nothing popped up");
+    // The same id, updated: the same board, a new version, still drawn in the chat.
+    let id = d[0]["board"]["id"].as_str().unwrap().to_string();
+    h.mock.push(tool(
+        "whiteboard",
+        json!({"action": "show", "id": id, "html": "<p>v2</p>"}),
+    ));
+    h.mock.push(Reply::Text("Updated.".into()));
+    h.send(&s.id, "make it a line").await;
+    h.settle(&s.id).await;
+    let d = details(&h.entries(&s.id).await);
+    assert_eq!(d[2]["board"]["id"], id.as_str());
+    assert_eq!(d[2]["board"]["inline"], true);
+    let b = boards(&h, &s.id).await;
+    let v = b.iter().find(|b| b.id == id).unwrap();
+    assert_eq!(v.version, 2);
+    assert!(matches!(&v.content, BoardContent::Html { html } if html == "<p>v2</p>"));
+}
+
+#[tokio::test]
+async fn questions_about_visuals_stay_in_chat_unless_a_tile_was_requested() {
     let h = harness(vec![], 100_000).await;
     let s = h.session().await;
     chat_on_screen(&h, &s.id).await;
@@ -233,7 +293,7 @@ async fn questions_come_to_the_chat_and_boards_they_are_about_go_on_screen() {
     }
     assert!(tiles(&h).await.0.is_empty());
 
-    // A question about a board the user must look at: that board goes up.
+    // A question about a board already visible inline stays in the chat.
     h.mock.push(tool(
         "whiteboard",
         json!({"action": "show", "title": "Designs", "markdown": "A or B"}),
@@ -254,11 +314,26 @@ async fn questions_come_to_the_chat_and_boards_they_are_about_go_on_screen() {
     h.mock.push(Reply::Text("Thanks.".into()));
     h.send(&s.id, "ask me which").await;
     h.settle(&s.id).await;
+    {
+        let a = asked.lock();
+        assert_eq!(a.len(), 2);
+        assert!(
+            !a[1].1 && a[1].0.id == board.id,
+            "no tile for an inline question"
+        );
+    }
+    h.mock.push(tool(
+        "whiteboard",
+        json!({"action": "ask", "id": board.id, "prompt": "Which one?", "input": "confirm", "open": true}),
+    ));
+    h.mock.push(Reply::Text("Thanks.".into()));
+    h.send(&s.id, "open it and ask me there").await;
+    h.settle(&s.id).await;
     let a = asked.lock();
-    assert_eq!(a.len(), 2);
+    assert_eq!(a.len(), 3);
     assert!(
-        a[1].1 && a[1].0.id == board.id,
-        "the board asked on is on screen"
+        a[2].1 && a[2].0.id == board.id,
+        "requested tile is on screen"
     );
 }
 

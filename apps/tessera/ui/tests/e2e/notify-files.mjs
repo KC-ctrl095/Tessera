@@ -97,14 +97,16 @@ run(async () => {
   check(await p.eval(`[...document.querySelectorAll('.notify-devices li')][0].textContent.includes('this device')`), "this device first");
   await p.shot(`${SHOTS}/notify-settings-desktop.png`);
   // Off for this device: no more messages here.
+  const currentId = await p.eval(`__mod('lib/store.ts').then(async m => (await m.call({method:'list_devices'})).find(d => d.current).id)`);
+  const notifyEnabled = async () => (await probe.rpc('list_devices')).result.find(d => d.id === currentId)?.notify;
   await p.eval(`document.querySelector('.notify-devices li .toggle').click()`);
-  const off = await waitFor(async () => (await probe.rpc("list_devices")).result.find((d) => d.name === "Desktop")?.notify === false);
+  const off = await waitFor(async () => await notifyEnabled() === false);
   check(off, "turning this device off is saved on the server");
-  await probe.rpc("mock_notify", { session_id: OTHER, title: "Quiet please", body: "x" });
+  await probe.rpc("mock_notify", { session_id: SID, title: "Quiet please", body: "x" });
   await sleep(900);
   check(!(await toasts(p)).some((t) => t.includes("Quiet please")), "and its messages stop");
   await p.eval(`document.querySelector('.notify-devices li .toggle').click()`);
-  await waitFor(async () => (await probe.rpc("list_devices")).result.find((d) => d.name === "Desktop")?.notify === true);
+  await waitFor(async () => await notifyEnabled() === true);
   // A test in a minute: scheduled, listed, cancelled.
   // One "Send a test": now, or in a minute.
   check((await p.eval(`document.querySelectorAll('.notify-tests button').length`)) === 1, "one Send a test button");
@@ -122,7 +124,8 @@ run(async () => {
   await p.eval(`[...document.querySelectorAll('.notify-tests button')].find(b => b.textContent.includes('Send a test')).click()`);
   await waitFor(() => p.eval(`!!document.querySelector('.menu-pop .menu-item')`));
   await p.eval(`[...document.querySelectorAll('.menu-pop .menu-item')].find(b => b.textContent.includes('Now')).click()`);
-  const test = await waitFor(async () => (await toasts(p)).find((t) => t.includes("Hello from your server")));
+  const sent = await waitFor(async () => (await probe.rpc('list_notifications')).result.find(n => n.kind === 'test' && n.sent));
+  const test = sent && await waitFor(async () => (await toasts(p)).find(t => t.includes(sent.title) && t.includes(sent.body)));
   check(test, "Send a test → Now: a message from the server arrives at once");
   await p.eval(`__mod('lib/ui.ts').then(m => m.setSettingsTab(null))`);
 

@@ -33,6 +33,7 @@ const EXTRAS = [
   { eco: "Bundled", name: "Marcellus (font)", version: "", expr: "OFL-1.1", files: ["apps/tessera/ui/src/assets/fonts/OFL-Marcellus.txt"] },
   { eco: "Bundled", name: "Martian Mono (font)", version: "", expr: "OFL-1.1", files: ["apps/tessera/ui/src/assets/fonts/OFL-MartianMono.txt"] },
   { eco: "Bundled", name: "Iosevka Term (font)", version: "33.3.1", expr: "OFL-1.1", files: ["apps/tessera/ui/src/assets/fonts/OFL-Iosevka.txt"] },
+  { eco: "Bundled", name: "Inter (font)", version: "", expr: "OFL-1.1", files: ["apps/tessera/ui/src/assets/fonts/OFL-Inter.txt"] },
 ];
 
 // Which licence to use a package under when it offers a choice: the first

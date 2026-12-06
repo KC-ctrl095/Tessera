@@ -1174,7 +1174,7 @@ async fn unanswered_native_approval_expires_without_decline_or_stop() {
         }
     }
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(901)).await;
+    tokio::time::advance(Duration::from_secs(3601)).await;
     // Let network-backed mock requests run under real time again.
     tokio::time::resume();
     h.settle(&s.id).await;

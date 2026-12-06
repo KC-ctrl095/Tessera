@@ -1,0 +1,231 @@
+/* The goal bar above the composer and its view (components/chat/TaskLedger.tsx), in the language
+   of the rest: the spaced inscription, plan steps as tesserae, a slab that opens upward. Older
+   rules for .goal, .goal-label, .goal-squares and .task-body live in chat.css. */
+.goal .goal-row {
+  position: relative;
+  width: calc(100% + 12px);
+  min-height: 28px;
+  height: auto;
+  margin-left: -6px;
+  padding: 3px 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--r-xs);
+  text-align: left;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background var(--t-fast);
+}
+.goal .goal-row:hover {
+  background: var(--hover);
+}
+/* The inscription sits on the goal's own line when a second line follows. */
+.goal.has-line .goal-label {
+  align-self: flex-start;
+  line-height: calc(0.84rem * 1.3);
+}
+/* Where the goal stands, as one tessera (the view's head). */
+.goal-glyph {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+}
+.goal-glyph .sq {
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+}
+.goal-glyph.ph-done .sq {
+  background: var(--ok);
+}
+.goal-glyph:is(.ph-blocked, .ph-unmet) .sq {
+  background: var(--err);
+}
+.goal-glyph.ph-checking .sq {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--warn);
+}
+.goal-glyph:is(.ph-paused, .ph-set) .sq {
+  background: transparent;
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
+}
+.goal-lines {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+.goal .goal-text {
+  flex: none;
+  height: auto;
+  padding: 0;
+  margin: 0;
+  line-height: inherit;
+  font-size: 0.84rem;
+  color: var(--text-2);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: inherit;
+}
+/* A plan without a goal: the inscription alone says what it is. */
+.goal .goal-text.plan {
+  font-family: var(--display);
+  font-size: 0.64rem;
+  font-weight: 400;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  line-height: calc(0.84rem * 1.3);
+  color: var(--accent-text);
+}
+.goal-line {
+  font-size: 0.74rem;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.goal[data-phase="done"] .goal-line {
+  color: var(--ok);
+}
+.goal .goal-progress {
+  align-self: center;
+}
+.goal-chev {
+  flex: none;
+}
+
+/* The view: the whole picture, opened upward over the chat. */
+.goal .goal-view {
+  max-height: min(68vh, 560px);
+  padding: 10px 14px 12px;
+  outline: none;
+}
+.goal-view-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+/* Where it stands, as an inscription beside its tessera. */
+.goal-phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--display);
+  font-size: 0.7rem;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.goal-updated {
+  margin-left: auto;
+  font-size: 0.74rem;
+  color: var(--faint);
+}
+.goal-close {
+  flex: none;
+}
+.goal-phase + .goal-close {
+  margin-left: auto;
+}
+.goal-view-goal {
+  margin: 0 0 10px;
+  font-size: 0.95rem;
+  line-height: 1.4;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.goal-view-goal.empty {
+  color: var(--muted);
+}
+.goal-meter {
+  height: 4px;
+  border-radius: 1px;
+  background: var(--sunken);
+  overflow: hidden;
+}
+.goal-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+.goal[data-phase="done"] .goal-meter > i {
+  background: var(--ok);
+}
+.goal-meter-text {
+  margin-top: 4px;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+.goal-next {
+  margin: 10px 0 0;
+  font-size: 0.86rem;
+  color: var(--text-2);
+}
+.goal-archived {
+  margin: 6px 0 0;
+  font-size: 0.76rem;
+  color: var(--faint);
+}
+.goal-more {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  margin-top: 10px;
+  padding: 0 6px;
+  margin-left: -6px;
+  border-radius: var(--r-xs);
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.goal-more:hover {
+  background: var(--hover);
+  color: var(--text-2);
+}
+.goal-view-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.goal-clear {
+  position: relative;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-xs);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.goal-clear:hover {
+  color: var(--err);
+  background: rgba(var(--err-rgb), 0.1);
+}
+
+/* Fingers get 44 px targets while the bar stays one slim line: its area reaches up into the chat's
+   bottom padding (never down onto the composer); the view's small buttons reach into the space
+   around them. */
+@media (pointer: coarse) {
+  .goal .goal-row {
+    min-height: 32px;
+  }
+  .goal .goal-row::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: -12px 0 0;
+  }
+  .goal-more::after,
+  .goal-clear::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: -8px 0;
+  }
+}

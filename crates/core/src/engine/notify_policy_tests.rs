@@ -36,6 +36,7 @@ async fn notification_policy_presence_is_per_device_and_expires() {
         e.0.send_notification(NewNotification {
             title: "Urgent news".into(),
             urgent: true,
+            alert_reason: "security".into(),
             session_id: Some(session.clone()),
             ..Default::default()
         })
@@ -57,6 +58,7 @@ fn job_alert(body: &str, urgent: bool) -> NewNotification {
         body: body.into(),
         source_key: "job_test".into(),
         urgent,
+        alert_reason: if urgent { "requested" } else { "" }.into(),
         ..Default::default()
     }
 }
@@ -73,15 +75,15 @@ fn notification_policy_every_default_and_quiet_hours() {
     for (kind, source, expected) in [
         ("approval", "bot", Page),
         ("secret", "chat", Page),
-        ("error", "job", Page),
+        ("error", "job", Digest),
         ("helper", "helper", Silent),
-        ("finished", "chat", Page),
+        ("finished", "chat", Digest),
         ("finished", "bot", Digest),
         ("message", "bot", Digest),
         ("reminder", "bot", Page),
         ("job", "job", Digest),
         ("progress", "bot", Digest),
-        ("system", "system", Silent),
+        ("system", "system", Digest),
     ] {
         let mut n = NewNotification {
             kind: kind.into(),
@@ -93,11 +95,14 @@ fn notification_policy_every_default_and_quiet_hours() {
             expected,
             "{kind}/{source}"
         );
+        // Quiet hours hold every page that isn't urgent, reminders included.
         assert_eq!(
             policy_level(&n, &policy, 1380).0,
-            if expected == Page { Digest } else { expected }
+            if expected == Page { Digest } else { expected },
+            "{kind}/{source} in quiet hours"
         );
         n.urgent = true;
+        n.alert_reason = "security".into();
         assert_eq!(
             policy_level(&n, &policy, 1380).0,
             Page,
@@ -149,12 +154,14 @@ async fn notification_policy_first_occurrence_exact_repeats_and_urgent() {
     let chat =
         e.0.send_notification(NewNotification {
             title: "First requested result".into(),
+            alert_reason: "requested".into(),
             ..Default::default()
         })
         .unwrap();
     let changed =
         e.0.send_notification(NewNotification {
             title: "Second requested result".into(),
+            alert_reason: "requested".into(),
             ..Default::default()
         })
         .unwrap();
@@ -178,6 +185,7 @@ async fn notification_policy_repeat_and_source_choices_survive_restart() {
                     key: "job_muted".into(),
                     name: "Muted monitor".into(),
                     level: NotificationLevel::Silent,
+                    kind: None,
                 }],
                 ..Default::default()
             })
@@ -208,6 +216,7 @@ async fn notification_policy_repeat_and_source_choices_survive_restart() {
         policy_level(
             &NewNotification {
                 urgent: true,
+                alert_reason: "security".into(),
                 source_key: "job_muted".into(),
                 ..Default::default()
             },
@@ -223,6 +232,7 @@ async fn notification_policy_repeat_and_source_choices_survive_restart() {
         policy_level(
             &NewNotification {
                 urgent: true,
+                alert_reason: "security".into(),
                 ..Default::default()
             },
             &p,
@@ -360,9 +370,184 @@ async fn notification_policy_synthetic_week_500_items() {
         }
     }
     // Replies watched as they finished are silent (143 of them here).
-    assert_eq!(levels, [49, 158, 293]);
-    assert_eq!(pages, 32);
+    assert_eq!(levels, [20, 187, 293]);
+    assert_eq!(pages, 3);
     println!(
-        "Synthetic week 500 inputs, 49 Page-classified, 158 Digest, 293 Silent (143 replies watched as they finished), 32 phone pages including all 26 urgent. Few pages cannot be guaranteed while 26 urgent flags must always page."
+        "Synthetic week 500 inputs. 20 action-needed pages classified, 187 Digest and 293 Silent. Only 3 phone pages after presence suppression. Urgent flags without an explicit incident/request reason never page."
     );
+}
+
+#[tokio::test]
+async fn notification_policy_strict_jobs_security_window_and_kind_mute() {
+    let (e, dir, rt) = super::super::test_support::engine().await;
+    let routine = NewNotification {
+        title: "Scheduled check".into(),
+        source: "job".into(),
+        source_key: "job_monitor".into(),
+        kind: "job".into(),
+        urgent: true,
+        ..Default::default()
+    };
+    let sent = e.0.send_notification(routine.clone()).unwrap();
+    assert!(sent.quiet && !sent.urgent && sent.level == NotificationLevel::Digest);
+    let incident = NewNotification {
+        title: "Security incident".into(),
+        alert_reason: "security".into(),
+        ..routine
+    };
+    let first = e.0.send_notification(incident.clone()).unwrap();
+    assert_eq!(first.level, NotificationLevel::Page);
+    let again =
+        e.0.send_notification(NewNotification {
+            body: "Another report".into(),
+            ..incident.clone()
+        })
+        .unwrap();
+    assert_eq!(again.level, NotificationLevel::Digest);
+    drop(rt);
+    drop(e);
+    let e = Engine::open(Paths::at(dir.path()), EngineOptions { scheduler: false })
+        .await
+        .unwrap();
+    let after_restart =
+        e.0.send_notification(NewNotification {
+            body: "After restart".into(),
+            ..incident
+        })
+        .unwrap();
+    assert_eq!(after_restart.level, NotificationLevel::Digest);
+    let mut p = NotificationPolicy::default();
+    p.sources.push(NotificationSourceRule {
+        key: "job_monitor".into(),
+        name: "Monitor".into(),
+        level: NotificationLevel::Silent,
+        kind: Some("job".into()),
+    });
+    assert_eq!(
+        policy_level(
+            &NewNotification {
+                source_key: "job_monitor".into(),
+                kind: "job".into(),
+                ..Default::default()
+            },
+            &p,
+            720
+        )
+        .0,
+        NotificationLevel::Silent
+    );
+    assert_eq!(
+        policy_level(
+            &NewNotification {
+                source_key: "job_monitor".into(),
+                kind: "approval".into(),
+                ..Default::default()
+            },
+            &p,
+            720
+        )
+        .0,
+        NotificationLevel::Page
+    );
+    p.sources.clear();
+    p.preset = "inbox".into();
+    assert_eq!(
+        policy_level(
+            &NewNotification {
+                kind: "approval".into(),
+                ..Default::default()
+            },
+            &p,
+            720
+        )
+        .0,
+        NotificationLevel::Silent
+    );
+}
+
+#[tokio::test]
+async fn notification_policy_busy_week_replay_has_only_action_needed_pages() {
+    let (e, _dir, _rt) = super::super::test_support::engine().await;
+    let mut pages = 0;
+    for (kind, source, count, urgent) in [
+        ("finished", "chat", 72, false),
+        ("job", "job", 23, true),
+        ("approval", "chat", 15, false),
+        ("secret", "chat", 1, false),
+        ("error", "chat", 1, false),
+    ] {
+        for i in 0..count {
+            let n =
+                e.0.send_notification(NewNotification {
+                    title: format!("Busy week {kind} {i}"),
+                    kind: kind.into(),
+                    source: source.into(),
+                    urgent,
+                    ..Default::default()
+                })
+                .unwrap();
+            pages += usize::from(e.0.notification_delivery(&n, Some("phone")));
+        }
+    }
+    assert_eq!(
+        pages, 17,
+        "only 15 approvals, one secret and one failed owner task page across seven days"
+    );
+}
+
+#[tokio::test]
+async fn notification_policy_cleans_legacy_pages_without_deleting_or_reenabling_devices() {
+    let (e, _dir, _rt) = super::super::test_support::engine().await;
+    let (device, _) = e.store().add_device("Phone off").unwrap();
+    e.store().set_device_notify(&device, false).unwrap();
+    for (kind, source) in [("finished", "chat"), ("job", "job"), ("approval", "chat")] {
+        e.store()
+            .add_notification(&NewNotification {
+                title: format!("Old {kind}"),
+                kind: kind.into(),
+                source: source.into(),
+                urgent: true,
+                level: NotificationLevel::Page,
+                due_at: now_ms(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    e.0.migrate_notification_clutter().unwrap();
+    let notes = e.store().notifications(10).unwrap();
+    assert_eq!(notes.len(), 3);
+    assert!(
+        notes
+            .iter()
+            .filter(|n| n.kind != "approval")
+            .all(|n| n.quiet && n.level == NotificationLevel::Digest && !n.urgent)
+    );
+    assert!(!notes.iter().find(|n| n.kind == "approval").unwrap().quiet);
+    assert!(!e.store().device_notify(&device).unwrap());
+    e.0.migrate_notification_clutter().unwrap();
+    assert_eq!(e.store().notifications(10).unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn notification_policy_legacy_settings_preserve_inbox_preset() {
+    let (e, _dir, _rt) = super::super::test_support::engine().await;
+    let p = NotificationPolicy {
+        preset: "inbox".into(),
+        ..Default::default()
+    };
+    e.handle(Request::SetNotificationPolicy { policy: p }, None)
+        .await
+        .unwrap();
+    let legacy: NotificationPolicy =
+        serde_json::from_value(serde_json::json!({"hourly":true,"sources":[]})).unwrap();
+    let saved = e
+        .handle(Request::SetNotificationPolicy { policy: legacy }, None)
+        .await
+        .unwrap();
+    assert_eq!(saved["preset"], "inbox");
+    assert_eq!(saved["hourly"], true);
+    let rule: NotificationSourceRule =
+        serde_json::from_value(serde_json::json!({"key":"job_a","name":"A","level":"silent"}))
+            .unwrap();
+    assert!(rule.kind.is_none());
 }

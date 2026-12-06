@@ -57,6 +57,19 @@ Quick start).
 A computer already paired in its terminal (`tessera connect …`) can simply
 run `tessera node enable`.
 
+### Pairing again does not prove a computer's identity
+
+A computer reports a stable key so Devices can group its sign-ins. That key
+is a hint, not a secret or proof of identity. A fresh login cannot take another
+machine's name, pause state, activity history or private chats just by reporting
+the same key. Replacement also requires the previous login token, sent by the
+existing node's re-pair flow. The proof is held only for that live replacement.
+A node that has lost its old token, or an older node that sends no replacement
+proof, pairs as a separate new machine. Remove the stale sign-in in Devices
+and name the new machine there or locally. Its previous private chats stay
+with the previous login. Matching names, VM clones and copied machine IDs do
+not authorize a transfer.
+
 ### A machine's login can only serve as that machine
 
 What `tessera node` keeps on a computer to reach your server is a **machine
@@ -376,6 +389,9 @@ Always out of reach, whatever you allow:
   settings, its log and backups, the desktop app's saved servers, and a
   server's data if one runs there too). File actions refuse them and
   commands don't see them.
+- Android sideload signing identities in
+  `~/.local/share/tessera-toolchain/android-user`, including the keystore and
+  password file, and the same folder under `TESSERA_TOOLCHAIN` when relocated.
 - Other programs' credential stores: `~/.ssh`, `~/.gnupg`, `~/.aws`,
   `~/.kube`, `~/.docker`, `~/.password-store`, `~/.config/gh`, browser
   profiles, keyrings and similar, unless you allow that folder itself (for

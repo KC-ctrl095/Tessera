@@ -65,8 +65,9 @@ test("browser frame URLs ask the authenticated connection for a fresh opaque pat
   const source = fs.readFileSync(new URL("../src/lib/boards.ts", import.meta.url), "utf8");
   const body = source.slice(source.indexOf("  const theme = resolvedTheme();"), source.indexOf("\n}\n", source.indexOf("export async function htmlFrameSrc")));
   let calls = 0;
+  const pinned = [];
   const context = vm.createContext({
-    resolvedTheme: () => "light", isTauri: false, webAccess: false, URL,
+    resolvedTheme: () => "light", isTauri: false, webAccess: false, URL, pinFrames: (url) => pinned.push(url),
     api: { boardLink: async (id) => ({ path: `/board/${id}/opaque${++calls}/` }) },
     backend: { sameOrigin: true }, location: { origin: "http://fixture.invalid" },
     withQuery: (url, params) => { const u = new URL(url); for (const [key, value] of Object.entries(params)) u.searchParams.set(key, value); return u.toString(); },
@@ -77,4 +78,6 @@ test("browser frame URLs ask the authenticated connection for a fresh opaque pat
   assert.equal(calls, 2);
   assert.match(first, /opaque1\/\?theme=light&v=1$/);
   assert.match(second, /opaque2\/\?theme=light&v=2$/);
+  // Each frame URL is pinned for the frame guard before it is used.
+  assert.deepEqual(pinned, [first, second]);
 });

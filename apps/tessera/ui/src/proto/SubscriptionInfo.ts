@@ -31,8 +31,16 @@ requests: number,
  */
 api_cost_usd?: number, 
 /**
- * The plan's usage limits as the provider last reported them with a
- * reply (ChatGPT, Claude Code), 5-hour first, then weekly; empty
- * until one came (absent from older servers).
+ * The windows the provider last reported, with a reply or in
+ * ChatGPT's passive account check. 5-hour first, then weekly.
+ * Expired windows are omitted. Absent from older servers.
  */
-limits?: Array<PlanLimit>, };
+limits?: Array<PlanLimit>, 
+/**
+ * How the plan is detected, or why a manual choice is still needed.
+ */
+plan_note?: string, 
+/**
+ * Recent detected plan changes, with UTC detection dates. No account identifiers.
+ */
+plan_changes?: Array<string>, };

@@ -1,4 +1,4 @@
-import { Match, Show, Switch, createEffect, createSignal, lazy, onCleanup, onMount } from "solid-js";
+import { Match, Show, Switch, createEffect, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
 import { requestClosePane } from "./lib/actions";
 import { phase, startApp } from "./lib/app";
 import { prefs, setPrefs } from "./lib/prefs";
@@ -59,7 +59,6 @@ import { Rail, Sidebar, revealSidebarTab } from "./components/Sidebar";
 import { mosaicsKeyDown, mosaicsOpen } from "./lib/mosaicsPage";
 import { installHoverTyping } from "./lib/hoverType";
 import { installViewerClicks, viewer } from "./lib/viewer";
-import { TopBar } from "./components/TopBar";
 import { NotificationOverlay } from "./components/NotificationBell";
 import { Workspace, noteTile } from "./components/Workspace";
 import { loadBoardPane } from "./components/board/BoardSlot";
@@ -207,6 +206,23 @@ function Shell() {
   createEffect(() => {
     if (sidebar() !== "drawer" && drawerOpen()) setDrawerOpen(false);
   });
+  // Showing or hiding the sidebar animates the swap (layout.css), only when the person toggles
+  // it: not at start, nor when the window crosses into or out of the drawer layout.
+  const [sbAnim, setSbAnim] = createSignal<"open" | "close" | null>(null);
+  let sbAnimTimer: ReturnType<typeof setTimeout> | undefined;
+  createEffect(
+    on(
+      () => prefs.sidebarCollapsed,
+      (collapsed) => {
+        if (!wide()) return;
+        setSbAnim(collapsed ? "close" : "open");
+        clearTimeout(sbAnimTimer);
+        sbAnimTimer = setTimeout(() => setSbAnim(null), 450);
+      },
+      { defer: true },
+    ),
+  );
+  onCleanup(() => clearTimeout(sbAnimTimer));
   createEffect(() => {
     if (workspace.mode() === "tile" && overviewOpen()) setOverviewOpen(false);
   });
@@ -240,7 +256,7 @@ function Shell() {
   });
 
   return (
-    <div class="shell">
+    <div class="shell" data-sb-anim={sbAnim() ?? undefined}>
       <Show when={sidebar() === "full"}>
         <Sidebar variant="full" />
       </Show>
@@ -249,10 +265,7 @@ function Shell() {
       </Show>
       <main class="main">
         <OfflineBanner />
-        <Show when={workspace.mode() !== "mobile"}>
-          <TopBar drawer={sidebar() === "drawer"} />
-        </Show>
-        <Workspace />
+        <Workspace drawer={sidebar() === "drawer"} />
         <Show when={sidebar() === "drawer"}>
           <EdgeSwipe />
         </Show>

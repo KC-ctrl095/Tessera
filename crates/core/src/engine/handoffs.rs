@@ -177,6 +177,7 @@ impl Inner {
             let stops = resume.clone().unwrap_or_else(|| st.turn_stops.clone());
             if st.running {
                 st.steer.push(Waiting {
+                    voice: false,
                     id: new_id(),
                     content,
                     author,

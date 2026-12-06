@@ -2,7 +2,8 @@
 // content is untrusted: HTML only ever runs in a sandboxed frame on another
 // origin (the app's board protocol, or the server's board page for the web
 // UI), web pages are framed without access to the app, and nothing from a
-// frame is ever read or trusted by the app (there is no message listener).
+// frame is read or trusted by the app, except the height an inline visual
+// reports, checked and capped (lib/visuals.ts).
 // Asks (a signature, a choice…) are answered through the app's own UI.
 import type { AskAnswer } from "../proto/AskAnswer";
 import type { BoardContent } from "../proto/BoardContent";
@@ -58,13 +59,15 @@ const withQuery = (url: string, params: Record<string, string>) => {
 /**
  * Where an HTML board's frame loads from: the app's separate board origin
  * (Tauri), or the server's board page (web UI, same server). Never srcdoc:
- * that would inherit the app's origin and policy.
+ * that would inherit the app's origin and policy. `look` adds how it is
+ * drawn (inline in the chat, the app's colours: see lib/visuals.ts).
  */
-export async function htmlFrameSrc(b: Whiteboard): Promise<string> {
+export async function htmlFrameSrc(b: Whiteboard, look?: Record<string, string>): Promise<string> {
   const theme = resolvedTheme();
   if (isTauri) {
     const url = await boardFrameUrl(b.id, b.version);
     if (!url) throw new Error("This version of the app can't show visual whiteboards yet. Update Tessera to see it.");
+    if (look) return withQuery(url, { ...look, theme });
     return theme === "light" ? withQuery(url, { theme: "light" }) : url;
   }
   // Board pages come only from the server's own computer, unencrypted:
@@ -73,7 +76,7 @@ export async function htmlFrameSrc(b: Whiteboard): Promise<string> {
   const { path } = await api.boardLink(b.id);
   const base = backend.sameOrigin ? location.origin : state.conn.endpoint ?? location.origin;
   // The version keeps a stale copy from being shown after an update.
-  const url = withQuery(new URL(path, base).toString(), { theme, v: String(b.version) });
+  const url = withQuery(new URL(path, base).toString(), { ...look, theme, v: String(b.version) });
   pinFrames(url);
   return url;
 }

@@ -52,8 +52,9 @@ the apps, `[security]` in `config.toml`), and what is deliberately left to you.
 - In the default permission mode, commands that delete data, gain privileges,
   push or publish ask first; writing files outside the chat's folder asks;
   changing a skill (instructions later chats load) asks, with the agent's
-  file tools or `skill_manage` (the background memory review saves skills on
-  its own, but not from a stretch where pages from the web were read); writing to system
+  file tools or `skill_manage` (the background memory review saves a skill
+  from a stretch with tool output or other bots' messages in it only when you
+  asked for a skill there); writing to system
   folders, shell startup files, autostart entries, SSH keys, programs in
   `~/.local/bin`, git's config and hooks, `.envrc`, or Claude Code's settings,
   hooks and MCP servers (`.claude/`, `.mcp.json`) asks. Reading other
@@ -673,7 +674,7 @@ path, never all uses of that tool. Pending approvals are rechecked before native
 execution and cannot release an action after a permission change.
 
 **Deny is not Stop.** Deny says you declined that tool action. Cards left unanswered
-expire after 15 minutes; a cancelled card says nobody answered, not that you
+expire after an hour; a cancelled card says nobody answered, not that you
 refused it. Only Stop ends the turn. These causes are retained across native
 and Claude Code calls; denial responses include a message and do not interrupt
 the CLI. Each card outcome and policy refusal has one INFO audit line with a
@@ -813,3 +814,41 @@ Exclude Tessera's data folder from backups, or keep the backups encrypted.
 Please report security issues privately rather than in a public issue: the
 security policy (`SECURITY.md` at the top of Tessera's source) says how, and
 what happens next.
+
+### Browser private-network admission and machine replacement
+
+Shared web-view tabs intercept requests before sending them. Agents opening
+loopback, RFC 1918, CGNAT, IPv6 local/link-local or `.local` sites need approval
+in Default and Ask modes. The approval names the exact origin and can allow
+that site for the chat. YOLO follows the usual approval bypass. Settings has
+an explicit exact-origin allow list. Public pages cannot use that list or a
+chat grant to send private-address subresources or blind requests. Private
+pages can request their own origin only. Direct user-opened tiles do not need
+an agent approval. Tessera's own port stays blocked. Address resolution is
+checked before continuing requests and an unresolved hostname fails closed.
+This is application-layer admission, not an egress firewall or a DNS-pinning
+guarantee. Server-side DNS checks may differ from a remote node's resolver.
+Do not treat this as containment against hostile DNS rebinding, browser worker
+network stacks or an already-compromised browser. See WEB_VIEWS.md.
+
+A machine's self-reported computer key is not identity proof. Re-pairing may
+transfer its old name, pause state, history and private-chat ownership only
+with the previous login token through RetireLogin. Without it, pairing stays
+a separate new machine, including older nodes. The old machine is neither
+signed out nor inherited based on a key or name alone. Devices' visual grouping
+of matching keys is only a display hint, not an authorization decision.
+
+Network pairing applies a per-trusted-source allowance before the shared
+network budget. One source gets four starts and three wrong answers per
+ten minutes without consuming other sources' remaining shared allowance. Source
+addresses use the same loopback-only forwarding trust rules as web pairing.
+The global code-attempt budget and isolated Unix-socket door still apply.
+
+Android release signing requires an owner-only password file. New local keys
+get a random password file with mode 600. A legacy key with no password file
+is refused without changing the key. CI keeps signing bytes absent while the
+build and its dependencies run, decodes them only in the subsequent signing
+step and removes them on exit. The toolchain's android-user folder is always
+protected from normal agent file access and sandboxed commands, like Tessera's
+own credentials. Unsandboxed administrator/desktop commands retain their
+existing account-wide limits.

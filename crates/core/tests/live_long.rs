@@ -107,6 +107,7 @@ async fn long_task_survives_repeated_compaction() {
     let started = Instant::now();
     e.handle(
         Request::Send {
+            voice: None,
             session_id: info.id.clone(),
             content: vec![ContentPart::text(TASK)],
             delivery: Delivery::Auto,
@@ -129,6 +130,7 @@ async fn long_task_survives_repeated_compaction() {
         eprintln!("-- nudge {round}");
         e.handle(
             Request::Send {
+                voice: None,
                 session_id: info.id.clone(),
                 content: vec![ContentPart::text(
                     "Please continue until all six steps are done and the tests pass.",

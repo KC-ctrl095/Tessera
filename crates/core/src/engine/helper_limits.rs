@@ -78,6 +78,9 @@ impl Drop for Provisional {
 
 pub(super) type StepCall = crate::agents::HelperStep;
 
+const NEAR_BUDGET: &str = "[Budget nearly reached] Finish checks and prepare your report with evidence and unverified work.";
+const REACHED_BUDGET: &str = "[Budget reached] No tool budget remains. Report findings with evidence, unfinished work and what you could not verify.";
+
 /// A helper kept from starting by low memory looks again this often.
 const RECHECK: Duration = Duration::from_secs(2);
 
@@ -341,6 +344,45 @@ fn chat_settings_saved(outcome: crate::store::SaveOutcome) -> Result<(), ApiErro
     }
 }
 impl Inner {
+    /// Warn once at 90%, then keep the existing report-only boundary. Append
+    /// steering at the tail so the model's stable prompt and tools still cache.
+    pub(super) fn check_budget(&self, rt: &Rt) {
+        let mut st = rt.st.lock();
+        let Some(b) = st.budget.as_mut() else { return };
+        if b.wrapped || b.closed {
+            return;
+        }
+        let reached = (b.max_steps != UNLIMITED
+            && b.used >= b.max_steps
+            && !b.calls.values().any(|c| c.pending))
+            || b.soft_deadline
+                .is_some_and(|d| std::time::Instant::now() >= d);
+        let near = !b.warning.sent
+            && ((b.max_steps != UNLIMITED
+                && b.max_steps >= 10
+                && u64::from(b.used) * 10 >= u64::from(b.max_steps) * 9)
+                || b.warning.at_ms.is_some_and(|d| now_ms() >= d));
+        let text = if reached {
+            b.wrapped = true;
+            st.no_tool_calls = true;
+            REACHED_BUDGET
+        } else if near {
+            b.warning.sent = true;
+            NEAR_BUDGET
+        } else {
+            return;
+        };
+        let stops = st.turn_stops.clone();
+        st.steer.push(Waiting {
+            voice: false,
+            id: new_id(),
+            content: vec![ContentPart::text(text)],
+            author: Some("harness".into()),
+            stops,
+        });
+        drop(st);
+        self.save(rt);
+    }
     /// One finite unit, atomically, just before dispatch or Claude's allow
     /// reply. Claude's hook/callback/MCP stages share the exact same call;
     /// native calls always consume their own unit, even with reused ids.
@@ -352,6 +394,20 @@ impl Inner {
         call: Option<&str>,
         dispatch: bool,
     ) -> Result<(), &'static str> {
+        self.reserve_helper_step_if(rt, name, args, call, dispatch, || Ok(()))
+    }
+
+    /// An announced native call takes a unit only if it can really dispatch.
+    /// In particular a refused journal write is not a helper step.
+    pub(super) fn reserve_helper_step_if(
+        &self,
+        rt: &Rt,
+        name: &str,
+        args: &serde_json::Value,
+        call: Option<&str>,
+        dispatch: bool,
+        admit: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
         let args =
             crate::util::sha256_hex(&serde_json::to_vec(args).expect("JSON value serializes"));
         let mut st = rt.st.lock();
@@ -359,7 +415,8 @@ impl Inner {
             if st.info.helper_owner == Some(HelperOwner::Tessera) {
                 return Err("Not executed: this helper run is not accepting actions.");
             }
-            return Ok(());
+            drop(st);
+            return admit();
         };
         if b.closed
             || b.wrapped
@@ -378,6 +435,7 @@ impl Inner {
                     "Not executed: this action changed, was already dispatched, or finished. Use a new call id.",
                 );
             }
+            admit()?;
             let commit = dispatch && !previous.dispatched;
             previous.dispatched |= dispatch;
             previous.executed |= dispatch;
@@ -388,10 +446,11 @@ impl Inner {
             self.save(rt);
             return Ok(());
         }
+        if b.max_steps != UNLIMITED && b.used >= b.max_steps {
+            return Err(STEP_EXHAUSTED);
+        }
+        admit()?;
         if b.max_steps != UNLIMITED {
-            if b.used >= b.max_steps {
-                return Err(STEP_EXHAUSTED);
-            }
             b.used += 1;
         }
         if let Some(id) = call {
@@ -885,6 +944,107 @@ impl Inner {
 mod tests {
     use super::*;
 
+    fn warning_budget(rt: &Rt) {
+        rt.st.lock().budget = Some(super::super::Budget {
+            max_steps: 400,
+            base: 0,
+            used: 0,
+            calls: HashMap::new(),
+            soft_deadline: None,
+            warning: Default::default(),
+            wrapped: false,
+            closed: false,
+        });
+    }
+
+    #[tokio::test]
+    async fn budget_warning_is_once_at_ninety_percent_and_survives_restore() {
+        let (engine, _dir, rt) = super::super::test_support::engine().await;
+        warning_budget(&rt);
+        {
+            let mut st = rt.st.lock();
+            let b = st.budget.as_mut().unwrap();
+            b.max_steps = 400;
+            b.used = 359;
+        }
+        engine.0.check_budget(&rt);
+        assert!(rt.st.lock().steer.is_empty());
+        rt.st.lock().budget.as_mut().unwrap().used = 360;
+        engine.0.check_budget(&rt);
+        {
+            let st = rt.st.lock();
+            assert!(!st.no_tool_calls);
+            assert_eq!(st.steer.len(), 1);
+            assert_eq!(plain_text(&st.steer[0].content), NEAR_BUDGET);
+            assert_eq!(st.budget.as_ref().unwrap().used, 360);
+        }
+        let saved = rt.st.lock().budget.as_ref().unwrap().persisted();
+        rt.st.lock().budget = Some(super::super::Budget::restored(saved));
+        engine.0.check_budget(&rt);
+        assert_eq!(
+            rt.st.lock().steer.len(),
+            1,
+            "restore cannot repeat the warning"
+        );
+        rt.st.lock().budget.as_mut().unwrap().used = 400;
+        engine.0.check_budget(&rt);
+        let st = rt.st.lock();
+        assert!(st.no_tool_calls);
+        assert_eq!(st.steer.len(), 2);
+        assert_eq!(plain_text(&st.steer[1].content), REACHED_BUDGET);
+    }
+
+    #[tokio::test]
+    async fn budget_time_warning_does_not_require_a_step_and_terminal_wins() {
+        let (engine, _dir, rt) = super::super::test_support::engine().await;
+        warning_budget(&rt);
+        {
+            let mut st = rt.st.lock();
+            let b = st.budget.as_mut().unwrap();
+            b.max_steps = UNLIMITED;
+            b.warning.at_ms = Some(now_ms().saturating_sub(1));
+            b.soft_deadline = Some(std::time::Instant::now() + Duration::from_secs(60));
+        }
+        engine.0.check_budget(&rt);
+        assert_eq!(plain_text(&rt.st.lock().steer[0].content), NEAR_BUDGET);
+        assert!(!rt.st.lock().no_tool_calls);
+        let saved = rt.st.lock().budget.as_ref().unwrap().persisted();
+        let restored = super::super::Budget::restored(saved);
+        assert!(restored.warning.sent);
+        assert_eq!(
+            restored.warning.at_ms,
+            rt.st.lock().budget.as_ref().unwrap().warning.at_ms
+        );
+        {
+            let mut st = rt.st.lock();
+            let b = st.budget.as_mut().unwrap();
+            b.warning.sent = false;
+            b.soft_deadline = Some(std::time::Instant::now());
+        }
+        engine.0.check_budget(&rt);
+        engine.0.check_budget(&rt);
+        let st = rt.st.lock();
+        assert!(st.no_tool_calls);
+        assert_eq!(st.steer.len(), 2);
+        assert_eq!(plain_text(&st.steer[1].content), REACHED_BUDGET);
+    }
+
+    #[test]
+    fn legacy_budget_defaults_and_reminder_prompt_budget() {
+        let b: crate::agents::HelperRunBudget = serde_json::from_value(serde_json::json!({
+            "max_steps": 40, "base": 0, "used": 1, "calls": {},
+            "soft_deadline_ms": null, "wrapped": false
+        }))
+        .unwrap();
+        assert!(b.warning.at_ms.is_none() && !b.warning.sent);
+        let before = "[Budget reached] You have used the step/time budget for this task. Do not call any more tools. Write your final report now: what you found (with sources or file paths), what you could not verify, and what you would do next.";
+        assert!(
+            crate::util::estimate_tokens(NEAR_BUDGET)
+                + crate::util::estimate_tokens(REACHED_BUDGET)
+                <= crate::util::estimate_tokens(before)
+        );
+    }
+
     #[tokio::test]
     async fn step_reservations_share_exact_cli_calls_but_not_replays_or_changed_inputs() {
         let (engine, _dir, rt) = super::super::test_support::engine().await;
@@ -894,6 +1054,7 @@ mod tests {
             used: 0,
             calls: HashMap::new(),
             soft_deadline: None,
+            warning: Default::default(),
             wrapped: false,
             closed: false,
         });
@@ -945,6 +1106,7 @@ mod tests {
             used: 0,
             calls: HashMap::new(),
             soft_deadline: None,
+            warning: Default::default(),
             wrapped: false,
             closed: false,
         });
@@ -959,6 +1121,10 @@ mod tests {
         assert_eq!(rt.st.lock().budget.as_ref().unwrap().used, 0);
         engine.0.check_budget(&rt);
         assert!(!rt.st.lock().no_tool_calls);
+        assert!(
+            rt.st.lock().steer.is_empty(),
+            "no-limit runs get no warning"
+        );
     }
     async fn settle() {
         for _ in 0..5 {
@@ -1015,6 +1181,7 @@ mod tests {
             used: 0,
             calls: HashMap::new(),
             soft_deadline: None,
+            warning: Default::default(),
             wrapped: false,
             closed: false,
         });
@@ -1052,6 +1219,7 @@ mod tests {
             used: 0,
             calls: HashMap::new(),
             soft_deadline: None,
+            warning: Default::default(),
             wrapped: false,
             closed: false,
         });
@@ -1087,6 +1255,10 @@ mod tests {
                 used,
                 calls: HashMap::new(),
                 soft_deadline: Some(std::time::Instant::now() + Duration::from_secs(60)),
+                warning: crate::agents::HelperBudgetWarning {
+                    at_ms: Some(now_ms().saturating_add(50_000)),
+                    sent: used == 1,
+                },
                 wrapped: used == 2,
                 closed: false,
             });
@@ -1099,6 +1271,8 @@ mod tests {
             let st = reloaded.st.lock();
             let b = st.budget.as_ref().unwrap();
             assert_eq!((b.max_steps, b.used, b.wrapped), (2, used, used == 2));
+            assert_eq!(b.warning.sent, used == 1);
+            assert!(b.warning.at_ms.is_some());
             assert!(
                 b.soft_deadline
                     .unwrap()
@@ -1218,6 +1392,7 @@ mod tests {
             used: 0,
             calls: HashMap::new(),
             soft_deadline: None,
+            warning: Default::default(),
             wrapped: false,
             closed: false,
         });
@@ -1297,6 +1472,7 @@ mod tests {
                 used: 0,
                 calls: HashMap::new(),
                 soft_deadline: None,
+                warning: Default::default(),
                 wrapped: false,
                 closed: false,
             });

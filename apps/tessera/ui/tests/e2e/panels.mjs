@@ -100,16 +100,18 @@ run(async () => {
   check(fresh === "1", "a note from an agent puts a 1 on the Notes tab", fresh);
   await p.click(tabSel("notes"));
   await sleep(300);
-  const listed = await p.eval(`[...document.querySelectorAll('.sidebar .nrow')].map(r => ({ t: r.querySelector('.nrow-title').textContent, by: r.querySelector('.nrow-by-label').textContent, prev: r.querySelector('.nrow-preview')?.textContent ?? '', time: r.querySelector('.nrow-time').textContent }))`);
-  check(listed[0]?.t === "RFC 9110 caching: key points" && listed[0].by === "Summarize RFC 9110 caching" && listed[0].prev.includes("Expires"), "the agent's note comes first, with its preview and the chat that wrote it", listed);
-  check(listed[0]?.time === "just now", "…and when it changed", listed[0]?.time);
+  // Batch 31: your notes come first; agents' notes are grouped under "Made by agents", by the chat that
+  // wrote them, and the group holding what is new since the list was last looked at opens with it.
+  const listed = await p.eval(`[...document.querySelectorAll('.sidebar .nrow')].map(r => ({ t: r.querySelector('.nrow-title').textContent, by: r.querySelector('.nrow-by-label').textContent, prev: r.querySelector('.nrow-preview')?.textContent ?? '', time: r.querySelector('.nrow-time').textContent, shown: r.checkVisibility() && r.getBoundingClientRect().height > 0, agents: !!r.closest('.note-agent-group') }))`);
+  const fromAgent = listed.find((r) => r.t === "RFC 9110 caching: key points");
+  check(!!fromAgent && fromAgent.shown && fromAgent.by === "Summarize RFC 9110 caching" && fromAgent.prev.includes("Expires"), "the agent's new note is in view, with its preview and the chat that wrote it", listed);
+  check(fromAgent?.time === "just now", "…and when it changed", fromAgent?.time);
   check(!(await p.eval(`!!document.querySelector('${tabSel("notes")} .sb-tab-badge.fresh')`)), "looking at the list clears the badge");
-  // filter
-  await p.clickText(".sidebar .nl-chip", "Yours");
-  check((await p.eval(`document.querySelectorAll('.sidebar .nrow').length`)) === 1, "Yours: only your notes");
-  await p.clickText(".sidebar .nl-chip", "From chats");
-  check((await p.eval(`[...document.querySelectorAll('.sidebar .nrow .nrow-title')].map(e => e.textContent).join()`)) === "RFC 9110 caching: key points", "From chats: only agents' notes");
-  await p.clickText(".sidebar .nl-chip", "All");
+  // yours first, agents' notes in their own group
+  check(listed[0]?.by === "You" && listed.filter((r) => !r.agents).length === 1 && !listed[0].agents, "Yours: your notes first, on their own", listed);
+  check(listed.filter((r) => r.agents).map((r) => r.t).join() === "RFC 9110 caching: key points", "From chats: agents' notes in Made by agents", listed);
+  const byChat = await p.eval(`[...document.querySelectorAll('.sidebar .note-agent-group details > summary')].map(s => s.textContent.trim())`);
+  check(byChat.length === 1 && /^Summarize RFC 9110 caching\s*1$/.test(byChat[0]), "…grouped by the chat that wrote them", byChat);
   await p.shot(`${SHOTS}/panels-notes-desktop.png`, { x: 0, y: 0, width: 270, height: 900 });
   await p.theme("light");
   await sleep(200);

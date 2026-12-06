@@ -269,8 +269,8 @@ pub trait ToolHost: Send + Sync {
         parent: &str,
         action: meta::SubAction,
     ) -> BoxFuture<'static, Result<String, String>>;
-    /// Create (no `id`) or update a whiteboard: a card in the chat, and
-    /// with `tile` its tile beside the chat too.
+    /// Create (no `id`) or update a whiteboard: drawn in the chat (web pages
+    /// as cards), and with `tile` its tile beside the chat too.
     fn board_show(
         &self,
         session_id: &str,
@@ -383,6 +383,7 @@ pub trait ToolHost: Send + Sync {
     fn search_headers(&self) -> Vec<(String, String)>;
     fn http(&self) -> reqwest::Client;
     fn secrets(&self) -> Vec<String>;
+    fn redact_patterns(&self) -> bool;
     /// The stored secrets `command` names that the agent of `session_id` may
     /// use at `place` (who can use each and where are checked here, for
     /// every engine), and the environment for exactly those.
@@ -654,6 +655,7 @@ pub trait ToolHost: Send + Sync {
 }
 
 /// A question for [`ToolHost::approve`].
+#[derive(Clone)]
 pub struct Approve {
     pub session_id: String,
     pub call_id: String,
@@ -953,6 +955,19 @@ pub struct Protected {
 }
 
 impl Protected {
+    /// Signing identities are never agent build inputs. Keep the default
+    /// and any explicitly relocated toolchain's private key folder hidden.
+    pub fn android_signing_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+        let mut roots: Vec<PathBuf> = home
+            .map(|h| h.join(".local/share/tessera-toolchain/android-user"))
+            .into_iter()
+            .collect();
+        if let Some(toolchain) = std::env::var_os("TESSERA_TOOLCHAIN") {
+            roots.push(PathBuf::from(toolchain).join("android-user"));
+        }
+        roots
+    }
+
     /// `path` is inside a protected location (and not an exception).
     pub fn covers(&self, path: &Path) -> bool {
         self.covers_on(path, cfg!(windows))
@@ -1713,6 +1728,23 @@ Authorization = \"Bearer abcdef0123456789xyz\"
             redact_known("same", &s(&["", "same", "same"])),
             "[REDACTED]"
         );
+    }
+
+    #[test]
+    fn android_signing_keys_are_protected_without_hiding_the_sdk() {
+        let p = Protected {
+            roots: Protected::android_signing_dirs(Some(Path::new("/home/build"))),
+            except: Vec::new(),
+        };
+        assert!(p.covers(Path::new(
+            "/home/build/.local/share/tessera-toolchain/android-user/tessera-sideload.jks"
+        )));
+        assert!(p.covers(Path::new(
+            "/home/build/.local/share/tessera-toolchain/android-user/tessera-sideload.pass"
+        )));
+        assert!(!p.covers(Path::new(
+            "/home/build/.local/share/tessera-toolchain/android-sdk"
+        )));
     }
 
     #[test]

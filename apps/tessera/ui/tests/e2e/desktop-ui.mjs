@@ -52,6 +52,36 @@ run(async () => {
       await sleep(300);
       check(await p.eval(`['Planning', 'Research', 'Build'].every((name, i) => document.querySelector('.topbar .ws-pill[data-ws="' + i + '"]')?.textContent.includes(name))`), `${label}: three tabs show their distinct mosaic names`);
       check(await visible(p, '.topbar [aria-label="All mosaics"]') && await visible(p, '.topbar .tb-new'), `${label}: nine mosaic tabs never push All mosaics or New offscreen`);
+      // A mosaic pill's tile dots sit inside the pill (the phone pager's rule once pinned them to its top edge).
+      await ws(p, `m.splitPane('right')`);
+      await sleep(300);
+      const dots = await p.eval(`[...document.querySelectorAll('.topbar .ws-pill .ws-dots')].map((d) => { const a = d.closest('.ws-pill').getBoundingClientRect(), b = d.getBoundingClientRect();
+        return b.top >= a.top && b.bottom <= a.bottom && b.left >= a.left && b.right <= a.right && getComputedStyle(d).position === 'static'; })`);
+      check(dots.length > 0 && dots.every(Boolean), `${label}: mosaic pill dots stay inside their pills`, dots);
+    }
+    if (label === 'desktop-fine') {
+      // Showing and hiding the sidebar animates, only on a toggle (never at start).
+      check(await p.eval(`!document.querySelector('.shell').dataset.sbAnim`), `${label}: no sidebar animation at start`);
+      const hide = await p.eval(`(() => { document.querySelector('.shell > .sidebar button[aria-label="Hide sidebar"]').click(); return new Promise((r) => requestAnimationFrame(() => { const e = document.querySelector('.shell > .rail');
+        r({ anim: document.querySelector('.shell').dataset.sbAnim, name: e && getComputedStyle(e).animationName, width: e && e.getBoundingClientRect().width }); })); })()`);
+      check(hide.anim === 'close' && hide.name === 'fade-in' && hide.width < 80, `${label}: hiding the sidebar fades the rail in at its own width (nothing animates a width)`, hide);
+      await sleep(600);
+      const show = await p.eval(`(() => { document.querySelector('.shell > .rail .rail-logo').click(); return new Promise((r) => requestAnimationFrame(() => { const e = document.querySelector('.shell > .sidebar');
+        r({ anim: document.querySelector('.shell').dataset.sbAnim, name: e && getComputedStyle(e).animationName, width: e && e.getBoundingClientRect().width }); })); })()`);
+      check(show.anim === 'open' && show.name === 'sb-panel-in' && show.width > 240, `${label}: showing the sidebar slides the panel in at its full width`, show);
+      await sleep(600);
+      const after = await p.eval(`({ anim: document.querySelector('.shell').dataset.sbAnim || '', width: document.querySelector('.shell > .sidebar').getBoundingClientRect().width })`);
+      check(!after.anim && after.width > 240, `${label}: the sidebar settles at its full width`, after);
+      // Tooltips read clearly: their text has at least 4.5:1 on their own background.
+      const tipAt = await p.box('.shell > .sidebar button[aria-label="Hide sidebar"]');
+      await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: tipAt.cx, y: tipAt.cy });
+      await p.waitFor(`document.querySelector('.tooltip')`, 4000).catch(() => {});
+      const tip = await p.eval(`(() => { const t = document.querySelector('.tooltip'); if (!t) return null; const cs = getComputedStyle(t);
+        const rgb = (c) => c.match(/[\\d.]+/g).slice(0, 3).map(Number), lin = (v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+        const lum = (c) => { const [r, g, b] = rgb(c).map(lin); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const a = lum(cs.color), b = lum(cs.backgroundColor);
+        return { color: cs.color, bg: cs.backgroundColor, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) }; })()`);
+      check(tip && tip.ratio >= 4.5, `${label}: tooltips are readable`, tip);
     }
     if (width < 640) {
       await ws(p, `for (let i = 1; i < 9; i++) { m.newWorkspace(); m.newChat(); } m.switchWorkspace(0);`);

@@ -11,6 +11,7 @@ run(async () => {
       // new-format notice (Plan my week)
       await p.eval(`__mod('lib/workspace.ts').then(m => m.openSession('ses_6f2c0a9d3e18', { pane: m.workspace.focused() }))`);
       await sleep(1300);
+      // Notes from after an answer stay in view when a finished turn folds (batch 31).
       const head = await p.eval(`document.querySelector('.pane.focused .learned-head')?.textContent`);
       if (theme === "dark") check(/Remembered 4 things/.test(head ?? "") && /forgot 1/.test(head ?? ""), `${label}: new notice summarised (${head})`);
       await p.shot(`${SHOTS}/learned-collapsed-${label}-${theme}.png`);

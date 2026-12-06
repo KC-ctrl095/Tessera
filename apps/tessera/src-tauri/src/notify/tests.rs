@@ -498,12 +498,13 @@ fn keep_alive_follows_the_work() {
         keep_alive: KeepAlive::Always,
         ..Settings::default()
     });
+    i.event(t0, &updated("s1", "running"));
     assert_eq!(
-        service(&i.tick(t0)),
-        Some(Service {
+        i.service_want(t0),
+        Service {
             run: true,
-            eager: true
-        })
+            eager: false
+        }
     );
     i.detach();
     assert_eq!(
@@ -622,7 +623,7 @@ fn agents_messages_in_front_are_left_to_the_app_and_scheduled_ones_wake_the_phon
         "handled: the app shows it"
     );
     let out = i.event(t, &agent_message(10, "s1", false));
-    assert!(out.contains(&Action::WakeAt(5000)), "{out:?}");
+    assert!(out.contains(&Action::WakeAt(5000, false)), "{out:?}");
     assert!(!out.iter().any(|a| matches!(a, Action::Ack(_))));
     // Missed while away: shown when the connection comes back.
     let mut i = away(Settings::default());
@@ -642,7 +643,7 @@ fn agents_messages_in_front_are_left_to_the_app_and_scheduled_ones_wake_the_phon
     let out = i.pending(t, p);
     assert!(out.contains(&Action::Withdraw("n4".into())));
     assert!(!out.iter().any(|a| matches!(a, Action::Ack(_))));
-    assert!(out.contains(&Action::WakeAt(6000)));
+    assert!(out.contains(&Action::WakeAt(6000, false)));
     assert_eq!(posts(&out)[0].session, None);
 }
 
@@ -1660,4 +1661,99 @@ fn server_helper_and_quiet_messages_never_make_native_popups() {
         let n = serde_json::from_value(json!({ "id": id, "title": "Quiet", "body": "Report", "session_id": "s1", "created_at": 1, "due_at": 2, "sent": true, "seen": false, "kind": kind, "quiet": quiet })).unwrap();
         assert!(posts(&i.agent_message(t, &n)).is_empty());
     }
+}
+
+#[test]
+fn approval_waits_and_background_agents_do_not_hold_the_live_service() {
+    let t = Instant::now();
+    for (kind, status) in [("job", "running"), ("chat", "awaiting_approval"), ("chat", "idle")] {
+        let mut i = away(Settings::default());
+        i.session(t, &info("s1", status, false, kind));
+        assert!(!i.service_want(t).run, "{kind} {status}");
+    }
+    let mut i = away(Settings::default());
+    i.session(t, &info("s1", "running", false, "chat"));
+    assert!(i.service_want(t).run);
+    i.stored.settings.enabled = false;
+    assert!(!i.service_want(t).run);
+}
+
+#[test]
+fn alerts_off_arms_only_an_explicit_pending_test() {
+    let t = Instant::now();
+    let mut i = away(Settings { enabled: false, ..Settings::default() });
+    let ordinary: UserNotification = serde_json::from_value(json!({
+        "id": 300, "title": "Check", "body": "", "created_at": 1,
+        "due_at": 5000, "sent": false, "seen": false, "kind": "message"
+    })).unwrap();
+    assert!(i.agent_message(t, &ordinary).is_empty());
+    let test = UserNotification { kind: "test".into(), ..ordinary };
+    assert!(i.agent_message(t, &test).contains(&Action::WakeAt(5000, true)));
+    let p = PendingNotifications { new: vec![test], seen: vec![], withdraw: vec![], next_due: Some(5000), waiting: vec![] };
+    let (pulled, _, _) = pull::decide(i.settings(), &p, &[], false);
+    assert_eq!(pulled.wake_at, None, "no permanent Off polling");
+}
+
+#[test]
+fn legacy_always_is_displayed_as_the_bounded_choice() {
+    let (n, _) = producer();
+    n.inner.lock().stored.settings.keep_alive = KeepAlive::Always;
+    assert_eq!(n.settings().keep_alive, KeepAlive::WhileBusy);
+}
+
+#[test]
+fn background_budget_counts_sleep_and_repeated_events_keep_the_original_origin() {
+    let (n, _) = producer();
+    let mut i = n.inner.lock();
+    i.background.foreground(false, 1_000);
+    i.background.foreground(false, 100_000);
+    assert!(!i.background.expired(300_999, true));
+    assert!(i.background.expired(301_000, true));
+    assert!(!i.background.expired(30_999, false));
+    assert!(i.background.expired(31_000, false));
+    i.background.foreground(true, 400_000);
+    assert!(!i.background.expired(900_000, true));
+    i.background.foreground(false, 900_000);
+    assert!(!i.background.expired(900_001, true));
+}
+
+#[test]
+fn either_order_of_resume_and_completed_disconnect_reconnects_once() {
+    for resume_first in [true, false] {
+        let (n, _) = producer();
+        n.foreground(false);
+        assert!(!n.take_paused());
+        if resume_first {
+            n.foreground(true);
+            assert!(!n.take_paused(), "disconnect is still awaiting its gate");
+            n.pause();
+        } else {
+            n.pause();
+            assert!(!n.take_paused(), "do not reconnect while hidden");
+            n.foreground(true);
+        }
+        assert!(n.take_paused(), "the completed disconnect or resume reconnects");
+        assert!(!n.take_paused(), "only one caller wins");
+    }
+}
+
+#[test]
+fn alerts_on_never_arms_the_off_test_and_live_receipts_clear_it() {
+    let mut i = away(Settings::default());
+    let t = Instant::now();
+    let mut test = UserNotification { id: 998, kind: "test".into(), due_at: 5000, ..Default::default() };
+    assert_eq!(i.agent_message(t, &test), vec![Action::WakeAt(5000, false)]);
+    test.sent = true;
+    let out = i.agent_message(t, &test);
+    let mut note = posts(&out)[0].clone();
+    note.generation = i.generation;
+    note.transport_epoch = i.transport_epoch;
+    assert!(!i.agent_message(t, &test).contains(&Action::TestComplete(5000)), "queued is not accepted");
+    i.accepted(&note, false);
+    let out = i.agent_message(t, &test);
+    let mut note = posts(&out)[0].clone();
+    note.generation = i.generation;
+    note.transport_epoch = i.transport_epoch;
+    assert!(i.accepted(&note, true).is_some());
+    assert!(i.agent_message(t, &test).contains(&Action::TestComplete(5000)));
 }

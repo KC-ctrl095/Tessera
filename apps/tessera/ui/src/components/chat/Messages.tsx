@@ -1,4 +1,5 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, useContext } from "solid-js";
+import { VisualPlacement } from "../../lib/visuals";
 import type { ContentPart } from "../../proto/ContentPart";
 import type { NoticeLevel } from "../../proto/NoticeLevel";
 import type { LearnedItem } from "../../proto/LearnedItem";
@@ -209,10 +210,18 @@ async function forkAt(s: SessionState, seq: number) {
   }
 }
 
-export function AssistantText(props: { text: string; streaming?: boolean; seq?: number }) {
+export function AssistantText(props: { text: string; streaming?: boolean; seq?: number; visualKey?: string }) {
+  const visuals = useContext(VisualPlacement);
+  const placement = visuals && {
+    board: visuals.board,
+    position: (id: string, at: number) => {
+      const anchor = visuals.anchor(id);
+      return !anchor || props.visualKey === undefined ? undefined : anchor.row === props.visualKey && anchor.at === at ? "first" as const : "other" as const;
+    },
+  };
   return (
     <div class="msg-assistant" data-seq={props.seq}>
-      <Markdown text={props.text} streaming={props.streaming} />
+      <Markdown text={props.text} streaming={props.streaming} answer placement={props.visualKey !== undefined ? placement : undefined} />
     </div>
   );
 }

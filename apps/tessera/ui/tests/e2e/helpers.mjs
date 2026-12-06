@@ -3,7 +3,7 @@
 // or "No limit" (with a plain word on cost). Helpers past the limit wait their turn and say so ("Waiting
 // for a slot", queued but still busy for older apps), and start as soon as the limit allows. Desktop,
 // the folded phone (344 px) and the unfolded Fold; dark and light.
-import { SHOTS, check, device, finish, mock, run, signIn, sleep } from "./cdp.mjs";
+import { SHOTS, check, device, finish, mock, openLive, run, signIn, sleep } from "./cdp.mjs";
 
 const SID = "ses_7d3a91e5c4b2"; // "Add a /healthz endpoint"
 const ui = (p, js) => p.eval(`__mod('lib/ui.ts').then((u) => { ${js} })`);
@@ -116,6 +116,8 @@ run(async () => {
 
       // ── Three helpers, one at a time: two wait their turn and say so ──────────
       await send(p, mobile, "delegate the reconnect research in parallel");
+      // The running turn's steps (its helper cards with them) are in its live line: open it.
+      await openLive(p, ".pane.focused", 25000);
       check(await until(p, `document.querySelectorAll('.pane.focused .subagent').length === 3`, 25000), `${tag}: three helper cards`);
       check(await until(p, `document.querySelectorAll('.pane.focused .subagent[data-status=waiting]').length === 2`, 8000), `${tag}: two of them wait (this chat: one at a time)`);
       check(await until(p, `document.querySelectorAll('.pane.focused .subagent[data-status=running]').length === 1`, 8000), `${tag}: one works`);

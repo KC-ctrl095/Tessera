@@ -335,7 +335,16 @@ export function NoteTile(props: { paneId: string }) {
       const saved = await api.saveNote({ id: n.id, title: out.title, content: out.content, base_version: n.version });
       noteDraftSaved(server, saved, out);
       if (!valid()) return;
-      if (saved.version >= (note()?.version ?? 0)) setNote(saved);
+      if (saved.version >= (note()?.version ?? 0)) {
+        setNote(saved);
+        // The server may update a self-link during a rename. Don't autosave
+        // the old spelling over its reply or discard typing that came later.
+        if (saved.content !== out.content) {
+          const merged = merge3(out.content, text(), saved.content);
+          if (merged.ok) setText(merged.text);
+          else { setTheirs(saved); setSave("conflict"); return; }
+        }
+      }
       setState("notes", saved.id, infoOf(saved));
       setSave(unsaved() ? "dirty" : "saved");
     } catch (e) {

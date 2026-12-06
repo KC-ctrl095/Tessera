@@ -11,7 +11,7 @@ import { onDemand } from "../../lib/onDemand";
 import { PartError } from "../PartError";
 
 /** Every note, newest first. */
-export const noteList = createRoot(() => createMemo(() => Object.values(state.notes).sort((a, b) => b.updated_at - a.updated_at)));
+export const noteList = createRoot(() => createMemo(() => Object.values(state.notes).sort((a, b) => Number(b.by_user) - Number(a.by_user) || b.updated_at - a.updated_at)));
 
 /** Who made a note, for its row: "You", the chat's title, or "An agent". */
 export function noteAuthor(n: NoteInfo): { label: string; title: string; botId?: string } {
@@ -37,7 +37,7 @@ export const unseenNotes = createRoot(() =>
     const seen = seenUpTo();
     // First run on this device: nothing is news yet.
     if (seen === null) return 0;
-    return noteList().filter((n) => !n.by_user && n.updated_at > seen).length;
+    return noteList().filter((n) => !n.by_user && !n.archived && n.updated_at > seen).length;
   }),
 );
 
@@ -48,12 +48,18 @@ createRoot(() =>
   }),
 );
 
+/** Where the news shown at the last look started (what agents wrote since stays easy to find there). */
+let seenBefore: number | null = null;
+/** Notes agents changed after this time are news for the list being opened now (null: none). */
+export const newSince = () => (unseenNotes() > 0 ? seenUpTo() : seenBefore);
+
 /** The list is on screen: what it shows isn't news any more. */
 export function markNotesSeen() {
   if (!state.notesLoaded) return;
   const newest = noteList().reduce((m, n) => Math.max(m, n.updated_at), 0);
   const seen = seenUpTo();
   if (seen !== null && newest <= seen) return;
+  seenBefore = seen;
   setSeenUpTo(Math.max(newest, seen ?? 0));
   lsSet(SEEN_KEY, Math.max(newest, seen ?? 0));
 }

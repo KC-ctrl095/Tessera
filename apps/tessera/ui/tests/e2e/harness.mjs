@@ -1,8 +1,9 @@
-// What the agent says stays on screen (contract 7, item 11): the words it
-// writes between tool calls aren't folded into "N steps" when a subagent's
-// report, a notice or the end of the turn closes the run, and streamed text
-// never blinks out while it is committed. "Compacting context" counts from
-// when compacting began, not from the start of the turn.
+// What the agent says stays on screen while it works (contract 7, item 11): the
+// words it writes between tool calls aren't folded into "N steps" when a
+// subagent's report or a notice closes the run, and streamed text never blinks
+// out while it is committed. Once the turn is done, everything before its answer
+// folds into one line (batch 31) that opens to all of it, in order. "Compacting
+// context" counts from when compacting began, not from the start of the turn.
 import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
 
 const SID = "ses_2b7e91c04d5a";
@@ -30,6 +31,10 @@ run(async () => {
       const said = ${JSON.stringify(SAID)};
       window.__seen = {}; window.__lost = [];
       const tick = () => {
+        // Until the turn is over: then the work before the answer folds on purpose.
+        const busy = !!document.querySelector('.pane.focused .send-btn.stop');
+        if (busy) window.__ran = true;
+        else if (window.__ran) return;
         const t = document.querySelector('.pane.focused .transcript')?.textContent ?? '';
         for (const s of said) {
           if (t.includes(s)) window.__seen[s] = true;
@@ -50,9 +55,14 @@ run(async () => {
     const seen = await p.eval(`Object.keys(window.__seen).length`);
     check(seen === SAID.length, `${label}: all ${SAID.length} things the agent said were shown`, seen);
     const lost = await p.eval(`window.__lost`);
-    check(lost.length === 0, `${label}: none of it vanished, not even for a frame (report, notice, end of turn)`, lost);
+    check(lost.length === 0, `${label}: none of it vanished while the agent worked, not even for a frame (report, notice)`, lost);
+    // Done: the answer stays, the way to it is one line that opens to all of it.
+    check((await transcript(p)).includes(SAID[2]), `${label}: the answer is on screen after the turn`);
+    check(!(await transcript(p)).includes(SAID[0]), `${label}: …what came before it folded into one line`);
+    await p.eval(`[...document.querySelectorAll('.pane.focused .turn-fold-head')].at(-1)?.click()`);
+    await sleep(300);
     const text = await transcript(p);
-    for (const s of SAID) check(text.includes(s), `${label}: still on screen after the turn: "${s.slice(0, 44)}…"`);
+    for (const s of SAID) check(text.includes(s), `${label}: opened, it is all there: "${s.slice(0, 44)}…"`);
     const groups = await p.eval(`document.querySelectorAll('.pane.focused .transcript .steps').length`);
     check(groups >= 1, `${label}: tool calls still fold into step groups (${groups})`);
     // The words come in order around the groups: said, steps, report, said, steps.

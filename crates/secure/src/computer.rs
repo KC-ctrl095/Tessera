@@ -7,7 +7,9 @@
 //! label of Tessera's own: the system id never leaves the computer, and the
 //! key means nothing to anyone else (as systemd asks of programs that need a
 //! stable id). The name is part of it so two computers cloned from one image
-//! (same system id, different names) never count as one.
+//! (same system id, different names) normally display separately. This key
+//! is self-reported and guessable by local users or VM clones. It is only a
+//! grouping hint, never proof for login replacement or private-chat ownership.
 
 use std::sync::OnceLock;
 

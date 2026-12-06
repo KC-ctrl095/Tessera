@@ -1,13 +1,16 @@
-import { For, Show, Suspense, lazy, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, type JSX } from "solid-js";
+import { For, Show, Suspense, lazy, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, useContext, type JSX, type Signal } from "solid-js";
 import { unwrap } from "solid-js/store";
 import { isBotDm, isBusy, type SessionState } from "../../lib/store";
+import { VisualPlacement, boardForVisual } from "../../lib/visuals";
+import { hasVisualFence, placedPart } from "../../lib/mdstream";
 import type { LearnedItem } from "../../proto/LearnedItem";
 import { ToolDurationIndex } from "../../lib/tools";
-import { TranscriptDeriver, LiveRows, continuesThinking, itemSeq, isCheckAck, isProtocolEntry, quietCheckOpen, thinkingRun, type LiveParts, type LiveRow, type Row } from "../../lib/transcript";
+import { TranscriptDeriver, LiveRows, continuesThinking, drawSteps, foldAt, itemSeq, isCheckAck, isProtocolEntry, openFolds, quietCheckOpen, thinkingRun, type FoldItem, type FoldRow, type LiveParts, type LiveRow, type Row } from "../../lib/transcript";
 import { possibleCheckAck } from "../../lib/completion";
 import { jumpTarget } from "../../lib/ui";
 import { Follow } from "../../lib/follow";
 import { reducedMotion } from "../../lib/util";
+import { onDemand } from "../../lib/onDemand";
 import { Icon } from "../icons";
 import { usePane } from "../PaneContext";
 import { ApprovalCard } from "./Approval";
@@ -19,7 +22,12 @@ import { DurationContext, StepsGroup, ToolCard, toolView } from "./ToolCard";
 import { BoardCallCard, ChatAsks } from "../board/BoardCard";
 import { SharedFileCall } from "./FileCard";
 import { NoteCallCard } from "./NoteCard";
+import { currentActivity } from "./Activity";
+import { TurnFold } from "./TurnFold";
 import type { HistoryHost } from "./TranscriptHistory";
+import type { NotesView } from "./LiveNotes";
+
+const notesPart = onDemand(() => import("./LiveNotes"));
 
 const ChatFind = lazy(() => import("./ChatFind"));
 
@@ -29,6 +37,24 @@ const PAGE = 60;
 const TAIL = 8;
 /** Within this distance of the bottom, a finished scroll gesture re-attaches. */
 const REPIN = 24;
+
+/** Folded turns the reader opened, per chat: in memory only (a chat shown again keeps them until the app reloads). */
+const openedFolds = new Map<string, Signal<ReadonlySet<string>>>();
+function foldState(sessionId: string): Signal<ReadonlySet<string>> {
+  let st = openedFolds.get(sessionId);
+  if (!st) openedFolds.set(sessionId, (st = createSignal<ReadonlySet<string>>(new Set())));
+  return st;
+}
+interface Folds {
+  open: (key: string) => boolean;
+  toggle: (key: string) => void;
+  /** The running turn's line is in view or open (else the status line above the composer says what it does). */
+  seen: (inView: boolean) => void;
+  notes: () => NotesView | undefined;
+  rail: (key?: string) => string | undefined;
+  hasStatus: () => boolean;
+  foreground: () => boolean;
+}
 
 export interface FollowHandle {
   /** Re-attach to the bottom and follow the live tail. */
@@ -50,6 +76,8 @@ export function Transcript(props: {
   session: SessionState;
   paneId: string;
   onDetached?: (detached: boolean) => void;
+  /** Whether the running turn's line can be seen (in view, or opened). */
+  onLiveLine?: (seen: boolean) => void;
   handle?: (h: FollowHandle) => void;
 }) {
   const s = () => props.session;
@@ -77,8 +105,49 @@ export function Transcript(props: {
       collapseAll: channel(),
       // Nobody types into a bot DM: an older message without an author came from one of the user's chats.
       userAuthor: isBotDm(s().info) ? "chat:" : undefined,
+      fold: !channel(),
+      // Long turns start before the newest page: their rest folds too.
+      headless: s().hasOlderHistory,
     }, s().entriesVersion),
   );
+  // A placement can be in loaded history even if its row is not mounted yet. Each answer is
+  // looked at once: this runs for every new entry, and a long chat holds thousands of answers.
+  const looked = new WeakSet<Row>();
+  createEffect(() => {
+    if (placedPart.get()) return;
+    for (const it of items()) {
+      if (it.k !== "text" || looked.has(it)) continue;
+      if (hasVisualFence(it.text)) return void placedPart.load();
+      looked.add(it);
+    }
+  });
+  const index = createMemo(() => placedPart.get()?.placementIndex(s, items));
+  const visuals = {
+    board: (id: string) => index()?.board(id),
+    anchor: (id: string) => index()?.anchor(id),
+  };
+  const opened = () => foldState(s().info.id);
+  const [foreground, setForeground] = createSignal(false);
+  const folds: Folds = {
+    open: (key) => opened()[0]().has(key),
+    toggle: (key) => {
+      const [get, set] = opened();
+      const next = new Set(get());
+      if (!next.delete(key)) next.add(key);
+      set(next);
+    },
+    seen: (v) => props.onLiveLine?.(v),
+    notes: () => notes(),
+    rail: key => key ? notes()?.rail(key, visible()[0]?.key, streamingNote, hasStatus, joinsStatus) : undefined,
+    hasStatus: () => hasStatus(),
+    foreground,
+  };
+  onCleanup(() => props.onLiveLine?.(true));
+  /** Open the folded turn that holds entry `seq` (a search or a link jumps into it). */
+  const reveal = (seq: number) => {
+    const f = foldAt(untrack(items), seq);
+    if (f && !folds.open(f.key)) folds.toggle(f.key);
+  };
   /** The bot that spoke last (null after a user message). */
   const lastSpeaker = createMemo(() => {
     const all = items();
@@ -96,12 +165,32 @@ export function Transcript(props: {
     const a = st.author ?? (channel() ? undefined : s().info.bot_id);
     return a && a !== lastSpeaker() ? a : null;
   };
-  const [limit, setLimit] = createSignal(PAGE);
-  const visible = createMemo(() => {
-    const all = items();
-    return all.length > limit() ? all.slice(all.length - limit()) : all;
+  const liveFold = createMemo(() => running() ? items().findLast((it): it is FoldItem => it.k === "fold" && !!it.live) : undefined);
+  const liveFolded = createMemo(() => !!liveFold() && !folds.open(liveFold()!.key));
+  let noteWindow: InstanceType<NonNullable<ReturnType<typeof notesPart.get>>["NoteWindow"]> | undefined;
+  const notes = createMemo(() => {
+    const f = liveFold();
+    if (!f || !liveFolded() || !f.shown.some(it => it.k === "narr")) return;
+    const part = notesPart.get();
+    if (part) return (noteWindow ??= new part.NoteWindow()).update(f, s(), folds.open(`notes:${f.key}`));
+    void notesPart.load();
   });
-  const hidden = () => Math.max(0, items().length - limit());
+  const noteRows = createMemo(() => {
+    const all = items();
+    const skip = notes()?.skip;
+    return skip ? all.filter(it => !skip.has(it.key)) : all;
+  });
+  const [limit, setLimit] = createSignal(PAGE);
+  const hidden = () => Math.max(0, noteRows().length - limit());
+  // Disclosures expand within this page, without using up page slots.
+  const visible = createMemo(() => {
+    const all = noteRows(), start = hidden();
+    if (notes()?.expanded && start < all.length) {
+      const rows = items();
+      return openFolds(rows.slice(rows.indexOf(all[start])), folds.open);
+    }
+    return openFolds(start ? all.slice(start) : all, folds.open);
+  });
   // The reply being streamed shows as rows after the items; when it's committed, its rows stay
   // and show the committed items (lib/transcript.ts LiveRows): no second render, nothing moves.
   const liveRows = new LiveRows();
@@ -113,17 +202,61 @@ export function Transcript(props: {
     // A legacy check buffers only acknowledgement-shaped prefixes; release
     // substantive text as soon as it stops being a possible protocol mark.
     const quiet = !!st && quietCheckOpen(entries());
+    // Reasoning and calls being written belong in the running turn's line while it is folded.
+    const folded = liveFolded();
     (st?.content ?? []).forEach((p, index) => {
       if (!p || st?.author === "harness:completion" || (p.type === "text" && isCheckAck(p.text))) return;
       if (quiet && (p.type === "thinking" || (p.type === "tool_call" && p.name === "task") || (p.type === "text" && possibleCheckAck(p.text)))) return;
+      if (folded && (p.type === "thinking" || p.type === "tool_call")) return;
       parts.push({ index, type: p.type, id: p.type === "tool_call" ? p.id : undefined });
     });
     return { stream: st, speaker: liveAuthor(), parts };
   }, { stream: null, speaker: null, parts: [] }, { equals: (a, b) => a.stream === b.stream && a.speaker === b.speaker && a.parts.length === b.parts.length && a.parts.every((p, i) => p.index === b.parts[i].index && p.type === b.parts[i].type && p.id === b.parts[i].id) });
+  // An update that would move a row that stays (lib/transcript.ts drawSteps) is drawn in steps: the
+  // first now, each next one right after it (a microtask), before the next paint.
+  const [step, setStep] = createSignal(0);
+  let drawn: Row[] = [];
+  let later: Row[][] = [];
+  let seen: { vis: ReturnType<typeof visible>; now: LiveParts } | null = null;
   const rows = createMemo(() => {
+    step();
     const vis = visible();
     const now = liveParts();
-    return untrack(() => liveRows.merge(vis, now));
+    // The next step of an update already worked out (or a late tick: nothing new).
+    if (seen?.vis === vis && seen.now === now) {
+      if (later.length) drawn = later.shift()!;
+    } else {
+      seen = { vis, now };
+      [drawn, ...later] = drawSteps(drawn, untrack(() => liveRows.merge(vis, now)));
+    }
+    if (later.length) queueMicrotask(() => setStep((n) => n + 1));
+    return drawn;
+  });
+  // Visible words take over from the status and from the last committed note's caret.
+  const streamingNote = createMemo(() => !s().streaming?.ended && liveParts().parts.some(({ type, index }) => {
+    const p = type === "text" && s().streaming?.content[index];
+    return p && p.type === "text" && /\S/.test(p.text);
+  }));
+  const hasLiveFold = createMemo(() => !!liveFold());
+  const activity = createMemo(() => {
+    const a = hasLiveFold() && currentActivity(s());
+    return a && /^(compacting|approval|thinking|preparing|tool)$/.test(a.kind) ? a.verb : "";
+  });
+  const [doing, setDoing] = createSignal(activity());
+  // Leave a full frame for the next call. A result can arrive just before a paint.
+  createEffect(() => {
+    const next = activity();
+    if (next || !hasLiveFold()) { setDoing(next); return; }
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => setDoing("")); });
+    onCleanup(() => cancelAnimationFrame(frame));
+  });
+  const hasStatus = createMemo(() => !!doing() && !streamingNote());
+  createEffect(() => {
+    if (!hasLiveFold()) return;
+    const update = () => setForeground(!document.hidden);
+    update();
+    document.addEventListener("visibilitychange", update);
+    onCleanup(() => document.removeEventListener("visibilitychange", update));
   });
   const lastTurnKey = createMemo(() => {
     const all = items();
@@ -150,8 +283,8 @@ export function Transcript(props: {
   // ── follow state ──────────────────────────────────────────────────────
   const [detached, setDetached] = createSignal(false);
   const newCount = () => detached() ? messageCount() : 0;
-  /** A block the reader just expanded/collapsed: keep it where it was. */
-  let anchor: { el: HTMLElement; top: number; until: number; below: { el: HTMLElement; top: number }[] } | null = null;
+  /** A block the reader just expanded/collapsed: keep it where it was (`line`: the running turn's line). */
+  let anchor: { el: HTMLElement; top: number; until: number; below: { el: HTMLElement; top: number }[]; line: boolean } | null = null;
   /** Items mounted after this point settle in with a short animation. */
   let settleNew = false;
   /** When an optimistic message was last replaced by its echo (no second entrance). */
@@ -197,7 +330,8 @@ export function Transcript(props: {
       }
       if (!hit) break;
       const at = layoutTop(hit);
-      reading.unshift({ el: hit, at: hit.getBoundingClientRect().top });
+      // Save a layout coordinate, not the screen rect while a tile is animating.
+      reading.unshift({ el: hit, at: at - top });
       if (at >= top - 1 || !hit.firstElementChild) break;
       parent = hit;
     }
@@ -205,7 +339,7 @@ export function Transcript(props: {
     // Keep a few following rows as fallbacks if that first row no longer exists.
     let next = reading.at(-1)?.el.nextElementSibling as HTMLElement | null;
     for (let i = 0; next && i < 4; i++, next = next.nextElementSibling as HTMLElement | null)
-      reading.push({ el: next, at: next.getBoundingClientRect().top });
+      reading.push({ el: next, at: layoutTop(next) - top });
   };
   /** Content above the view grew or shrank: scroll by as much, so what the reader looks at stays put. */
   const keepReading = () => {
@@ -213,7 +347,7 @@ export function Transcript(props: {
     if (follow.gesturing) return pickReading();
     const a = reading.find((r) => r.el.isConnected);
     if (a) {
-      const d = a.el.getBoundingClientRect().top - a.at;
+      const d = layoutTop(a.el) - scroller.scrollTop - a.at;
       if (Math.abs(d) >= 1) follow.scrollTo(scroller.scrollTop + d);
     }
     pickReading();
@@ -243,7 +377,7 @@ export function Transcript(props: {
   onCleanup(() => follow?.dispose());
   // Visited phone pages/mosaics retain their DOM. Reopening one starts at the latest,
   // just like remounting a chat, but focusing another already-visible tile does not move it.
-  createEffect(on(pane.visible, (visible) => { if (visible) follow.attach(); }, { defer: true }));
+  createEffect(on(createMemo(pane.visible), (visible) => { if (visible) follow.attach(); }, { defer: true }));
 
   /** Rows after `el` that are on screen, with where they are now. */
   const rowsBelow = (el: HTMLElement) => {
@@ -269,10 +403,11 @@ export function Transcript(props: {
       if (anchor) {
         const a = anchor;
         anchor = null;
-        if ((!follow.following || !live()) && performance.now() < a.until && a.el.isConnected) {
-          // Live output stays pinned; an explicit expansion in finished history keeps its heading.
+        if ((!follow.following || !live() || a.line) && performance.now() < a.until && a.el.isConnected) {
+          // Live output stays pinned; an explicit expansion in finished history keeps its heading, and so
+          // does the running turn's line (its list then reads from the top, "Jump to live" goes to its end).
           follow.scrollTo(scroller.scrollTop + a.el.getBoundingClientRect().top - a.top);
-          if (!live()) follow.set(follow.gap() <= REPIN);
+          if (!live() || a.line) follow.set(follow.gap() <= REPIN);
           glideBelow(a.below);
           if (!follow.following) pickReading();
           return;
@@ -305,7 +440,7 @@ export function Transcript(props: {
   let alive = true;
   onCleanup(() => { alive = false; historyHost.releaseReading?.(); });
   const historyHost: HistoryHost = {
-    session: s, items, limit, setLimit, pickReading,
+    session: s, items, limit, setLimit, pickReading, reveal,
     get scroller() { return scroller; }, get content() { return content; }, get follow() { return follow; },
     alive: () => alive && pane.visible(),
   };
@@ -358,9 +493,12 @@ export function Transcript(props: {
     for (const p of streamParts()) if (p.type === "tool_call") known.add(p.id);
     return Object.values(s().running).filter((r) => !known.has(r.call_id));
   });
+  // Join only a note immediately above the status, not across an open step or a shared item.
+  const joinsStatus = createMemo(() => !!notes() && visible().at(-1)?.k === "narr" && !orphanRunning().length);
 
   return (
     <DurationContext.Provider value={durationOf}>
+      <VisualPlacement.Provider value={visuals}>
       <div class="transcript-wrap">
         <Show when={finding()}><Suspense><ChatFind session={s()} paneId={props.paneId} close={() => setFinding(false)} /></Suspense></Show>
         <div class="transcript" ref={watch} tabIndex={-1}>
@@ -368,8 +506,11 @@ export function Transcript(props: {
             class="transcript-inner"
             ref={content}
             onClick={(e) => {
-              const t = (e.target as HTMLElement).closest<HTMLElement>("[aria-expanded]");
-              if (t && (!follow.following || !live())) anchor = { el: t, top: t.getBoundingClientRect().top, until: performance.now() + 400, below: rowsBelow(t) };
+              // Through the event's path: the part tapped may already be gone (a report's one-line
+              // summary is replaced by its body as it opens), and a detached node has no ancestors.
+              const t = e.composedPath().find((n): n is HTMLElement => n instanceof HTMLElement && n.hasAttribute("aria-expanded") && content.contains(n));
+              const line = !!t?.closest(".turn-fold.live, .earlier-notes");
+              if (t && (!follow.following || !live() || line)) anchor = { el: t, top: t.getBoundingClientRect().top, until: performance.now() + 400, below: rowsBelow(t), line };
             }}
           >
             <Show when={hidden() > 0 || s().hasOlderHistory || s().loadingOlderHistory}>
@@ -381,10 +522,15 @@ export function Transcript(props: {
             </Show>
             <For each={rows()}>
               {(it, i) => (
-                <ItemView item={it} session={s()} paneId={props.paneId} lastTurn={lastTurnKey() === it.key} settled={i() < rows().length - TAIL} enter={entering(it)} />
+                <ItemView item={it} session={s()} paneId={props.paneId} lastTurn={lastTurnKey() === it.key} settled={i() < rows().length - TAIL} enter={entering(it)} folds={folds} />
               )}
             </For>
             <For each={orphanRunning()}>{(r) => <ToolCard view={toolView(s(), r.call_id, r.name, {})} session={s()} />}</For>
+            <Show when={hasLiveFold()}>
+              <div class="item" hidden={!hasStatus()} classList={{ breathing: foreground() }} data-note-rail={joinsStatus() ? "status current joined" : "status current"}>
+                <span class="turn-fold-now" title={doing()}>{doing()}</span>
+              </div>
+            </Show>
             <For each={s().pending}>{(p) => <UserMessage content={p.content} pending />}</For>
             <For each={s().approvals}>{(a) => <ApprovalCard sessionId={s().info.id} request={a} />}</For>
             <ChatAsks session={s()} />
@@ -402,6 +548,7 @@ export function Transcript(props: {
           </button>
         </Show>
       </div>
+      </VisualPlacement.Provider>
     </DurationContext.Provider>
   );
 }
@@ -413,8 +560,8 @@ export function Transcript(props: {
  * fallback with the first layout's real height, before offscreen rows can
  * skip layout and before `auto` has remembered any size.
  */
-function ItemView(props: { item: Row; session: SessionState; paneId: string; lastTurn: boolean; settled: boolean; enter: boolean }) {
-  const node = (<ItemBody item={props.item} session={props.session} paneId={props.paneId} lastTurn={props.lastTurn} />) as unknown;
+function ItemView(props: { item: Row; session: SessionState; paneId: string; lastTurn: boolean; settled: boolean; enter: boolean; folds: Folds }) {
+  const node = (<ItemBody item={props.item} session={props.session} paneId={props.paneId} lastTurn={props.lastTurn} folds={props.folds} />) as unknown;
   // Hot reloading (dev) hands back an accessor instead of the element itself.
   const el = () => {
     const n = typeof node === "function" ? (node as () => unknown)() : node;
@@ -434,9 +581,9 @@ function ItemView(props: { item: Row; session: SessionState; paneId: string; las
     setLaidOut(true);
   })));
   createEffect(() => el()?.classList.toggle("settled", props.settled && laidOut()));
-  // Being rewound: fade out before the store drops it.
   const it = props.item;
-  const seq = () => (it.k !== "live" ? itemSeq(it) : it.item() ? itemSeq(it.item()!) : Infinity);
+  // Being rewound: fade out before the store drops it.
+  const seq = () => (it.k === "foldrow" ? it.fold().from : it.k !== "live" ? itemSeq(it) : it.item() ? itemSeq(it.item()!) : Infinity);
   createEffect(() => {
     const r = props.session.rewind;
     el()?.classList.toggle("leaving", !!r && seq() > r.from);
@@ -444,11 +591,25 @@ function ItemView(props: { item: Row; session: SessionState; paneId: string; las
   return node as JSX.Element;
 }
 
-function ItemBody(props: { item: Row; session: SessionState; paneId: string; lastTurn: boolean }) {
+/** A turn's line: one node while the turn runs and after it ends, showing its latest fold (`FoldRow`). */
+function FoldLine(props: { row: FoldRow; session: SessionState; folds: Folds }) {
+  const row = props.row;
+  const earlier = () => row.fold().live ? props.folds.notes() : undefined;
+  return <TurnFold fold={row.fold()} noteLine={earlier()?.line} session={props.session} open={props.folds.open(row.key)} onToggle={() => props.folds.toggle(row.key)} onSeen={props.folds.seen} hasStatus={props.folds.hasStatus()} foreground={props.folds.foreground()}>
+    <Show when={!!earlier()?.earlier && earlier()}>{(n) => {
+      const Part = notesPart.get()!.EarlierNotes;
+      return <Part notes={n()} toggle={props.folds.toggle} />;
+    }}</Show>
+  </TurnFold>;
+}
+
+function ItemBody(props: { item: Row; session: SessionState; paneId: string; lastTurn: boolean; folds: Folds }) {
   const it = props.item;
   switch (it.k) {
+    case "foldrow":
+      return <FoldLine row={it} session={props.session} folds={props.folds} />;
     case "live":
-      return <LiveRowView row={it} session={props.session} />;
+      return <LiveRowView row={it} session={props.session} folds={props.folds} />;
     case "speaker":
       return (
         <div class="item item-speaker" data-seq={it.seq}>
@@ -494,8 +655,9 @@ function ItemBody(props: { item: Row; session: SessionState; paneId: string; las
     case "text":
     case "narr":
       return (
-        <div class="item">
-          <AssistantText text={it.text} seq={it.entry.seq} />
+        <div class="item" data-note-rail={it.k === "narr" ? props.folds.rail(it.key) : undefined}>
+          <AssistantText text={it.text} seq={it.entry.seq} visualKey={it.k === "text" ? it.key : undefined} />
+          <NoteDetails folds={props.folds} id={it.key} />
         </div>
       );
     case "thinking":
@@ -542,12 +704,20 @@ function ItemBody(props: { item: Row; session: SessionState; paneId: string; las
           <StopLine entry={it.entry} />
         </div>
       );
-    case "board":
+    case "board": {
+      const placement = useContext(VisualPlacement);
+      const placed = () => {
+        const b = boardForVisual(props.session.info.id, it.call.arguments, props.session.results[it.call.id]);
+        return !!b && !!placement?.anchor(b.id);
+      };
       return (
-        <div class="item">
-          <BoardCallCard session={props.session} callId={it.call.id} args={it.call.arguments} />
-        </div>
+        <Show when={!placed()}>
+          <div class="item">
+            <BoardCallCard session={props.session} callId={it.call.id} args={it.call.arguments} />
+          </div>
+        </Show>
       );
+    }
     case "file":
       return (
         <div class="item">
@@ -579,7 +749,7 @@ function ItemBody(props: { item: Row; session: SessionState; paneId: string; las
  * A part of the reply being streamed: what the stream has so far, then (same
  * components, same DOM) the committed item it became.
  */
-function LiveRowView(props: { row: LiveRow; session: SessionState }) {
+function LiveRowView(props: { row: LiveRow; session: SessionState; folds: Folds }) {
   const row = props.row;
   const s = () => props.session;
   const st = () => s().streaming;
@@ -626,10 +796,15 @@ function LiveRowView(props: { row: LiveRow; session: SessionState }) {
       );
     }
     case "text":
+      // A part with nothing in it yet (or only spaces, as some providers send between tool calls)
+      // draws no bubble: committed history leaves it out too.
       return (
-        <div class="item">
-          <AssistantText text={text()} seq={seq()} streaming={!done() && !!st() && !st()!.ended} />
-        </div>
+        <Show when={text().trim()}>
+          <div class="item" data-note-rail={props.folds.rail(done()?.key)}>
+            <AssistantText text={text()} seq={seq()} visualKey={done()?.key ?? `live:${row.index}`} streaming={!done() && !!st() && !st()!.ended} />
+            <NoteDetails folds={props.folds} id={done()?.key} />
+          </div>
+        </Show>
       );
     case "tool": {
       const view = () => {
@@ -646,4 +821,10 @@ function LiveRowView(props: { row: LiveRow; session: SessionState }) {
       );
     }
   }
+}
+
+function NoteDetails(props: { folds: Folds; id?: string }) {
+  return <Show when={props.folds.notes()?.view.get(props.id ?? "")}>{(note) => (
+    <small class="live-note" classList={{ "current-note": note().latest }}>{note().details}</small>
+  )}</Show>;
 }

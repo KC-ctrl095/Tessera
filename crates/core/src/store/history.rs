@@ -102,6 +102,10 @@ impl Store {
         let version: i64 = tx
             .prepare_cached("PRAGMA data_version")?
             .query_row([], |r| r.get(0))?;
+        #[cfg(test)]
+        self.request_reads
+            .version_probes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut cache = self.histories.lock();
         cache.check(version);
         if let Some(all) = cache.get_context(id) {
@@ -120,6 +124,10 @@ impl Store {
             None => 0,
         };
         let (entries, bytes) = read_entries(&tx, id, from.saturating_sub(1))?;
+        #[cfg(test)]
+        self.request_reads
+            .history_loads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let all = std::sync::Arc::new(entries);
         self.histories
             .lock()

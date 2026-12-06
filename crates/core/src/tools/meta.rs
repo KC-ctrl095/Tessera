@@ -358,9 +358,65 @@ pub(crate) fn maintain_ledger(
     Ok(true)
 }
 
+/// A new goal replaces one whose work is over (every plan step settled): the
+/// old plan, done-when criteria and open questions belong to that goal, so
+/// they move to the archive (recall) instead of counting as the new goal's
+/// progress. Unfinished work stays for the agent to adjust: an open step, or
+/// with no plan, a criterion not met yet.
+pub(crate) fn archive_finished_work(
+    l: &mut TaskLedger,
+    store: &crate::store::Store,
+    session_id: &str,
+) -> anyhow::Result<bool> {
+    let open = if l.plan.is_empty() {
+        (0..l.done_criteria.len()).any(|i| {
+            matches!(
+                l.criteria.get(i).map(|c| c.status).unwrap_or_default(),
+                CriterionStatus::Unchecked | CriterionStatus::Unmet
+            )
+        })
+    } else {
+        l.plan.iter().any(|p| {
+            matches!(
+                p.status,
+                PlanStatus::Pending | PlanStatus::InProgress | PlanStatus::Blocked
+            )
+        })
+    };
+    if open || (l.plan.is_empty() && l.done_criteria.is_empty() && l.open_questions.is_empty()) {
+        return Ok(false);
+    }
+    let mut archived = ArchiveItems::new();
+    for item in l.plan.drain(..) {
+        archived
+            .entry("plan".into())
+            .or_default()
+            .push(serde_json::to_string(&item).expect("plan serializes"));
+    }
+    for (i, text) in l.done_criteria.drain(..).enumerate() {
+        let state = l.criteria.get(i).cloned().unwrap_or(CriterionState {
+            status: CriterionStatus::Unchecked,
+            evidence: String::new(),
+        });
+        archived
+            .entry("done_criteria".into())
+            .or_default()
+            .push(json!({"text": text, "state": state}).to_string());
+    }
+    l.criteria.clear();
+    for q in l.open_questions.drain(..) {
+        archived.entry("open_questions".into()).or_default().push(q);
+    }
+    save_archives(l, archived, store, session_id)?;
+    Ok(true)
+}
+
+/// Changes with what the agent sees, not with when it was saved.
 pub(crate) fn ledger_version(ledger: Option<&TaskLedger>) -> String {
+    let mut ledger = ledger.cloned().unwrap_or_default();
+    ledger.updated_at = 0;
     crate::util::sha256_hex(
-        serde_json::to_string(&ledger.cloned().unwrap_or_default())
+        serde_json::to_string(&ledger)
             .expect("ledger serializes")
             .as_bytes(),
     )

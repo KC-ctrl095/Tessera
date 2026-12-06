@@ -263,7 +263,7 @@ function gistOf(md: string): string {
 function ReportBody(props: { text: string; childId: string }) {
   return (
     <div class="report-body">
-      <Markdown text={props.text} />
+      <Markdown text={props.text} answer />
       <button type="button" class="btn btn-xs btn-ghost report-open" onClick={() => openSession(props.childId, { newPane: true })}>
         Open task
         <Icon name="chevronRight" size={12} />
@@ -592,7 +592,7 @@ export function BotReplyCard(props: { entry: UserEntry; author: string; reply: B
       </button>
       <Show when={open()}>
         <div class="report-body">
-          <Markdown text={props.reply.body} />
+          <Markdown text={props.reply.body} answer />
           <Show when={props.reply.sessionId}>
             <button type="button" class="btn btn-xs btn-ghost report-open" onClick={() => openSession(props.reply.sessionId!, { newPane: true })}>
               Open conversation

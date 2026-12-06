@@ -62,7 +62,7 @@ run(async () => {
 
   // A modern browser negotiates automatically; an untouched old connection
   // still cannot mistake an automatic item for an explicit agent message.
-  const automatic = (await probe.rpc('mock_inbox', { add: { kind: 'error', title: 'Synthetic failed run', body: 'PRIVATE_AUTOMATIC_DETAIL' } })).result;
+  const automatic = (await probe.rpc('mock_inbox', { add: { kind: 'error', source: 'chat', title: 'Synthetic failed run', body: 'PRIVATE_AUTOMATIC_DETAIL' } })).result;
   check(await wait(() => p.eval(`document.body.textContent.includes('Synthetic failed run')`)), 'a modern browser negotiates and receives typed automatic alerts');
   check(!probe.events.some(e => e.type === 'notification' && e.notification.id === automatic.id), 'an unnegotiated legacy connection receives no automatic payload');
   const oldPending = (await probe.rpc('pending_notifications')).result;
@@ -79,18 +79,18 @@ run(async () => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
   })()`);
   await p.eval(`__mod('lib/alerts.ts').then(m => m.setBrowserNotifications(true))`);
-  const generic = (await probe.rpc('mock_inbox', { add: { kind: 'error', title: 'PRIVATE_JOB_NAME', body: 'PRIVATE_REPORT_DETAIL' } })).result;
+  const generic = (await probe.rpc('mock_inbox', { add: { kind: 'error', source: 'chat', title: 'PRIVATE_JOB_NAME', body: 'PRIVATE_REPORT_DETAIL' } })).result;
   const osPost = await wait(() => p.eval(`window.__automaticPosts.find(n => n.tag === '${generic.source_key || `n${generic.id}`}')`));
   check(osPost?.title === 'Tessera' && osPost?.body === 'New activity. Open Tessera for details.', 'browser OS automatic alerts contain no private names/details', osPost);
-  const privateMessage = (await probe.rpc('mock_inbox', { add: { private: true, title: 'SECRET_PRIVATE_TITLE', body: 'SECRET_PRIVATE_BODY', from: 'SECRET_PRIVATE_SUBTITLE' } })).result;
+  const privateMessage = (await probe.rpc('mock_inbox', { add: { private: true, alert_reason: 'requested', title: 'SECRET_PRIVATE_TITLE', body: 'SECRET_PRIVATE_BODY', from: 'SECRET_PRIVATE_SUBTITLE' } })).result;
   check(privateMessage.private && privateMessage.title === 'Tessera' && !privateMessage.body && !privateMessage.from, 'private wire payload is marked and redacted even for an explicit message', privateMessage);
   const privatePost = await wait(() => p.eval(`window.__automaticPosts.find(n => n.tag === 'n${privateMessage.id}')`));
   check(privatePost?.title === 'Tessera' && privatePost?.body === 'New activity. Open Tessera for details.', 'private browser OS payload is generic without session hydration', privatePost);
-  const explicit = (await probe.rpc('mock_inbox', { add: { title: 'SECRET_EXPLICIT_TITLE', body: 'SECRET_EXPLICIT_BODY', from: 'SECRET_EXPLICIT_SENDER' } })).result;
+  const explicit = (await probe.rpc('mock_inbox', { add: { alert_reason: 'requested', title: 'SECRET_EXPLICIT_TITLE', body: 'SECRET_EXPLICIT_BODY', from: 'SECRET_EXPLICIT_SENDER' } })).result;
   const explicitPost = await wait(() => p.eval(`window.__automaticPosts.find(n => n.tag === '${explicit.source_key || `n${explicit.id}`}')`));
   check(explicitPost?.title === 'Tessera' && explicitPost?.body === 'New activity. Open Tessera for details.', 'browser OS explicit alerts are generic too', explicitPost);
-  const source1 = (await probe.rpc('mock_inbox', { add: { title: 'First job result', source_key: 'job_fixture', urgent: true } })).result;
-  const source2 = (await probe.rpc('mock_inbox', { add: { title: 'Updated job result', source_key: 'job_fixture', urgent: true } })).result;
+  const source1 = (await probe.rpc('mock_inbox', { add: { title: 'First job result', source_key: 'job_fixture', urgent: true, alert_reason: 'requested' } })).result;
+  const source2 = (await probe.rpc('mock_inbox', { add: { title: 'Updated job result', source_key: 'job_fixture', urgent: true, alert_reason: 'requested' } })).result;
   check(await wait(() => p.eval(`window.__automaticPosts.filter(n => n.tag === 'job_fixture').length === 2 && window.__closedNotifications.includes('job_fixture')`)), 'browser job alerts replace one stable card rather than stacking event ids');
   await probe.rpc('seen_notifications', { ids: [source1.id] });
   await sleep(150);
@@ -116,12 +116,16 @@ run(async () => {
   check(await wait(async () => (await probe.rpc('get_notification_policy')).result.sources.some(s => s.key === 'bot_monitor' && s.level === 'silent')), 'one tap mutes this source on the server');
   const muted = (await probe.rpc('mock_inbox', { add: { kind: 'message', title: 'A new report', body: 'Different text', source: 'bot', source_key: 'bot_monitor', from: 'Monitor' } })).result;
   check(muted.level === 'silent' && muted.reason === 'you muted this source', 'source mute applies to new text');
-  await probe.rpc('set_notification_source', { key: 'bot_monitor', level: null });
-  const page = (await probe.rpc('mock_inbox', { add: { title: 'Owner requested result', urgent: true, source: 'bot', source_key: 'bot_monitor', from: 'Monitor' } })).result;
+  await probe.rpc('set_notification_source', { key: 'bot_monitor', kind: 'message', level: null });
+  const page = (await probe.rpc('mock_inbox', { add: { title: 'Owner requested result', urgent: true, alert_reason: 'requested', source: 'bot', source_key: 'bot_monitor', from: 'Monitor' } })).result;
   await inbox(p, `return m.refreshInbox()`);
   await p.click(`[data-notification="${page.id}"] .inbox-source-actions button:last-child`);
-  check(await wait(async () => (await probe.rpc('get_notification_policy')).result.sources.some(s => s.key === 'bot_monitor' && s.level === 'digest')), 'Less like this lowers Page to Digest');
-  await probe.rpc('set_notification_source', { key: 'bot_monitor', level: null });
+  check(await wait(async () => (await probe.rpc('get_notification_policy')).result.sources.some(s => s.key === 'bot_monitor' && s.level === 'silent' && s.kind === '')), 'Fewer like this mutes this kind from the source');
+  await probe.rpc('set_notification_source', { key: 'bot_monitor', kind: '', level: null });
+  // Something routine waits for the summary (muting took the monitor's reports out of it): a scheduled
+  // task's update goes to the digest by default.
+  const routine = (await probe.rpc('mock_inbox', { add: { kind: 'message', title: 'Nightly check', body: 'All good', source: 'job', source_key: 'job_nightly', from: 'Nightly check' } })).result;
+  check(routine.level === 'digest', 'a routine update waits for the digest', routine.level);
   const digest = (await probe.rpc('mock_digest')).result;
   check(digest?.kind === 'digest' && digest.level === 'digest' && !digest.quiet, 'one non-buzzing digest summary uses the normal delivery path');
   await inbox(p, `return m.refreshInbox()`);

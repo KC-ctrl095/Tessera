@@ -4,7 +4,7 @@
 // old messages (which skip painting while off screen) open the same way; big ones (a 12 MP photo,
 // a long screenshot) don't hold anything up; and afterwards the chat, the tiles and the pager are
 // exactly as they were.
-import { APP, SHOTS, check, device, finish, mock, readEarlier, run, signIn, sleep } from "./cdp.mjs";
+import { APP, SHOTS, check, device, finish, mock, readEarlier, run, signIn, sleep, unfold } from "./cdp.mjs";
 
 const touch = (p, type, pts) => p.send("Input.dispatchTouchEvent", { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
 const stroke = async (p, x0, y0, x1, y1, steps = 10, ms = 16) => {
@@ -274,6 +274,8 @@ run(async () => {
     })()`);
     await p.waitFor(`document.querySelector('.pane.focused .msg-assistant img')`, 6000);
     await sleep(400);
+    // The finished turn is folded into one line (batch 31): open it to reach the tool card.
+    await unfold(p);
     // the tool card: open it, then its screenshot
     await p.eval(`(() => { const h = [...document.querySelectorAll('.pane.focused .tool-head')].pop(); h.scrollIntoView({ block: 'center' }); h.click(); })()`);
     await p.waitFor(`document.querySelector('.pane.focused .tool-images img')`, 6000);

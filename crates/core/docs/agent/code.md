@@ -8,6 +8,8 @@
 - Whole-file write checks read at most 16 MiB of the old file. Larger existing files need a targeted `edit`; the refusal comes before an approval or snapshot.
 - Line numbers in one call all refer to the version you read; items must not overlap. `at` also takes `12,15` (as in sed) and `12,$` (to the end). Without `tag`, the tag of your read of the file as it is now is used (the result says so); if the file changed since, read it again.
 
+If a line ends with a `read offset=…, column=…` hint, pass those values with the same `path` to read the next part. `offset` selects the line and `column` counts Unicode characters from 1. Each call shows part of one line. This excerpt does not count as a full line for edits.
+
 ## Replace edits
 `replace` items `{old, new}` try, in order: the exact text; then ignoring indentation and trailing spaces (relative indentation must still match, and `new` is re-indented to fit the file); then with every line trimmed and runs of spaces collapsed. A loose match must cover whole lines, be unique (or set `all`), and not span much more text than `old`; the result names the strategy used ("matched ignoring indentation…").
 - **Several items** are each placed in the file as it was before the call, so their order doesn't matter and one item's `new` text can't create or hide another's match; an item that only matches text an earlier item wrote (or overlaps one) is applied after, in order. The same item twice is applied once.

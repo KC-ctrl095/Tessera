@@ -16,12 +16,14 @@ import { ActivityLine } from "./Activity";
 import { ChatHeader } from "./ChatHeader";
 import { Composer } from "./Composer";
 import { MemoryReview, SubagentBarSlot } from "./SubagentGate";
-import { GoalStrip } from "./TaskLedger";
 import { Transcript, type FollowHandle } from "./Transcript";
 import { createVoiceHost, VoiceContext } from "../../lib/voice-host";
 import { onPaneAction } from "../../lib/bus";
 
 const VoiceChoice = lazy(() => import("./VoiceChoice"));
+// Only chats with a goal or a plan show the goal bar: its code loads with the first of them.
+const GoalStrip = lazy(() => import("./TaskLedger").then((m) => ({ default: m.GoalStrip })));
+const hasLedger = (t: SessionState["info"]["task"]) => !!t && (!!t.goal?.trim() || !!t.plan?.length || !!t.done_criteria?.length);
 
 const SUGGESTIONS: { icon: IconName; text: string }[] = [
   { icon: "search", text: "Explain how this project is organized" },
@@ -47,6 +49,8 @@ export function ChatPane(props: { paneId: string }) {
     return !!info()?.private || (c?.type === "chat" && !c.sessionId && !!c.draft?.private);
   };
   const [detached, setDetached] = createSignal(false);
+  /** The running turn's line can be seen (else the status line says what the agent does). */
+  const [lineSeen, setLineSeen] = createSignal(true);
   let follow: FollowHandle | undefined;
   onCleanup(onPaneAction(props.paneId, (action) => {
     if (action === "find") follow?.find();
@@ -111,15 +115,19 @@ export function ChatPane(props: { paneId: string }) {
             {(s) => {
               // A new transcript starts at the live tail, whatever the last one was doing.
               onCleanup(() => setDetached(false));
-              return <Transcript session={s} paneId={props.paneId} onDetached={setDetached} handle={(h) => (follow = h)} />;
+              return <Transcript session={s} paneId={props.paneId} onDetached={setDetached} onLiveLine={setLineSeen} handle={(h) => (follow = h)} />;
             }}
           </Show>
         </Show>
         <div class="composer-dock">
           <Show when={session()}>
             <MemoryReview session={session()!} />
-            <ActivityLine session={session()!} detached={detached()} onJump={() => follow?.jump()} />
-            <GoalStrip info={session()!.info} />
+            <ActivityLine session={session()!} detached={detached()} lineSeen={lineSeen()} onJump={() => follow?.jump()} />
+            <Show when={hasLedger(session()!.info.task)}>
+              <Suspense>
+                <GoalStrip session={session()!} paneId={props.paneId} />
+              </Suspense>
+            </Show>
           </Show>
           <Switch fallback={<Composer paneId={props.paneId} session={session()} />}>
             <Match when={isBotDm(info())}>

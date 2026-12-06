@@ -81,6 +81,7 @@ async fn pictures_no_provider_takes_stay_out_of_the_conversation() {
     h.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text("and this one")],
                 delivery: Delivery::Auto,

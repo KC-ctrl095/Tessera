@@ -2,15 +2,19 @@
 
 use serde_json::Value;
 
+/// The credential policy shared by tool output and tools that must redact
+/// before taking a slice of the output.
+pub(crate) fn text(text: &str, secrets: &[String], patterns: bool) -> String {
+    if patterns {
+        super::redact(text, secrets)
+    } else {
+        super::redact_known(text, secrets)
+    }
+}
+
 /// JSON has no opaque binary fields. Object keys are text too.
 pub fn value(value: &mut Value, secrets: &[String], patterns: bool) {
-    let clean = |text: &str| {
-        if patterns {
-            super::redact(text, secrets)
-        } else {
-            super::redact_known(text, secrets)
-        }
-    };
+    let clean = |s: &str| text(s, secrets, patterns);
     match value {
         Value::String(text) => *text = clean(text),
         Value::Array(items) => {

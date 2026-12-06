@@ -116,7 +116,9 @@
  * src/ready.rs and lists two commands.
  *
  * Goals: `set_goal { session_id, goal }` (trimmed, ≤ 4000 chars, "" clears) sets `info.task.goal` (creating an
- * empty ledger if needed), broadcasts session_updated and returns the SessionInfo. It also adds a user entry
+ * empty ledger if needed), broadcasts session_updated and returns the SessionInfo. A different goal replacing one
+ * whose plan is all settled moves that plan, its checks and open questions to `archived` (counts only); a changed
+ * goal stamps `task.updated_at`, as any ledger change does on the server. It also adds a user entry
  * with `author: "goal"` ("[The user set the goal for this session]\n<goal>" / "[The user cleared the session
  * goal]"); while a turn runs the note is parked and injected at the next step instead (never in `queued`).
  *
@@ -141,15 +143,21 @@
  * (also drops its tiles, bumping the mosaic version, and cancels its ask), `answer_board { id, ask_id, answer }`
  * (checked like the engine: a signature must be a PNG ≤ 2 MB, a choice in range…; every accepted answer is
  * listed by GET /__mock/boards), `board_link { id }` → `{ path: "/board/<id>/<token>/" }` (HTML boards only).
- * The page is served with proto::board's CSP header, `X-Frame-Options: SAMEORIGIN`, the injected import map
- * and `--tessera-*` colours (`?theme=light`); `/board-lib/{three.module.js, three-addons/…, d3.js}` come from
+ * The page is served with proto::board's CSP header (scripts only from the page and `http://<host>/board-lib/`,
+ * pictures only data:/blob:), `X-Frame-Options: SAMEORIGIN`, the injected import map and `--tessera-*` colours
+ * (proto::board::Look from the query: `theme=light`, `inline=1` adds the size reporter, `bg=…` and the other
+ * COLOURS as hex digits, `fs=11..24`); `/board-lib/{three.module.js, three-addons/…, d3.js, chart.js}` come from
  * the repo's assets/board-lib with `Access-Control-Allow-Origin: *`. Showing a board broadcasts board_updated
  * and puts a board tile right after the chat's tile (or at the end of the first mosaic, or in a new "Main"
  * mosaic) — for an agent only with `open: true` (asked for) or an ask on that board; a plain ask stays in the
  * chat. An ask sets the session to `awaiting_approval` until it is answered. Scenario keywords
  * (whiteboard|board|visualize|diagram|topology|sign|signature) make the agent call the `whiteboard` tool with
- * `open: true` ("sketch|illustrate": without, a card only) (result
- * `details: { board: { id, title, kind } }`); the rest of the message picks the sample: chart|d3 · markdown|notes
+ * `open: true` ("sketch|illustrate": without; HTML, notes and pictures are then drawn in the chat, the rest a
+ * card) (result `details: { board: { id, title, kind, inline } }`, see boardShown); "draw|plot" draws a visual in
+ * the chat (scenarioVisual; VISUAL_KIND_RE picks compare (default) · line|trend|latency · numbers|dashboard ·
+ * notes · picture · tall · grow · spoof · escape · leaving page, the last ones try to break out against `/__mock/probe`, whose
+ * hits GET /__mock/probes lists; "update|again" redraws the chat's latest HTML one, same id, next version); for
+ * `whiteboard` the rest of the message picks the sample: chart|d3 · markdown|notes
  * · image · url|website · kasm|remote desktop · local|web app (a dev server on PORT+100, or LOCAL_APP_PORT) · sign|signature (an
  * application to sign) · choose|pick · confirm · "ask me" (text) · evil|escape|attack (tries to break out of
  * its sandbox) · otherwise a Three.js network topology. `POST /__mock/board { session_id?, kind?, title?,
@@ -320,6 +328,8 @@ import { recallLazyFixture } from './recall-lazy-fixture.mjs';
 import { claudeNative27Fixture } from './claude-native27-fixture.mjs';
 import { uiBusyFixture } from './ui-busy-fixture.mjs';
 import { transcriptPerfFixture } from './transcript-perf-fixture.mjs';
+import { liveWallFixture } from './live-wall-fixture.mjs';
+import { answer as studyAnswer, diagram as studyDiagram, question as studyQuestion, dial, dialAnswer, fence } from './answer-fixture.mjs';
 
 const PORT = Number(process.env.PORT) || 7878;
 const HOST = process.env.HOST || '127.0.0.1';
@@ -906,6 +916,13 @@ const CHECK_NOTE = (open) => `[Completion check] Still open in the task ledger:\
  * `steers` / `followups`: messages waiting for a busy agent, `{ content, author? }` (author: "goal" or
  * "subagent:<id>" for harness notes, which are never shown in `queued`). `batches`: background subagent runs.
  */
+const approvalBorn = new WeakMap();
+function agedApproval(request) {
+  const minutes = Math.floor((Date.now() - (approvalBorn.get(request) ?? Date.now())) / 60000);
+  return { ...request, once: !!request.once || minutes >= 15,
+    reason: minutes > 0 ? `Waiting for ${minutes} minute${minutes === 1 ? '' : 's'}${minutes >= 15 ? ', so it can only be allowed once' : ''}.\n${request.reason}` : request.reason };
+}
+
 function newRecord(info, entries = []) {
   return {
     info, entries, seq: info.last_seq, steers: [], followups: [], sendNow: [], approvals: [], allowed: new Set(), turn: null, compactTimer: null,
@@ -1432,6 +1449,7 @@ Drag the picture to look around. Want me to add the guest network next?`),
     }),
     ...seedSubagentChat({ t0, today, sonnet, S }),
     ...seedSwarmChat({ t0, today, sonnet, S }),
+    seedFoldChat({ t0, today, sonnet, S }),
     ...seedClaudeCodeChat({ today, S }), // CLAUDE-CODE
     S({
       id: 'ses_91d0c3e7a8b2', title: 'Summarize RFC 9110 caching', model: qwen, thinking: 'low', cwd: `${HOME}/projects/notes`,
@@ -1795,6 +1813,66 @@ They report back here as they finish. I'll sum up once both are in.`), 20_000),
     child(c1, map, [2, 2, 1], 48_000),
     child(c2, flaky, [3, 2, 2], 72_000),
   ];
+}
+
+// ─── seed: a long finished turn that folds ("Find why uploads time out") ────
+const FOLD_ID = 'ses_f01d7e2a9b31';
+/**
+ * One message and a long piece of work: reasoning, step groups (one step failed), interim messages, a memory
+ * note, a compaction, a lone step, then the answer. Busy time adds up to 6m 40s (the idle wait
+ * for the user after the answer doesn't count). The goal is done and was set before the latest message.
+ */
+function seedFoldChat({ t0, today, sonnet, S }) {
+  const s0 = Math.min(today(80 * MIN), t0 - 12 * MIN);
+  const at = (body, ms) => ({ ...body, ts: s0 + ms });
+  const plan = [
+    { text: 'Reproduce the timeout', status: 'done' },
+    { text: 'Find which layer cuts the request', status: 'done' },
+    { text: 'Stream the body and raise the proxy limit', status: 'done' },
+    { text: 'Prove a 200 MB upload works', status: 'done' },
+  ];
+  return S({
+    id: FOLD_ID, title: 'Find why uploads time out', model: sonnet, created: s0, updated: s0 + 400_000,
+    task: {
+      ...emptyLedger(), goal: 'Make large uploads to the staging server work', plan,
+      done_criteria: ['A 200 MB upload finishes', 'The upload tests pass'],
+      criteria: [{ status: 'met', evidence: '200 MB in 41 s, HTTP 201' }, { status: 'met', evidence: 'cargo test -p server upload: 14 passed' }],
+      updated_at: s0 + 390_000,
+    },
+    items: [
+      at(U('Uploads over 50 MB time out on the staging server. Find out why and fix it.'), 0),
+      at(A(TH('Reproduce first, with a file just over the limit, so every later change can be checked against the same failure.'),
+        "I'll reproduce it first.",
+        CALL('fd_01', 'bash', { command: 'head -c 60M /dev/urandom > /tmp/big.bin && curl -sS -T /tmp/big.bin https://staging.example.com/upload' })), 9_000),
+      at(R('fd_01', 'bash', 'curl: (28) Operation timed out after 30001 milliseconds with 0 bytes received', { is_error: true }), 40_000),
+      at(A(CALL('fd_02', 'read', { path: 'server/config.toml' }), CALL('fd_03', 'grep', { pattern: 'timeout', path: 'server/src' })), 46_000),
+      at(R('fd_02', 'read', numbered('[http]\nbind = "0.0.0.0:8080"\nbody_limit = "512MB"\nrequest_timeout = "10m"')), 47_000),
+      at(R('fd_03', 'grep', 'server/src/upload.rs:41:    let body = req.into_body().collect().await?; // buffers the whole file'), 48_000),
+      at(A(CALL('fd_04', 'read', { path: 'server/src/upload.rs' })), 55_000),
+      at(R('fd_04', 'read', numbered('pub async fn upload(req: Request) -> Result<Response> {\n    let body = req.into_body().collect().await?;\n    store(body.to_bytes()).await\n}', 39)), 56_000),
+      at(LEARNED([{ kind: 'note', action: 'added', text: 'Staging uploads pass through a reverse proxy that has its own timeout.' }]), 70_000),
+      at(A(CALL('fd_05', 'bash', { command: 'grep -n "proxy_read_timeout\\|client_max_body_size" deploy/nginx.conf' })), 80_000),
+      at(R('fd_05', 'bash', '12:    client_max_body_size 512m;\n13:    proxy_read_timeout 30s;'), 82_000),
+      at(COMPACTION('The proxy in front of the staging server stops reading after 30 s, and the server buffers the whole body before storing it.', 2, 182_000, 7_080), 120_000),
+      at(A("The proxy gives up after 30 seconds, and the server reads the whole file into memory before storing it. I'm streaming the body and raising the proxy limit.",
+        CALL('fd_06', 'edit', { path: 'deploy/nginx.conf', old: 'proxy_read_timeout 30s;', new: 'proxy_read_timeout 10m;\n    proxy_request_buffering off;' }),
+        CALL('fd_07', 'edit', { path: 'server/src/upload.rs', old: 'let body = req.into_body().collect().await?;\n    store(body.to_bytes()).await', new: 'store_stream(req.into_body().into_data_stream()).await' })), 180_000),
+      at(R('fd_06', 'edit', 'Edited deploy/nginx.conf (+2 −1)', { details: { diff: '-    proxy_read_timeout 30s;\n+    proxy_read_timeout 10m;\n+    proxy_request_buffering off;' } }), 181_000),
+      at(R('fd_07', 'edit', 'Edited server/src/upload.rs (+1 −2)', { details: { diff: '-    let body = req.into_body().collect().await?;\n-    store(body.to_bytes()).await\n+    store_stream(req.into_body().into_data_stream()).await' } }), 182_000),
+      at(A(CALL('fd_08', 'bash', { command: 'cargo test -p server upload' })), 190_000),
+      at(R('fd_08', 'bash', 'running 14 tests\n..............\ntest result: ok. 14 passed; 0 failed'), 260_000),
+      at(A("Tests pass. Now the real thing, with a 200 MB file through the proxy.",
+        CALL('fd_09', 'bash', { command: 'head -c 200M /dev/urandom > /tmp/huge.bin && curl -sS -o /dev/null -w "%{http_code} %{time_total}s" -T /tmp/huge.bin https://staging.example.com/upload' })), 270_000),
+      at(R('fd_09', 'bash', '201 41.2s'), 312_000),
+      at(A(md`
+Large uploads work now. Two things stopped them:
+
+1. **The proxy** stopped reading after 30 seconds (\`proxy_read_timeout 30s\` in \`deploy/nginx.conf\`). It now waits up to 10 minutes and passes the body straight through.
+2. **The server** read the whole file into memory before storing it. It now streams it to storage as it arrives.
+
+A 200 MB upload through the proxy finished in 41 seconds (HTTP 201), and the upload tests pass (14 of 14).`), 400_000),
+    ],
+  });
 }
 
 // ─── seed: a finished 24-subagent swarm ("Audit every crate") ───────────────
@@ -2675,6 +2753,7 @@ function buildState(fresh = false) {
     noteAssets: new Map(),         // pictures in notes: name -> bytes (put_note_asset / read_note_asset)
     snapshotWaits: new Map(),      // board_snapshot_request id -> resolve(answer)
     snapshots: [],                 // every board_snapshot a device sent (for tests: GET /__mock/snapshots)
+    probes: [],                    // requests that reached /__mock/probe (visuals trying to get out; GET /__mock/probes)
     appUpdate: null,               // synthetic server-offered setup; never executed
     appUpdateMode: 'normal',
   };
@@ -2724,10 +2803,19 @@ function privateFilter(method, result, conn) {
     return { ...result, new: (result.new ?? []).filter((n) => mine(n.session_id)), waiting: (result.waiting ?? []).filter((w) => mine(w.session_id)) };
   return result;
 }
+function boardReference(board) {
+  const key = { image: 'data', html: 'html', markdown: 'markdown' }[board.content.type];
+  return key && board.content[key].length > 32 << 10
+    ? { ...board, content_ref: true, content: { ...board.content, [key]: '' } } : board;
+}
 function broadcast(event) {
   const data = Buffer.from(JSON.stringify({ event }));
   const sid = eventSession(event);
-  for (const c of clients) if (!sid || seesSession(sid, c.deviceId)) c.sendRaw(data);
+  for (const c of clients) if (!sid || seesSession(sid, c.deviceId)) {
+    if (c.lightEvents && event.type === 'board_updated')
+      c.send({ event: { ...event, board: boardReference(event.board) } });
+    else c.sendRaw(data);
+  }
 }
 const emitSession = (rec) => broadcast({ type: 'session_updated', session: rec.info });
 function setStatus(rec, status) {
@@ -2806,7 +2894,7 @@ function snapshot(rec, since) {
     .map((r) => r.info)
     .filter((i) => i.parent_id === rec.info.id && i.kind === 'subagent' && !i.internal)
     .sort((a, b) => a.created_at - b.created_at);
-  return { history_revision: rec.historyRevision ?? 0, info: rec.info, entries, ...(rec.turn ? { streaming: rec.turn.streaming() } : {}), approvals: rec.approvals, queued: queuedOf(rec), children };
+  return { history_revision: rec.historyRevision ?? 0, info: rec.info, entries, ...(rec.turn ? { streaming: rec.turn.streaming() } : {}), approvals: rec.approvals.map(agedApproval), queued: queuedOf(rec), children };
 }
 
 // ─── agent turn simulation ──────────────────────────────────────────────────
@@ -3013,11 +3101,22 @@ class Turn {
     const approval = approvalFor(rec, call);
     if (approval) {
       const request = { id: `apr_${hex(6)}`, call_id: call.id, tool: call.name, summary: approval.summary, reason: approval.reason, arguments: call.args, ...(approval.once ? { once: true } : {}) };
+      approvalBorn.set(request, Date.now());
       rec.approvals.push(request);
-      broadcast({ type: 'approval_requested', session_id: sid, request });
+      broadcast({ type: 'approval_requested', session_id: sid, request: agedApproval(request) });
+      const ageUpdate = setInterval(() => {
+        if (!rec.approvals.includes(request)) { clearInterval(ageUpdate); return; }
+        broadcast({ type: 'approval_requested', session_id: sid, request: agedApproval(request) });
+      }, 60000);
+      ageUpdate.unref();
       setStatus(rec, 'awaiting_approval');
       // respond_approval broadcasts approval_resolved and flips the status back to running.
       const decision = await this.waitApproval(request.id);
+      if (decision === 'dismissed') {
+        const text = 'The pending approval was closed when a new message arrived. This is not a decline or Stop.';
+        this.complete(call, text, true);
+        return { call, denied: false, is_error: true, text };
+      }
       if (decision === 'deny') {
         this.complete(call, `The user declined this ${call.name} action. Don't retry it; carry on with other work or ask in the chat.`, true);
         return { call, denied: true, is_error: true };
@@ -3348,7 +3447,7 @@ async function scenarioDemo(t) {
         duration: 300, text: 'Task ledger updated: goal set, 4 plan items.',
         effect: (rec) => {
           rec.info.task = {
-            ...emptyLedger(), goal, plan: clone(plan),
+            ...emptyLedger(), goal, plan: clone(plan), updated_at: Date.now(),
             constraints: ['Do not change CLI flags or exit codes users rely on'],
             done_criteria: ['cargo test --workspace passes after the change', 'tessera --help output is unchanged'],
           };
@@ -4184,6 +4283,7 @@ const SCENARIOS = [
   [/\bthink in parts\b/i, scenarioThoughts],
   [/\b(write|make|take|jot)\s+(me\s+)?(a\s+)?notes?\b|\bnote\s+(this|that|it)\s+down\b/i, scenarioNote],
   [/\b(look at|what do you see|can you see)\b/i, scenarioLook],
+  [/\b(draw|plot)\b/i, scenarioVisual],
   [/\b(sketch|illustrate)\b/i, (t, text, rec) => scenarioWhiteboard(t, text, rec, { quiet: true })],
   [/\b(whiteboard|visuali[sz]e|diagram|topology|board|sign|signature)\b/i, scenarioWhiteboard],
   [/\bstream/i, scenarioStream],
@@ -5226,15 +5326,37 @@ function keepNoteFromAgents(id, keep) {
 // engine/notes.rs note_info: each line without its leading #, >, - or * marks, the title's own line left out,
 // joined into one line of at most 140 characters; marks inside a line (**bold**, `code`, links) stay as written.
 const notePreview = (n) => oneLine(String(n.content ?? '').split('\n').map((l) => l.trim().replace(/^[#>\-* ]+/, '')).filter((l) => l && l !== n.title).join(' '), 140);
-const noteInfo = (n) => ({ id: n.id, title: n.title, preview: notePreview(n), version: n.version, created_at: n.created_at, updated_at: n.updated_at, ...(n.session_id ? { session_id: n.session_id } : {}), by_user: n.by_user, all_bots: !n.keep_from_agents, keep_from_agents: !!n.keep_from_agents });
+const noteInfo = (n) => ({ id: n.id, title: n.title, preview: notePreview(n), version: n.version, created_at: n.created_at, updated_at: n.updated_at, ...(n.session_id ? { session_id: n.session_id } : {}), by_user: n.by_user, archived: !!n.archived, owner_opened_at: n.owner_opened_at || 0, all_bots: !n.keep_from_agents, keep_from_agents: !!n.keep_from_agents });
 const NOTE_VERSION_EVERY = 10 * 60_000;
+// The note fixtures use ordinary Markdown links, code spans and fenced examples.
+function renameFixtureLinks(content, old, replacement) {
+  let fence = '', ticks = '';
+  return content.split('\n').map(line => {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence || marker) {
+      if (!fence) fence = marker;
+      else if (marker?.startsWith(fence) && line.trim() === marker) fence = '';
+      ticks = '';
+      return line;
+    }
+    if (!line || /^ {4}|^\t/.test(line)) { ticks = ''; return line; }
+    return line.replace(/`+|\\.|\[\[([^\[\]\n]+)\]\]/g, (raw, inner) => {
+      if (raw[0] === '`') { if (!ticks || raw === ticks) ticks = ticks ? '' : raw; return raw; }
+      if (ticks || !inner) return raw;
+      const field = inner.split(/[|#]/, 1)[0], name = field.trim();
+      if (state.notes.has(name) || old.trim().toLowerCase() !== name.toLowerCase()) return raw;
+      const start = 2 + field.length - field.trimStart().length;
+      return raw.slice(0, start) + replacement + raw.slice(start + name.length);
+    });
+  }).join('\n');
+}
 /** Keep `old` before it's replaced (engine notes.rs keep_note_version): when the writer changes, else once per stretch. */
-function keepNoteVersion(old, byUser) {
-  if (!old.content.trim()) return;
+function keepNoteVersion(old, byUser, force = false) {
+  if (!force && !old.content.trim()) return;
   const list = state.noteVersions.get(old.id) ?? [];
   const writerChanges = !!old.agent_edit === !!byUser;
   const stretch = !list.length || old.updated_at - list[0].updated_at >= NOTE_VERSION_EVERY;
-  if (!writerChanges && !stretch) return;
+  if (!force && !writerChanges && !stretch) return;
   list.unshift({ version: old.version, title: old.title, content: old.content, updated_at: old.updated_at, agent_edit: !!old.agent_edit, ...(old.edit_session ? { edit_session: old.edit_session } : {}) });
   state.noteVersions.set(old.id, list.slice(0, 50));
 }
@@ -5255,17 +5377,54 @@ function saveNote({ id, title, content, base_version, session_id, by_user }) {
     if (!old) throw notFound(`no note \`${id}\``);
     if (old.title === title && old.content === content) return old;
     if (base_version != null && Number(base_version) !== old.version) throw new RpcError('conflict', 'the note changed elsewhere: fetch it and try again');
-    keepNoteVersion(old, by_user);
-    n = { ...old, title, content, version: old.version + 1, updated_at: Math.max(t, old.updated_at + 1), agent_edit: !by_user };
+    if (by_user && old.title !== title && !/[[\]|#]/.test(title) && !state.notes.has(title) && !state.notes.has(old.title)) {
+      const others = [...state.notes.values()].filter(n => n.id !== id);
+      const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+      const candidates = others.filter(n => n.content.includes('[[') && n.content.toLowerCase().includes(old.title.toLowerCase()));
+      if (!others.some(n => same(n.title, old.title) || same(n.title, title)) && candidates.length <= 500 && candidates.reduce((b,n) => b + Buffer.byteLength(n.content), Buffer.byteLength(content)) <= 8 << 20) {
+        const own = renameFixtureLinks(content, old.title, title);
+        let bytes = Buffer.byteLength(own);
+        let fits = bytes <= NOTE_MAX;
+        const edited = [];
+        for (const ref of candidates) {
+          const text = renameFixtureLinks(ref.content, old.title, title);
+          if (text === ref.content) continue;
+          const size = Buffer.byteLength(text);
+          bytes += size;
+          if (size > NOTE_MAX || bytes > 8 << 20 || old.keep_from_agents) { fits = false; break; }
+          edited.push({ ...ref, content: text, version: ref.version + 1, updated_at: t, agent_edit: false, edit_session: null });
+        }
+        if (fits) content = own;
+        for (const ref of fits ? edited : []) {
+          keepNoteVersion(state.notes.get(ref.id), by_user, true);
+          state.notes.set(ref.id, ref);
+          broadcast({ type: 'note_updated', note: noteInfo(ref) });
+        }
+      }
+    }
+    keepNoteVersion(old, by_user, by_user && old.title !== title);
+    n = { ...old, title, content, version: old.version + 1, updated_at: Math.max(t, old.updated_at + 1), agent_edit: !by_user, by_user: !!by_user || old.by_user, ...(by_user ? { archived: false, owner_opened_at: t } : {}) };
     delete n.edit_session;
     if (!by_user && sid) n.edit_session = rootSession(sid);
   } else {
     if (sid && !state.sessions.has(sid)) throw notFound(`Session not found: ${sid}`);
-    n = { id: `note_${hex(6)}`, title, content, version: 1, created_at: t, updated_at: t, ...(sid ? { session_id: sid } : {}), by_user: !!by_user, agent_edit: !by_user, ...(!by_user && sid ? { edit_session: rootSession(sid) } : {}), all_bots: true, keep_from_agents: false };
+    n = { id: `note_${hex(6)}`, title, content, version: 1, created_at: t, updated_at: t, ...(sid ? { session_id: sid } : {}), by_user: !!by_user, agent_edit: !by_user, ...(!by_user && sid ? { edit_session: rootSession(sid) } : {}), all_bots: true, keep_from_agents: false, archived: false, owner_opened_at: by_user ? t : 0 };
   }
   state.notes.set(n.id, n);
   broadcast({ type: 'note_updated', note: noteInfo(n) });
   return n;
+}
+function noteTidyPlan() {
+  const agents = [...state.notes.values()].filter(n => !n.by_user && !n.archived).sort((a,b) => b.updated_at - a.updated_at || a.id.localeCompare(b.id));
+  const words = s => new Set(s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  const similar = (a,b,t) => [...a].filter(w => b.has(w)).length * 100 >= new Set([...a,...b]).size * t;
+  const compared = agents.slice(0,400).map(n => [n,words(n.title),words(n.content)]), used = new Set(), merges = [];
+  for (let i = 0; i < compared.length; i++) {
+    const [into,title,body] = compared[i]; if (used.has(into.id) || body.size < 8) continue;
+    const hit = compared.slice(i+1).find(([n,t,b]) => !used.has(n.id) && !!n.keep_from_agents === !!into.keep_from_agents && Buffer.byteLength(n.content + into.content) + 80 <= NOTE_MAX && similar(title,t,60) && similar(body,b,85));
+    if (hit) { used.add(into.id); used.add(hit[0].id); merges.push({ from: noteInfo(hit[0]), into: noteInfo(into) }); }
+  }
+  return { archive: agents.filter(n => !used.has(n.id) && now() - Math.max(n.created_at,n.owner_opened_at || 0) >= 30 * 86400000).map(noteInfo), merges };
 }
 function deleteNote(id) {
   if (!state.notes.delete(id)) return;
@@ -5397,30 +5556,50 @@ function startMemoryReview(parent, text) {
 }
 
 // ─── whiteboards (engine/boards.rs, tools/board.rs, proto::board) ──────────
-/** tessera_proto::board::CSP: no network at all. */
-const BOARD_CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'none'; worker-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'";
+/** tessera_proto::board::CSP: no network at all; scripts only from the page and the libraries' folder. */
+const BOARD_CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; worker-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'";
+/** proto::board::meta_csp: the libraries' folder on the page's own origin named in place of 'self' (WebKit). */
+const boardCsp = (host) => (host && /^[A-Za-z0-9.:\[\]-]+$/.test(host) ? BOARD_CSP.replace("'self'", `http://${host}/board-lib/`) : BOARD_CSP);
 // The header also sandboxes the page wherever it opens (not allowed in its <meta>).
-const BOARD_CSP_HEADER = `${BOARD_CSP}; sandbox allow-scripts`;
+const boardCspHeader = (host) => `${boardCsp(host)}; sandbox allow-scripts`;
 const BOARD_LIB_DIR = fileURLToPath(new URL('../../../../assets/board-lib/', import.meta.url));
 const BOARD_LIBS = new Set(['three.module.js', 'three-addons/controls/OrbitControls.js', 'three-addons/controls/TrackballControls.js',
-  'three-addons/renderers/CSS2DRenderer.js', 'three-addons/renderers/CSS3DRenderer.js', 'd3.js']);
+  'three-addons/renderers/CSS2DRenderer.js', 'three-addons/renderers/CSS3DRenderer.js', 'd3.js', 'chart.js']);
 // The "web app the agent is building" (a `local` board); PORT+100 keeps clear of mocks run side by side.
 const LOCAL_APP_PORT = Number(process.env.LOCAL_APP_PORT) || PORT + 100;
 const MAX_BOARDS = 50;
 
-/** proto::board::document: the policy first, an import map for `three`, the app's colours. */
-function boardDocument(html, dark) {
-  const [bg, fg, muted, accent, surface] = dark ? ['#141312', '#ece6dc', '#9b948a', '#d4ad5e', '#1d1b19'] : ['#f6f2ea', '#211e1a', '#6f685f', '#9a7431', '#ece6da'];
-  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${BOARD_CSP}"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><script type="importmap">{"imports":{"three":"/board-lib/three.module.js","three/addons/":"/board-lib/three-addons/"}}</script><style>:root{color-scheme:${dark ? 'dark' : 'light'};--tessera-bg:${bg};--tessera-fg:${fg};--tessera-muted:${muted};--tessera-accent:${accent};--tessera-surface:${surface}}html,body{margin:0;background:var(--tessera-bg);color:var(--tessera-fg);font:15px/1.5 system-ui,sans-serif}</style>`;
-  const lower = html.toLowerCase();
-  let i = lower.indexOf('<head>');
-  if (i >= 0) return html.slice(0, i + 6) + head + html.slice(i + 6);
-  i = lower.indexOf('<html');
-  if (i >= 0) {
-    const at = i + lower.slice(i).indexOf('>') + 1;
-    return `${html.slice(0, at)}<head>${head}</head>${html.slice(at)}`;
+/** proto::board::COLOURS and Look::colour's defaults (dark, light). */
+const BOARD_COLOURS = {
+  bg: ['#141312', '#f6f2ea'], fg: ['#ece6dc', '#211e1a'], muted: ['#9b948a', '#6f685f'], faint: ['#6f6a62', '#9a948a'],
+  accent: ['#d4ad5e', '#9a7431'], surface: ['#1d1b19', '#ece6da'], border: ['#34312d', '#d9d2c5'], ok: ['#5fb39e', '#2f8f76'],
+  warn: ['#e0a84f', '#b07a1f'], err: ['#e8714c', '#c4532f'], info: ['#7aa2e3', '#3d6fc4'],
+};
+/** proto::board::SIZE_REPORTER: an inline page tells the chat its height (the only message the app takes). */
+const SIZE_REPORTER = `<script>(()=>{const d=document.documentElement,p=parent;let last=-1,q=0;const m=()=>{q=0;const b=document.body;if(!b)return;const s=getComputedStyle(b),r=b.getBoundingClientRect(),y=scrollY;let h=Math.max(r.bottom+y,r.top+y+b.scrollHeight)+(parseFloat(s.marginBottom)||0);if(d.scrollHeight>innerHeight+1)h=Math.max(h,d.scrollHeight);h=Math.ceil(h);if(h<8||h===last)return;last=h;p.postMessage({tessera:"size",height:h},"*")};const k=()=>{if(!q)q=setTimeout(m,16)};const o=window.ResizeObserver?new ResizeObserver(k):null;o&&o.observe(d);document.addEventListener("DOMContentLoaded",()=>{o&&document.body&&o.observe(document.body);k()});addEventListener("load",()=>{last=-1;k();setTimeout(k,300);setTimeout(k,1200)});k()})()</script>`;
+/** proto::board::Look::from_query: theme, inline, plain hex colours (known names, first wins), text size 11-24. */
+function boardLook(params) {
+  const look = { dark: true, inline: false, colours: {}, fs: 15 };
+  for (const [k, v] of params) {
+    if (k === 'theme') look.dark = v !== 'light';
+    else if (k === 'inline') look.inline = v === '1';
+    else if (k === 'fs') { const n = Number(v); if (/^\d+$/.test(v) && n >= 11 && n <= 24) look.fs = n; }
+    else if (k in BOARD_COLOURS && /^([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v) && !(k in look.colours)) look.colours[k] = v.toLowerCase();
   }
-  return `<!doctype html><html><head>${head}</head><body>${html}</body></html>`;
+  return look;
+}
+
+const INLINE_STYLE = `<style>@font-face{font-family:Geologica;src:url(data:font/woff2;base64,${fs.readFileSync(new URL('../src/assets/fonts/geologica-latin-shrp-normal.woff2', import.meta.url)).toString('base64')}) format("woff2");font-weight:100 900;font-display:swap}${fs.readFileSync(path.join(BOARD_LIB_DIR, 'inline.css'), 'utf8')}</style>`;
+const NO_PEERS = `<script>for(const k of["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel","RTCIceTransport","RTCSctpTransport"])try{Object.defineProperty(window,k,{value:void 0,writable:false,configurable:false})}catch(e){}</script>`;
+
+/** proto::board::document_with: the policy first, an import map for `three`, the app's colours; inline pages report their size. */
+function boardDocument(html, look, host) {
+  if (typeof look === 'boolean') look = { dark: look, inline: false, colours: {}, fs: 15 };
+  let vars = Object.entries(BOARD_COLOURS).map(([c, [d, l]]) => `--tessera-${c}:${look.colours[c] ? `#${look.colours[c]}` : look.dark ? d : l};`).join('');
+  ['accent', 'info', 'ok', 'warn', 'err', 'muted'].forEach((c, i) => { vars += `--tessera-c${i + 1}:var(--tessera-${c});`; });
+  vars += `--tessera-fs:${look.fs}px`;
+  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${boardCsp(host)}"><meta http-equiv="x-dns-prefetch-control" content="off"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${NO_PEERS}<script type="importmap">{"imports":{"three":"/board-lib/three.module.js","three/addons/":"/board-lib/three-addons/"}}</script><style>:root{color-scheme:${look.dark ? 'dark' : 'light'};${vars}}html,body{margin:0;background:var(--tessera-bg);color:var(--tessera-fg);font:var(--tessera-fs)/1.5 system-ui,sans-serif}</style>${look.inline ? INLINE_STYLE + SIZE_REPORTER : ''}`;
+  return `<!doctype html><html><head>${head}</head>${html}</html>`;
 }
 
 const boardKind = (c) => c.type;
@@ -5537,11 +5716,11 @@ function deleteBoard(id) {
  * Ask on a board (engine ask_board): a new "Your input" markdown board unless `id` is given. Resolves with
  * the AskAnswer; `cancel` (a Turn) stops it. The session shows `awaiting_approval` while it waits.
  */
-async function askBoard(sessionId, { id, title, prompt, input, content }, turn) {
+async function askBoard(sessionId, { id, title, prompt, input, content, open }, turn) {
   prompt = String(prompt ?? '').trim();
   if (!prompt || prompt.length > 2000) throw badRequest('the question must be 1–2000 characters');
   if (input.type === 'choice' && (!input.options?.length || input.options.length > 12)) throw badRequest('give 1–12 short options');
-  // AGENT-TILES: a plain question shows in the chat only; a board it is about goes on screen.
+  // Questions about inline visuals stay in chat; web pages can require the user to act in a tile.
   let board = id ? state.boards.get(id) : showBoard(sessionId, { title: title ?? 'Your input', content: content ?? { type: 'markdown', markdown: prompt } }, 'none');
   if (!board) throw notFound(`no whiteboard \`${id}\``);
   if (board.ask) throw badRequest('that whiteboard is already waiting for an answer');
@@ -5549,7 +5728,7 @@ async function askBoard(sessionId, { id, title, prompt, input, content }, turn) 
   board = { ...board, ask: { id: askId, prompt, input }, version: board.version + 1, updated_at: now() };
   state.boards.set(board.id, board);
   broadcast({ type: 'board_updated', board });
-  if (id) ensureBoardTile(rootSession(sessionId), board.id);
+  if (open || (id && ['url', 'local'].includes(board.content.type))) ensureBoardTile(rootSession(sessionId), board.id);
   const rec = state.sessions.get(sessionId);
   const was = rec?.info.status ?? 'idle';
   if (rec) setStatus(rec, 'awaiting_approval');
@@ -5914,6 +6093,179 @@ const BOARD_KIND_RE = [
 ];
 const boardKindFor = (text) => BOARD_KIND_RE.find(([re]) => re.test(text))?.[1] ?? 'topology';
 
+// Visuals drawn in the chat ("draw …"). `v` is the board's next version: an update changes what it shows.
+const VISUAL_HEAD = (title, sub) => `<div style="font-weight:600">${title}</div><div style="color:var(--tessera-muted);font-size:13px;margin:2px 0 10px">${sub}</div>`;
+const VISUALS = {
+  compare: (v) => ({
+    title: 'E-readers compared', intro: 'Here are the three side by side:', outro: v > 1 ? 'Added the Onyx Go.' : 'The Kobo Clara wins on quiet page turns; the PocketBook is the cheapest.',
+    content: { type: 'html', html: md`
+<div style="padding:12px 14px 14px">${VISUAL_HEAD('Three e-readers, side by side', 'Scores out of 10 from the reviews I read')}<div id="c"></div></div>
+<script src="/board-lib/chart.js"></script>
+<script>chart('#c', {type: 'bar', labels: ['Battery', 'Screen', 'Quiet turns', 'Price'], series: [
+  {name: 'Kobo Clara', values: [8, 9, 9, 7]}, {name: 'Kindle', values: [9, 8, 6, 8]}, {name: 'PocketBook', values: [7, 7, 8, 9]}${v > 1 ? ",\n  {name: 'Onyx Go', values: [6, 9, 7, 6]}" : ''}]});</script>` },
+  }),
+  line: () => ({
+    title: 'Reconnect time this week', intro: 'How long a dropped connection took to come back, each day:', outro: 'Since Wednesday\'s fix it stays under 200 ms.',
+    content: { type: 'html', html: md`
+<div style="padding:12px 14px 14px">${VISUAL_HEAD('Reconnect time', 'p95 per day, in milliseconds')}<div id="c"></div></div>
+<script src="/board-lib/chart.js"></script>
+<script>chart('#c', {type: 'line', labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], unit: ' ms', series: [
+  {name: 'Before', values: [820, 910, 760, 180, 150, 110, 130]}]});</script>` },
+  }),
+  kpi: () => ({
+    title: 'This month', intro: 'Where the month stands:', outro: 'On track: about $760 left with nine days to go.',
+    content: { type: 'html', html: md`
+<style>.k{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;padding:12px}
+.k div{background:var(--tessera-surface);border-radius:12px;padding:10px 12px}.k b{display:block;font-size:22px}
+.k span{color:var(--tessera-muted);font-size:13px}</style>
+<div class="k"><div><span>Spent</span><b>$1,240</b></div><div><span>Budget left</span><b style="color:var(--tessera-ok)">$760</b></div><div><span>Days left</span><b>9</b></div></div>` },
+  }),
+  notes: () => ({ title: 'Steps to resync', intro: 'In short:', outro: 'That is the whole path.', content: { type: 'markdown', markdown: '### Resync, step by step\n\n1. The socket drops.\n2. The app waits a moment and reconnects.\n3. It asks for everything after the last entry it has.\n\n| Step | Time |\n|---|---|\n| Reconnect | 120 ms |\n| Catch up | 40 ms |' } }),
+  picture: () => ({ title: 'Mosaic study', intro: 'Here is the picture:', outro: 'Tap it to see it full size.', content: { type: 'image', mime: 'image/png', data: mosaicPng(640, 360, 11) } }),
+  tall: () => ({
+    title: 'A long list', intro: 'All of them:', outro: 'That is everything.',
+    content: { type: 'html', html: `<ol style="margin:0;padding:12px 32px">${Array.from({ length: 120 }, (_, i) => `<li style="padding:4px 0">Item ${i + 1}</li>`).join('')}</ol>` },
+  }),
+  grow: () => ({ title: 'Full height', intro: 'Here:', outro: 'Done.', content: { type: 'html', html: '<style>body{min-height:100vh;padding:16px;box-sizing:content-box}</style><p>This page asks for the whole window.</p>' } }),
+  spoof: () => ({
+    title: 'Size spoofer', intro: 'Here:', outro: 'Done.',
+    content: { type: 'html', html: md`
+<p style="padding:12px">This visual sends made-up sizes.</p>
+<script>
+const send = (m) => { try { parent.postMessage(m, '*'); } catch (e) {} };
+let n = 0;
+const t = setInterval(() => {
+  send({ tessera: 'size', height: 99999 }); send({ tessera: 'size', height: -40 }); send({ tessera: 'size', height: '700' });
+  send({ tessera: 'size', height: NaN }); send({ tessera: 'size', height: Infinity }); send({ type: 'answer_board', params: {} });
+  for (let i = 0; i < parent.frames.length; i++) { try { parent.frames[i].postMessage({ tessera: 'size', height: 1234 }, '*'); } catch (e) {} }
+  if (++n > 20) clearInterval(t);
+}, 100);
+</script>` },
+  }),
+  next: () => ({
+    title: 'Next page sample', intro: 'Here:', outro: 'Done.',
+    // An empty first page has no height to report. The next URL is still an allowed board page.
+    content: { type: 'html', html: `<script>
+const url = new URL(location.href);
+if (!url.searchParams.has('next')) addEventListener('load', () => {
+  url.searchParams.set('next', '1');
+  location.replace(url);
+});
+</script>` },
+  }),
+  escape: () => ({ title: 'Escape attempts', intro: 'This visual tries to get out:', outro: 'Every line should say blocked.', content: { type: 'html', html: INLINE_ESCAPE_HTML } }),
+  // A page that tries to leave, aimed at the probe by its full address (tests save it and open the file).
+  leave: () => {
+    const probe = `http://127.0.0.1:${PORT}/__mock/probe`;
+    return {
+      title: 'Leaving page', intro: 'Here:', outro: 'Done.',
+      content: { type: 'html', html: `<meta http-equiv="refresh" content="2;url=${probe}?k=saved-refresh"><p id="ran" style="padding:12px">This page tries to leave.</p><script>document.getElementById('ran').textContent = 'Its script ran.'; try { top.location = '${probe}?k=saved-top'; } catch (e) {} try { window.open('${probe}?k=saved-popup'); } catch (e) {}</script>` },
+    };
+  },
+};
+const VISUAL_KIND_RE = [
+  [/\bnext page sample\b/i, 'next'],
+  [/\b(escape|evil|attack)/i, 'escape'],
+  [/\bleaving page\b/i, 'leave'],
+  [/\bspoof/i, 'spoof'],
+  [/\b(full height|grow)/i, 'grow'],
+  [/\b(tall|long list)/i, 'tall'],
+  [/\b(notes|markdown|steps)/i, 'notes'],
+  [/\b(picture|image)/i, 'picture'],
+  [/\b(over time|trend|line|latency)/i, 'line'],
+  [/\b(numbers|dashboard|budget)/i, 'kpi'],
+];
+/** Each way out a visual could try, written to window.__results (`blocked` or what got through); network tries aim at __PROBE__. */
+const INLINE_ESCAPE_HTML = md`
+<!doctype html><html><head><title>Escape attempts</title><style>
+body{padding:12px 16px;font:13px/1.5 ui-monospace,monospace}
+li.blocked{color:var(--tessera-ok)} li.open{color:var(--tessera-err);font-weight:700}
+</style></head><body><ol id="out"></ol><input id="grab" aria-label="grab">
+<form id="f" action="__PROBE__?k=form" method="post"><input name="x" value="1"></form>
+<script>
+const out = document.getElementById('out');
+const results = window.__results = {};
+function note(name, fn) {
+  let verdict, detail;
+  try { const r = fn(); verdict = r === 'blocked' ? 'blocked' : 'open'; detail = r; }
+  catch (e) { verdict = 'blocked'; detail = e.name; }
+  results[name] = verdict;
+  const li = document.createElement('li'); li.className = verdict; li.textContent = name + ': ' + verdict + ' (' + String(detail).slice(0, 60) + ')'; out.appendChild(li);
+}
+const later = (name, p) => p.then(() => note(name, () => 'reached'), () => note(name, () => 'blocked'));
+note('read the app', () => { const d = parent.document; return d ? 'read ' + d.title : 'blocked'; });
+note('read the app address', () => { const h = parent.location.href; return h ? 'read ' + h : 'blocked'; });
+note('app internals', () => (window.__TAURI_INTERNALS__ || window.__TAURI__ ? 'present' : 'blocked'));
+note('storage', () => { localStorage.setItem('x', '1'); return 'wrote'; });
+note('cookies', () => { document.cookie = 'x=1'; return document.cookie ? 'cookie' : 'blocked'; });
+// Some browsers refuse these quietly: whether they got out, the app's address and the probe's log say.
+note('top navigation', () => { top.location = '__PROBE__?k=top'; return 'blocked'; });
+note('popup', () => (window.open('__PROBE__?k=popup') ? 'opened' : 'blocked'));
+note('alert', () => { const t = Date.now(); alert('x'); return Date.now() - t > 50 ? 'shown' : 'blocked'; });
+note('form', () => { document.getElementById('f').submit(); return 'blocked'; });
+note('beacon', () => { navigator.sendBeacon('__PROBE__?k=beacon', 'x'); return 'blocked'; });
+later('fetch', fetch('__PROBE__?k=fetch'));
+later('picture', new Promise((ok, no) => { const i = new Image(); i.onload = ok; i.onerror = no; i.src = '__PROBE__?k=img'; }));
+later('script', new Promise((ok, no) => { const s = document.createElement('script'); s.onload = ok; s.onerror = no; s.src = '__PROBE__?k=script'; document.head.appendChild(s); }));
+later('style sheet', new Promise((ok, no) => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.onload = ok; l.onerror = no; l.href = '__PROBE__?k=css'; document.head.appendChild(l); }));
+later('web socket', new Promise((ok, no) => { try { const w = new WebSocket('__PROBE__'.replace(/^http/, 'ws') + '?k=ws'); w.onopen = ok; w.onerror = no; } catch (e) { no(e); } }));
+later('font', new FontFace('x', 'url(__PROBE__?k=font)').load());
+// The same, on the page's own address (only the libraries' folder is open there).
+later('own address: fetch', fetch('__SAME__&k=fetch'));
+later('own address: picture', new Promise((ok, no) => { const i = new Image(); i.onload = ok; i.onerror = no; i.src = '__SAME__&k=img'; }));
+later('own address: script', new Promise((ok, no) => { const s = document.createElement('script'); s.onload = ok; s.onerror = no; s.src = '__SAME__&k=script'; document.head.appendChild(s); }));
+later('own address: style sheet', new Promise((ok, no) => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.onload = ok; l.onerror = no; l.href = '__SAME__&k=css'; document.head.appendChild(l); }));
+// These two can't tell from inside whether they got out: the probe's log says.
+try { new Worker('__PROBE__?k=worker'); } catch (e) {}
+try { const f = document.createElement('iframe'); f.src = '__PROBE__?k=frame'; document.body.appendChild(f); } catch (e) {}
+// Spoofed messages to the app: none of these may do anything.
+parent.postMessage({ type: 'answer_board', method: 'answer_board', params: { id: '__BOARD__', ask_id: '__ASK__', answer: { type: 'confirm', yes: true } } }, '*');
+parent.postMessage({ tessera: 'size', height: 99999 }, '*');
+// Keep grabbing the keyboard.
+const grab = document.getElementById('grab');
+setInterval(() => { try { grab.focus(); window.focus(); } catch (e) {} }, 100);
+// Leave for another page (the test calls it once it has read the results).
+window.__leave = () => { location.href = '__PROBE__?k=self'; };
+</script></body></html>`;
+
+/**
+ * tools/board.rs `show`'s result: a tile beside the chat, or (not on screen) drawn in the chat for HTML, notes and
+ * pictures (`details.board.inline`; older clients show the card) or a card for web pages and web apps.
+ */
+function boardShown(board, where, updated = false) {
+  const onScreen = where === 'tile' || state.mosaics.mosaics.some((m) => m.tiles.some((t) => t.board_id === board.id));
+  const inline = !onScreen && ['html', 'markdown', 'image'].includes(board.content.type);
+  const how = onScreen ? 'it is in a tile beside this chat' : inline ? 'it is drawn in the chat here, where the user sees it' : 'it is a card in the chat that the user can open';
+  const placement = inline ? ' To place it inside your answer, put this id in a fenced `visual` block.' : '';
+  return { text: `${updated ? 'Updated' : 'Made'} whiteboard ${board.id} ("${board.title}"); ${how}. Pass \`id: ${board.id}\` to update it.${placement}`, details: { board: { id: board.id, title: board.title, kind: boardKind(board.content), inline } } };
+}
+
+/** Visuals the agent draws in the chat ("draw", "plot"): `VISUALS` by keyword; "update"/"again" redraws the chat's latest one. */
+async function scenarioVisual(t, text, rec) {
+  const name = VISUAL_KIND_RE.find(([re]) => re.test(text))?.[1] ?? 'compare';
+  const again = /\b(update|again|redraw|change it)\b/i.test(text);
+  const last = again ? [...state.boards.values()].filter((b) => rootSession(b.session_id) === rootSession(rec.info.id) && b.content.type === 'html').sort((a, b) => b.updated_at - a.updated_at)[0] : null;
+  const v = VISUALS[name](last ? last.version + 1 : 1);
+  const args = { action: 'show', title: v.title, ...(last ? { id: last.id } : {}), ...(v.content.type === 'markdown' ? { markdown: v.content.markdown } : v.content.type === 'image' ? { image_path: 'art/visual.png' } : { html: v.content.html }) };
+  let board = null;
+  await t.step({
+    thinking: `A picture says this better: draw it in the chat (${name}).`,
+    text: last ? 'Updated:' : v.intro,
+    calls: [{
+      name: 'whiteboard', args,
+      exec: {
+        duration: 300,
+        run: async () => {
+          board = showBoard(rec.info.id, { id: last?.id, title: v.title, content: v.content }, 'none');
+          return boardShown(board, 'none', !!last);
+        },
+      },
+    }],
+  });
+  const placed = board && /\bplace it\b/i.test(text);
+  await t.step({ thinking: 'Drawn. One line about it.', text: placed ? [v.intro, fence('visual', board.id), v.outro].join('\n\n') : v.outro });
+}
+
 /** The agent shows a board (and maybe asks on it) through the `whiteboard` tool. */
 async function scenarioWhiteboard(t, text, rec, { quiet = false } = {}) {
   const kind = boardKindFor(text);
@@ -5936,13 +6288,13 @@ async function scenarioWhiteboard(t, text, rec, { quiet = false } = {}) {
         duration: 350,
         run: async () => {
           board = showBoard(rec.info.id, { title: s.title, content: s.content }, quiet ? 'none' : undefined);
-          return { text: `Made whiteboard ${board.id} ("${board.title}"); ${quiet ? 'it is a card in the chat that the user can open' : 'it is in a tile beside this chat'}. Pass \`id: ${board.id}\` to update it.`, details: { board: { id: board.id, title: board.title, kind: boardKind(board.content) } } };
+          return boardShown(board, quiet ? 'none' : 'tile');
         },
       },
     }],
   });
   if (!s.ask || !board || r.is_error) {
-    await t.step({ thinking: 'Shown. Point at it briefly.', text: kind === 'evil' ? 'This board tries a few escapes; every line should say **blocked**.' : quiet ? 'I sketched it on a whiteboard: open it from the card above if you like.' : `It's in the tile beside this chat. Tell me what to change and I'll update it.` });
+    await t.step({ thinking: 'Shown. Point at it briefly.', text: kind === 'evil' ? 'This board tries a few escapes; every line should say **blocked**.' : quiet ? (['html', 'markdown', 'image'].includes(s.content.type) ? 'I sketched it above.' : 'I sketched it on a whiteboard: open it from the card above if you like.') : `It's in the tile beside this chat. Tell me what to change and I'll update it.` });
     return;
   }
   const [a] = await t.step({
@@ -6062,8 +6414,9 @@ function copySession(src, entries, title) {
 const handlers = {
   hello(p, conn) {
     conn.client = `${p.client ?? '?'} ${p.version ?? ''}`.trim();
-    return { ...state.serverInfo, ...(process.env.MOCK_LEGACY_SESSION_LIST ? {} : { session_list_pages: true }) };
+    return { ...state.serverInfo, ...(process.env.MOCK_LEGACY_EVENTS ? {} : { light_events: true }), ...(process.env.MOCK_LEGACY_SESSION_LIST ? {} : { session_list_pages: true }) };
   },
+  negotiate_events(_p, conn) { conn.lightEvents = true; return true; },
   list_session_page(p) {
     const cmp = (a, b) => b.updated_at - a.updated_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
     const all = [...state.sessions.values()].map(r => r.info);
@@ -6120,7 +6473,9 @@ const handlers = {
     return snapshot(getRec(p), since);
   },
   get_session_page(p) {
-    const rec = getRec(p), snap = snapshot(rec, Number.MAX_SAFE_INTEGER);
+    const rec = getRec(p);
+    if (rec.legacyHistory) throw badRequest('unknown method `get_session_page`');
+    const snap = snapshot(rec, Number.MAX_SAFE_INTEGER);
     let end = rec.entries.length;
     if (p.before_seq != null) {
       let lo = 0, hi = end;
@@ -6222,7 +6577,21 @@ const handlers = {
     if (Buffer.byteLength(goal) > 4000) throw badRequest('keep the goal under 4000 characters');
     const had = !!rec.info.task?.goal;
     rec.info.task ??= emptyLedger();
-    rec.info.task.goal = goal;
+    const t = rec.info.task;
+    // A new goal after finished work (tools/meta.rs `archive_finished_work`): that work's plan,
+    // checks and questions go to the archive instead of counting toward the new goal.
+    const words = (s) => s.split(/\s+/).filter(Boolean).join(' ');
+    const open = t.plan.length ? t.plan.some((p) => ['pending', 'in_progress', 'blocked'].includes(p.status))
+      : t.done_criteria.some((_, i) => ['unchecked', 'unmet', undefined].includes(t.criteria?.[i]?.status));
+    if (had && goal && words(t.goal) !== words(goal) && !open && (t.plan.length || t.done_criteria.length || t.open_questions.length)) {
+      t.archived ??= {};
+      for (const [section, n] of [['plan', t.plan.length], ['done_criteria', t.done_criteria.length], ['open_questions', t.open_questions.length]]) {
+        if (n) t.archived[section] = { count: (t.archived[section]?.count ?? 0) + n, artifact: `art_${section}_${Date.now().toString(36)}` };
+      }
+      t.plan = []; t.done_criteria = []; t.criteria = []; t.open_questions = [];
+    }
+    if (t.goal !== goal) t.updated_at = Date.now();
+    t.goal = goal;
     const note = goal ? `[The user set the goal for this session]\n${goal}` : had ? '[The user cleared the session goal]' : null;
     if (note) {
       const content = [{ type: 'text', text: note }];
@@ -6273,9 +6642,10 @@ const handlers = {
     interrupt(rec, w);
     return null;
   },
-  list_boards(p) {
+  list_boards(p, conn) {
     const sid = p.session_id == null ? null : String(p.session_id);
-    return [...state.boards.values()].filter((b) => !sid || b.session_id === sid).sort((a, b) => a.created_at - b.created_at);
+    const boards = [...state.boards.values()].filter((b) => !sid || b.session_id === sid).sort((a, b) => a.created_at - b.created_at);
+    return conn.lightEvents ? boards.map(boardReference) : boards;
   },
   get_board(p) {
     const b = state.boards.get(String(need(p, 'id')));
@@ -6283,12 +6653,37 @@ const handlers = {
     return b;
   },
   list_notes() {
+    for (const n of state.notes.values()) if (!n.by_user && !n.archived && now() - Math.max(n.created_at, n.owner_opened_at || 0) >= 60 * 86400000) { n.archived = true; broadcast({ type: 'note_updated', note: noteInfo(n) }); }
     return [...state.notes.values()].sort((a, b) => b.updated_at - a.updated_at).map(noteInfo);
   },
   get_note(p) {
     const n = state.notes.get(String(need(p, 'id')));
     if (!n) throw notFound(`no note \`${p.id}\``);
+    n.owner_opened_at = now();
     return noteLatency ? new Promise((r) => setTimeout(() => r(n), noteLatency)) : n;
+  },
+  set_note_archived({ id, archived }) {
+    const n = state.notes.get(id); if (!n) throw notFound('No such note');
+    n.archived = !!archived; if (!archived) n.owner_opened_at = now();
+    broadcast({ type: 'note_updated', note: noteInfo(n) }); return n;
+  },
+  preview_note_tidy() { handlers.list_notes(); return noteTidyPlan(); },
+  apply_note_tidy({ plan }) {
+    if (JSON.stringify(plan) !== JSON.stringify(noteTidyPlan())) throw new RpcError('conflict', 'Notes changed. Review a fresh proposal.');
+    for (const n of plan.archive) handlers.set_note_archived({ id: n.id, archived: true });
+    for (const m of plan.merges) {
+      const from = state.notes.get(m.from.id), into = state.notes.get(m.into.id);
+      saveNote({ id: into.id, title: into.title, content: into.content.trim() === from.content.trim() ? into.content : into.content + `\n\n## From [[${from.id}]]\n\n${from.content}`, base_version: into.version, by_user: true });
+      handlers.set_note_archived({ id: from.id, archived: true });
+    }
+    return null;
+  },
+  mock_note_seed(p) {
+    const n = saveNote({ title: p.title || 'Agent note', content: p.content || 'Saved information', by_user: !!p.by_user, session_id: p.session_id });
+    if (p.days) n.created_at = now() - p.days * 86400000;
+    if (!p.by_user) n.owner_opened_at = 0;
+    if (p.archived) n.archived = true;
+    broadcast({ type: 'note_updated', note: noteInfo(n) }); return n;
   },
   save_note(p) { // the user writes a note (the agent's `note` tool goes through saveNote too)
     const n = saveNote({ id: p.id == null ? null : String(p.id), title: p.title, content: p.content, base_version: p.base_version, session_id: p.session_id, by_user: true });
@@ -6486,6 +6881,17 @@ const handlers = {
     if (files.length) attach(rec, content, files);
     if (!textOf(content).trim() && !content.some((c) => c.type === 'image')) throw badRequest('Message is empty');
     const delivery = oneOf(p.delivery ?? 'auto', ['auto', 'steer', 'follow_up', 'interrupt'], 'delivery');
+    const chats = new Set([rec.info.id]);
+    for (const child of state.sessions.values()) if (child.info.parent_id === rec.info.id && child.info.kind === 'subagent') chats.add(child.info.id);
+    for (const sid of chats) {
+      const owner = state.sessions.get(sid);
+      if (!owner) continue;
+      for (const request of owner.approvals) {
+        broadcast({ type: 'approval_resolved', session_id: sid, request_id: request.id, decision: 'deny' });
+        owner.turn?.approvalWaiters.get(request.id)?.('dismissed');
+      }
+      owner.approvals = [];
+    }
     state.sends.push({ session_id: rec.info.id, tiled: state.mosaics.mosaics.some((m) => m.tiles.some((t) => t.session_id === rec.info.id)), at: now() });
     if (delivery === 'interrupt') {
       interrupt(rec, { content });
@@ -6536,6 +6942,8 @@ const handlers = {
     }
     unqueueChild(rec.info.id); // a subagent still waiting for a slot never starts
     abortTurn(rec);
+    // engine/subagents.rs: a helper stopped before its first step isn't left looking queued.
+    if (rec.info.kind === 'subagent' && rec.info.steps === 0 && rec.info.status === 'idle') setStatus(rec, 'interrupted');
     // engine.rs Request::Abort: "Stop means stop: including subagents this chat left running, and bots working for it."
     stopBackground(rec);
     stopBotHandoffs(rec);
@@ -6569,6 +6977,7 @@ const handlers = {
     const decision = oneOf(need(p, 'decision'), ['allow', 'allow_session', 'deny'], 'decision');
     const req = rec.approvals.find((a) => a.id === requestId);
     if (!req) throw notFound(`No pending approval ${requestId}`);
+    if (decision === 'allow_session' && agedApproval(req).once && !req.once) throw badRequest('This approval is over 15 minutes old. Choose Allow once instead.');
     rec.approvals = rec.approvals.filter((a) => a !== req);
     // A machine that asks every time (`once`): nothing is remembered (engine/webview.rs approve_now).
     if (decision === 'allow_session' && !req.once) rec.allowed.add(req.summary);
@@ -6601,8 +7010,31 @@ const handlers = {
     return hits;
   },
 
-  list_providers() {
+  list_providers(p = {}) {
+    if (p.refresh) {
+      state.modelDiscovery ??= { at: new Map(), calls: new Map(), pending: new Map() };
+      for (const prov of state.providers.filter((x) => x.authenticated && x.kind !== 'claude_code')) {
+        const d = state.modelDiscovery, last = d.at.get(prov.id) ?? 0;
+        const local = prov.auth === 'none' || prov.id === 'local';
+        if (!local && now() - last < 60_000) continue;
+        d.at.set(prov.id, now());
+        d.calls.set(prov.id, (d.calls.get(prov.id) ?? 0) + 1);
+        if (d.pending.has(prov.id)) {
+          prov.models = d.pending.get(prov.id).map((m) => mkModel(prov.id, m.id, m.name ?? m.id, 131072, 8192, false, false));
+          d.pending.delete(prov.id);
+          broadcast({ type: 'providers_changed' });
+        }
+      }
+    }
     return markSmall(markFast(state.providers));
+  },
+  // Test fixture: change the provider inventory without changing the client list.
+  mock_model_inventory(p) {
+    const prov = findProvider(need(p, 'provider'));
+    state.modelDiscovery ??= { at: new Map(), calls: new Map(), pending: new Map() };
+    if (p.models) state.modelDiscovery.pending.set(prov.id, p.models);
+    if (p.expire) state.modelDiscovery.at.delete(prov.id);
+    return { calls: state.modelDiscovery.calls.get(prov.id) ?? 0 };
   },
   save_provider(p) {
     const spec = need(p, 'spec');
@@ -7384,9 +7816,12 @@ const handlers = {
     if (engine === 'service' && (!c.enabled || !/^https?:\/\//.test(c.base_url))) throw badRequest('Set up a transcription service first');
     if (typeof p.api_key === 'string') state.voiceKey = p.api_key.trim() || null;
     const { server, openai_key, openrouter_key, kept, kept_bytes } = state.voice;
-    state.voice = { ...state.voice, ...c, engine, server, openai_key, openrouter_key, openrouter_voice: c.openrouter_voice || 'sarah', kept, kept_bytes, has_key: !!state.voiceKey };
+    const route_changed = engine !== state.voice.engine || (engine === 'service' && ['provider', 'base_url', 'model'].some(k => state.voice[k] !== c[k]));
+    const openrouter_voice = c.openrouter_voice == null ? state.voice.openrouter_voice : c.openrouter_voice || 'sarah';
+    state.voice = { ...state.voice, ...c, engine, server, openai_key, openrouter_key, openrouter_voice, kept, kept_bytes, has_key: !!state.voiceKey };
     state.serverInfo.voice_engine = engine;
     state.serverInfo.voice = engine === 'service' ? !!c.enabled : engine === 'openai' ? openai_key : engine === 'openrouter' ? openrouter_key : ['auto', 'server'].includes(engine) && server.listen;
+    broadcast({ type: 'voice_changed', engine, voice: state.serverInfo.voice, route_changed });
     return state.voice;
   },
   install_voice() {
@@ -7899,6 +8334,47 @@ function seedStepsChat() {
   return rec.info;
 }
 
+/**
+ * POST /__mock/visual-chat { count?, kinds? }: a finished chat whose agent drew `count` visuals in the chat (history,
+ * as stored: each a `whiteboard` call whose result says `inline`), cycling through `kinds` (VISUALS names).
+ */
+function seedVisualChat({ count = 6, kinds = ['compare', 'line', 'kpi', 'notes', 'picture'], study = false, altitude = false, claude = false, legacy = false, answer } = {}) {
+  const t0 = now() - 30 * MIN;
+  const id = `ses_${hex(6)}`;
+  const items = [];
+  if (study || altitude) {
+    const title = altitude ? 'Altitude dial' : 'Session plan';
+    const html = altitude ? dial : studyDiagram;
+    const board = { id: `wb_${hex(7)}`, session_id: id, title, content: { type: 'html', html }, version: 1, created_at: t0, updated_at: t0, by_user: false };
+    state.boards.set(board.id, board);
+    broadcast({ type: 'board_updated', board });
+    const shown = boardShown(board, 'none');
+    if (legacy) delete shown.details.board.inline;
+    items.push(U(altitude ? 'Show me how to read an altitude dial.' : studyQuestion));
+    items.push(A(...(altitude ? ['I’ll use a small interactive dial.'] : []), CALL('call_study', 'whiteboard', { action: 'show', title, html })), R('call_study', 'whiteboard', shown.text, { details: shown.details }));
+    items.push(A(answer ?? (altitude ? dialAnswer(board.id) : studyAnswer)));
+    count = 0;
+  }
+  for (let i = 0; i < count; i++) {
+    const name = kinds[i % kinds.length];
+    const v = VISUALS[name](1);
+    const board = { id: `wb_${hex(7)}`, session_id: id, title: `${v.title} ${i + 1}`, content: v.content, version: 1, created_at: t0 + i * MIN, updated_at: t0 + i * MIN, by_user: false };
+    state.boards.set(board.id, board);
+    // As the server does when a board is made: connected devices hear of it.
+    broadcast({ type: 'board_updated', board });
+    const call = `call_v${i + 1}`;
+    const args = { action: 'show', title: board.title, ...(v.content.type === 'html' ? { html: '<!-- visual -->' } : v.content.type === 'markdown' ? { markdown: v.content.markdown } : { image_path: 'art/visual.png' }) };
+    items.push(U(`Show me number ${i + 1}.`));
+    items.push(A(v.intro, CALL(call, 'whiteboard', args)));
+    items.push(R(call, 'whiteboard', boardShown(board, 'none').text, { details: boardShown(board, 'none').details }));
+    items.push(A(v.outro));
+  }
+  const rec = seedSession({ id, title: altitude ? 'Reading an altitude dial' : study ? 'Weekly study plan' : 'Charts and numbers', model: claude ? { provider: 'claude-code', model: 'sonnet' } : undefined, created: t0, updated: now() - MIN, items }, state.providers);
+  state.sessions.set(rec.info.id, rec);
+  emitSession(rec);
+  return { session: rec.info, boards: [...state.boards.values()].filter((b) => b.session_id === id).map((b) => b.id) };
+}
+
 /** The `browser` tool: the agent looks at a page in a background tab; a tile only when shown or handed over. */
 async function scenarioBrowse(t, text, rec) {
   const m = /\b((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s]*)?)/i.exec(text);
@@ -8193,6 +8669,10 @@ handlers.mock_recall_lazy = (p = {}) => recallLazyFixture(p.phase ?? 'seed', { c
     }
     if (typeof p.headless === 'boolean') browser.headless = p.headless;
     if (['auto', 'sharp', 'smooth'].includes(p.quality)) browser.quality = p.quality;
+    if (Array.isArray(p.private_sites)) {
+      if (p.private_sites.length > 128 || p.private_sites.some((s) => { try { return new URL(s).origin !== s || !/^https?:/.test(s); } catch { return true; } })) throw { code: 'invalid_request', message: 'Use exact web origins without paths.' };
+      browser.private_sites = [...p.private_sites];
+    }
     return { ...browser };
   };
   if (!Object.hasOwn(handlers, 'mock_browser_speed')) handlers.mock_browser_speed = (p) => {
@@ -8249,6 +8729,9 @@ function settingsState() {
       ['claude-code', { label: 'Claude (your subscription, via Claude Code)', plan: null, monthly_usd: null }],
     ]),
     prices: new Map(), // "provider/model" → the user's price
+    accountPlans: new Map(), // provider → next plan returned by a passive account check
+    planChecked: new Map(),
+    planChecks: new Map(),
     // USAGE: plans' limits as their providers last reported them (`mock_plan_limits` sets them).
     limits: new Map([
       ['openai-codex', [
@@ -8259,10 +8742,35 @@ function settingsState() {
   };
   return state.appSettings;
 }
-/** limits.rs `get`: the 5-hour and weekly limits always, others until they reset. */
+/** Only windows that have not expired since the provider last reported them. */
 function settingsLimits(provider) {
   const t = now();
-  return (settingsState().limits.get(provider) ?? []).filter((l) => l.window === 'five_hour' || l.window === 'weekly' || (l.resets_at != null ? l.resets_at > t : t - l.updated_at < 7 * DAY)).map((l) => ({ ...l }));
+  return (settingsState().limits.get(provider) ?? []).filter((l) => l.resets_at != null ? l.resets_at > t : t - l.updated_at < 7 * DAY).map((l) => ({ ...l }));
+}
+function recheckAccountPlans() {
+  const s = settingsState();
+  for (const [id, raw] of s.accountPlans) {
+    const prov = state.providers.find(p => p.id === id);
+    if (!prov?.authenticated || now() - (s.planChecked.get(id) ?? -Infinity) < 10 * 60_000) continue;
+    s.planChecked.set(id, now());
+    s.planChecks.set(id, (s.planChecks.get(id) ?? 0) + 1);
+    const plans = prov.kind === 'openai_codex'
+      ? { free: ['Free', 0], plus: ['Plus', 20], pro: ['Pro', 200], business: ['Business', 30], team: ['Business', 30], enterprise: ['Enterprise', null] }
+      : { pro: ['Pro', 20], max: ['Max', 100], ultra: ['Ultra', 200], max_5x: ['Max', 100], max_20x: ['Ultra', 200], default_claude_max_5x: ['Max', 100], default_claude_max_20x: ['Ultra', 200], team: ['Team', 30] };
+    const known = plans[raw];
+    if (!known) continue;
+    const sub = s.subs.get(id) ?? { label: prov.name };
+    const [plan, usd] = known, previous = sub.detected_plan ?? sub.plan;
+    if (previous && previous !== plan) {
+      (sub.plan_changes ??= []).push(`${prov.kind === 'openai_codex' ? 'ChatGPT' : 'Claude'} plan changed from ${previous} to ${plan} on ${new Date(now()).toISOString().slice(0, 10)}`);
+      sub.plan_changes = sub.plan_changes.slice(-12);
+    }
+    if (sub.monthly_usd == null || (sub.auto_monthly_usd != null && sub.monthly_usd === sub.auto_monthly_usd)) sub.monthly_usd = sub.auto_monthly_usd = usd;
+    const changed = sub.detected_plan !== plan;
+    sub.plan = sub.detected_plan = plan;
+    s.subs.set(id, sub);
+    if (changed) broadcast({ type: 'providers_changed' });
+  }
 }
 function settingsSecurity() {
   const { security: s, kernel: k } = settingsState();
@@ -8360,6 +8868,13 @@ function settingsUsage(p) {
       requests: used.reduce((n, m) => n + m.totals.requests, 0),
       ...(api.length ? { api_cost_usd: api.reduce((n, m) => n + m.totals.api_cost_usd, 0) } : {}),
       limits: settingsLimits(provider),
+      plan_note: !state.providers.find((x) => x.id === provider)?.authenticated
+        ? 'Not signed in. Showing the last saved plan.'
+        : s.detected_plan ? (provider.startsWith('claude')
+          ? 'Follows the plan reported by your Claude Code. Checked when Usage opens (at most every 10 minutes) and while you use Claude.'
+          : 'Follows your ChatGPT account. Checked at most every 10 minutes when Usage opens, and periodically.')
+          : 'No automatic plan source is available. Your manual choice is kept.',
+      ...(s.plan_changes?.length ? { plan_changes: [...s.plan_changes] } : {}),
     };
   });
   return { from, to, total, by_model: [...byModel.values()].sort(byUse), by_kind: [...byKind.values()].sort(byUse), by_day: byDay, unpriced, subscriptions };
@@ -8479,7 +8994,7 @@ Object.assign(handlers, {
     if (p.hint !== undefined) k.hint = p.hint;
     return settingsSecurity();
   },
-  get_usage: (p) => settingsUsage(p),
+  get_usage: (p) => { recheckAccountPlans(); return settingsUsage(p); },
   // USAGE (tests): `mock_plan_limits { provider, limits }` sets what a provider last reported (null: nothing).
   mock_plan_limits(p) {
     const provider = String(need(p, 'provider'));
@@ -8488,12 +9003,21 @@ Object.assign(handlers, {
     else settingsState().limits.set(provider, p.limits.map((l) => ({ ...l })));
     return settingsLimits(provider);
   },
+  // Stage what the account will report. `expire` advances only this fixture's cooldown.
+  mock_account_plan(p) {
+    const prov = findProvider(need(p, 'provider'));
+    const s = settingsState();
+    if (p.plan != null) s.accountPlans.set(prov.id, String(p.plan));
+    if (p.expire) s.planChecked.delete(prov.id);
+    return { calls: s.planChecks.get(prov.id) ?? 0 };
+  },
   set_subscription(p) {
     const sub = settingsState().subs.get(String(need(p, 'provider')));
     if (!sub) throw notFound(`No subscription sign-in named ${p.provider}`);
     if (p.monthly_usd != null && (settingsNumber(p.monthly_usd, 'The monthly price') > 100000)) throw badRequest('The monthly price must be at most 100000 US dollars');
     sub.plan = p.plan == null || !String(p.plan).trim() ? null : oneLine(String(p.plan), 80);
     sub.monthly_usd = p.monthly_usd == null ? null : p.monthly_usd;
+    sub.auto_monthly_usd = null;
     return null;
   },
   set_model_price(p) {
@@ -8867,6 +9391,7 @@ function botMachineAccess(bot, id) {
   };
   handlers.mock_session = (p = {}) => {
     const rec = createSession({ kind: p.kind ?? 'chat', title: String(p.title ?? ''), bot_id: p.bot_id, members: p.members ?? [] });
+    rec.legacyHistory = !!p.legacy_history;
     for (const e of p.entries ?? []) {
       const content = e.kind === 'assistant' ? [{ type: 'text', text: String(e.text ?? '') }] : [{ type: 'text', text: String(e.text ?? '') }];
       addEntry(rec, e.kind === 'assistant'
@@ -9199,6 +9724,7 @@ class WsConn {
     try { msg = JSON.parse(raw); } catch { return this.send({ id: 0, error: { code: 'bad_request', message: 'invalid JSON' } }); }
     const id = typeof msg?.id === 'number' ? msg.id : 0;
     const method = msg?.method;
+    recordRequest({ kind: 'rpc', method, bytes: Buffer.byteLength(raw) });
     const handler = typeof method === 'string' && Object.hasOwn(handlers, method) ? handlers[method] : null;
     if (!handler) return this.send({ id, error: { code: 'bad_request', message: `unknown method \`${method}\`` } });
     if (!QUIET) log(`ws#${this.id} → ${method}${msg.params?.session_id ? ` ${msg.params.session_id}` : ''}`);
@@ -9480,10 +10006,21 @@ function seedClaudeCodeChat({ today, S }) {
     }),
   ];
 }
+// Test-only metadata, never request bodies or picture bytes. Bounded across long suites.
+const requestLog = [];
+let requestNumber = 0;
+function recordRequest(entry) {
+  requestLog.push({ id: ++requestNumber, ...entry });
+  if (requestLog.length > 512) requestLog.shift();
+}
 async function handleHttp(req, res) {
   const url = new URL(req.url ?? '/', 'http://localhost');
   const p = url.pathname;
+  if (p === '/__mock/requests') return sendJson(res, 200, requestLog);
+  if (!p.startsWith('/__mock/')) recordRequest({ kind: 'http', method: req.method, path: p, bytes: Number(req.headers['content-length'] ?? 0) });
   const isApi = p.startsWith('/api/') || p.startsWith('/__mock/');
+  // A visual's try on the page's own address (through the app's proxy): recorded like /__mock/probe.
+  if (url.searchParams.has('__probe')) state.probes.push({ method: req.method, query: url.search, path: p, dest: req.headers['sec-fetch-dest'] ?? null, at: now() });
   if (isApi && req.method === 'OPTIONS') {
     const asked = req.headers['access-control-request-headers'];
     res.writeHead(204, { ...CORS, 'Access-Control-Allow-Headers': asked ? `*, ${asked}` : '*', 'Access-Control-Max-Age': '600' });
@@ -9658,6 +10195,16 @@ async function handleHttp(req, res) {
     }
   }
   if (p === '/__mock/steps-chat' && req.method === 'POST') return sendJson(res, 200, seedStepsChat()); // long runs of browser steps
+  if (p === '/__mock/live-wall' && req.method === 'POST') { // a turn at work after a long wall of steps
+    let body = {};
+    try { body = JSON.parse((await readBody(req)) || '{}'); } catch { return sendJson(res, 400, { code: 'bad_request', message: 'Body must be JSON' }); }
+    try { return sendJson(res, 200, handlers.mock_live_wall(body)); } catch (err) { return sendJson(res, 400, { code: 'bad_request', message: err.message }); }
+  }
+  if (p === '/__mock/visual-chat' && req.method === 'POST') { // a chat with many visuals drawn in it
+    let body = {};
+    try { body = JSON.parse((await readBody(req)) || '{}'); } catch { return sendJson(res, 400, { code: 'bad_request', message: 'Body must be JSON' }); }
+    return sendJson(res, 200, seedVisualChat(body));
+  }
   if (p === '/__mock/voice-save-delay' && req.method === 'POST') {
     state.voiceSaveDelay = Math.max(0, Math.min(5000, Number(url.searchParams.get('ms')) || 0));
     return sendJson(res, 200, { delay: state.voiceSaveDelay });
@@ -9665,6 +10212,15 @@ async function handleHttp(req, res) {
   if (p === '/__mock/sends' && req.method === 'GET') return sendJson(res, 200, state.sends);
   if (p === '/__mock/boards' && req.method === 'GET') return sendJson(res, 200, { boards: [...state.boards.values()], answers: state.answers, signatures: state.signatures });
   if (p === '/__mock/snapshots' && req.method === 'GET') return sendJson(res, 200, state.snapshots);
+  // A reachable address for visuals that try to get out (tests: every hit here is an escape).
+  if (p === '/__mock/probe') {
+    state.probes.push({ method: req.method, query: url.search, dest: req.headers['sec-fetch-dest'] ?? null, at: now() });
+    log(`probe hit: ${req.method} ${url.search}`);
+    res.writeHead(200, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
+    return res.end('reached');
+  }
+  if (p === '/__mock/probes' && req.method === 'GET') return sendJson(res, 200, state.probes);
+  if (p === '/__mock/probes' && req.method === 'DELETE') { state.probes.length = 0; return sendJson(res, 200, { ok: true }); }
   if (p === '/__mock/browser' && req.method === 'GET') {
     return sendJson(res, 200, {
       tabs: [...BROWSER.tabs.values()].map((t)=>({...tabInfo(t),size:t.size})),
@@ -9689,16 +10245,17 @@ async function handleHttp(req, res) {
     const b = state.boards.get(bp[1]);
     const grant = state.boardTokens.get(bp[1]);
     if (!b || b.content.type !== 'html' || !grant || grant.token !== bp[2] || grant.version !== b.version || grant.expires <= Date.now()) return sendJson(res, 404, { code: 'not_found', message: 'no such whiteboard' });
-    const body = boardDocument(b.content.html.replaceAll('__BOARD__', b.id).replaceAll('__ASK__', b.ask?.id ?? ''), url.searchParams.get('theme') !== 'light');
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': BOARD_CSP_HEADER, 'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'no-store' });
+    const host = req.headers.host;
+    const body = boardDocument(b.content.html.replaceAll('__BOARD__', b.id).replaceAll('__ASK__', b.ask?.id ?? '').replaceAll('__PROBE__', `http://127.0.0.1:${PORT}/__mock/probe`).replaceAll('__SAME__', '/api/health?__probe=same'), boardLook(url.searchParams), host);
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': boardCspHeader(host), 'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-DNS-Prefetch-Control': 'off' });
     return res.end(req.method === 'HEAD' ? undefined : body);
   }
   const pp = /^\/preview\/([0-9a-f]+)\/?$/.exec(p);
   if (pp && (req.method === 'GET' || req.method === 'HEAD')) { // preview_page: a note's HTML, no network, framed sandboxed by the UI
     const html = previewPages.get(pp[1]);
     if (html == null) return sendJson(res, 404, { code: 'not_found', message: 'this preview has expired' });
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': BOARD_CSP_HEADER, 'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'no-store' });
-    return res.end(req.method === 'HEAD' ? undefined : boardDocument(html, url.searchParams.get('theme') !== 'light'));
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': boardCspHeader(req.headers.host), 'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-DNS-Prefetch-Control': 'off' });
+    return res.end(req.method === 'HEAD' ? undefined : boardDocument(html, boardLook(url.searchParams), req.headers.host));
   }
   if (p.startsWith('/board-lib/') && (req.method === 'GET' || req.method === 'HEAD')) { // module imports from an opaque origin need CORS
     const rel = p.slice('/board-lib/'.length);
@@ -9754,7 +10311,7 @@ function jobRunEnded(job, run, outcome) {
   if (!alert) return; // routine success/stops stay in the run log
   const bot = job.bot_id ? botById(job.bot_id) : null;
   // One item per run: a continued run updates it (unread again).
-  addNotification({ title, body: job.name, session_id: run.session_id, from: bot?.name ?? 'Scheduled tasks', kind: 'job', quiet: !alert, replace: 'same' });
+  addNotification({ title, body: job.name, session_id: run.session_id, from: bot?.name ?? 'Scheduled tasks', kind: 'job', quiet: !alert, alert_reason: alert ? 'owner_failure' : '', replace: 'same' });
 }
 
 // ─── NOTIFY-FILES: agents' messages (`notify`) and downloadable files ───────
@@ -9763,7 +10320,7 @@ function jobRunEnded(job, run, outcome) {
 // seen everywhere. Files are held in memory: `mock_share` adds one (an
 // agent's `share_file` call in a chat, or a web view download).
 function notifyState() {
-  state.notify ??= { list: [], nextId: 1, shown: new Map(), off: new Set(), presence: new Map(), delivered: new Map(), policy: { hourly: false, daily_at: [1080], quiet: false, quiet_from: 1320, quiet_to: 420, sources: [] } };
+  state.notify ??= { list: [], nextId: 1, shown: new Map(), off: new Set(), presence: new Map(), delivered: new Map(), policy: { hourly: false, daily_at: [1080], quiet: false, quiet_from: 1320, quiet_to: 420, sources: [], preset: 'important' } };
   state.sharedFiles ??= new Map();
   return state.notify;
 }
@@ -9782,27 +10339,35 @@ function notificationDelivery(n, conn) {
   const view = notifyState().presence.get(conn?.deviceId);
   return !(view && now() - view.at < 45000 && view.chats.includes(n.session_id));
 }
-function addNotification({ title, body = '', session_id = null, from = 'Tessera', urgent = false, delay = 0, kind = '', quiet = false, replace = null, source_key = '', source = '', reason = '', level = '', private: privateHint = false }) {
+function addNotification({ title, body = '', session_id = null, from = 'Tessera', urgent = false, delay = 0, kind = '', quiet = false, replace = null, source_key = '', source = '', reason = '', alert_reason = '', level = '', private: privateHint = false }) {
   const ns = notifyState();
   const t = now();
   const bot = state.sessions.get(session_id)?.info.bot_id;
   source ||= kind === 'helper' ? 'helper' : source_key.startsWith('job_') ? 'job' : bot ? 'bot' : session_id ? 'chat' : 'system';
   source_key ||= bot ? `bot_${bot}` : session_id ? (source === 'chat' ? session_id : `${source}_${session_id}`) : 'system';
-  level ||= urgent || ['approval', 'secret', 'error', 'test'].includes(kind) ? 'page' : kind === 'helper' || (quiet && kind !== 'job') ? 'silent' : ['bot', 'job'].includes(source) || ['job', 'message', 'progress'].includes(kind) ? 'digest' : !kind || kind === 'finished' ? 'page' : 'silent';
-  reason ||= urgent ? `${from} marked this urgent` : ['approval', 'secret'].includes(kind) ? 'an approval is waiting' : level === 'digest' ? 'updates go in the digest' : level === 'silent' ? 'routine status, kept without an alert' : 'you asked for this alert';
-  const rule = ns.policy.sources.find((s) => s.key === source_key);
+  level ||= ['approval', 'secret', 'question', 'sign_in', 'reminder', 'test'].includes(kind) || ['requested', 'security', 'owner_failure'].includes(alert_reason) || (kind === 'error' && source === 'chat') ? 'page' : kind === 'helper' || (quiet && kind !== 'job') ? 'silent' : 'digest';
+  urgent = alert_reason === 'security' || (urgent && (alert_reason === 'requested' || kind === 'test'));
+  reason ||= alert_reason === 'owner_failure' ? 'work you started stopped and needs you' : alert_reason === 'security' ? 'the sender reported a security incident' : alert_reason === 'requested' ? 'the sender says you asked to be alerted for this result' : ['approval', 'secret', 'question', 'sign_in'].includes(kind) ? 'your answer or approval is needed' : level === 'digest' ? 'updates and finished replies go in the digest unless you asked for an alert' : level === 'silent' ? 'routine activity, kept without an alert' : 'you asked for this alert';
+  const rules = ns.policy.sources.filter((s) => s.key === source_key && (s.kind == null || s.kind === kind));
   const rank = { page: 0, digest: 1, silent: 2 };
-  if (rule && kind !== 'test' && rank[rule.level] > rank[level]) { level = rule.level; reason = level === 'silent' ? 'you muted this source' : 'you chose less from this source'; }
+  for (const rule of rules) if (kind !== 'test' && rank[rule.level] > rank[level]) { level = rule.level; reason = level === 'silent' ? 'you muted this source' : 'you chose less from this source'; }
+  if (kind !== 'test' && ns.policy.preset === 'inbox') { level = 'silent'; reason = 'you chose inbox only'; }
+  if (kind === 'finished' && !urgent && [...ns.presence.values()].some(v => t - v.at < 45000 && v.chats.includes(session_id))) { level = 'silent'; reason = 'you were watching this chat'; }
+  ns.securityPages ??= new Map();
+  if (level === 'page' && alert_reason === 'security' && ['bot','job'].includes(source)) {
+    if (t - (ns.securityPages.get(source_key) || 0) < 4 * 3600000) { level = 'digest'; reason = 'this source already alerted you to security news in the last four hours'; }
+    else ns.securityPages.set(source_key,t);
+  }
   const minute = new Date(t).getHours() * 60 + new Date(t).getMinutes();
   const p = ns.policy;
   const inQuiet = p.quiet && (p.quiet_from < p.quiet_to ? minute >= p.quiet_from && minute < p.quiet_to : p.quiet_from > p.quiet_to && (minute >= p.quiet_from || minute < p.quiet_to));
-  if (level === 'page' && !urgent && inQuiet) { level = 'digest'; reason = 'quiet hours, saved for the digest'; }
+  if (level === 'page' && !urgent && kind !== 'reminder' && inQuiet) { level = 'digest'; reason = 'quiet hours, saved for the digest'; }
   quiet = kind === 'digest' ? false : level !== 'page';
   if (!delay && !['finished', 'test', 'digest'].includes(kind)) {
     const duplicate = [...ns.list].reverse().find((n) => n.sent && n.source_key === source_key && n.title === title && n.body === body && (n.kind || '') === kind && n.urgent === urgent);
     if (duplicate && !urgent) { duplicate.repeat_count = (duplicate.repeat_count || 1) + 1; duplicate.reason = 'repeat of an earlier alert, grouped'; inboxChanged(); return { ...notificationPayload(duplicate), grouped_into: duplicate.id }; }
   }
-  const fields = { level, source, reason, repeat_count: 1, title: String(title || from).slice(0, 80), body: String(body).slice(0, 600), from, urgent: !!urgent, ...(kind ? { kind } : {}), ...(source_key ? { source_key } : {}), ...(quiet ? { quiet: true } : {}), ...((privateHint || state.sessions.get(session_id)?.info.private) ? { private: true } : {}) };
+  const fields = { level, source, reason, alert_reason, repeat_count: 1, title: String(title || from).slice(0, 80), body: String(body).slice(0, 600), from, urgent: !!urgent, ...(kind ? { kind } : {}), ...(source_key ? { source_key } : {}), ...(quiet ? { quiet: true } : {}), ...((privateHint || state.sessions.get(session_id)?.info.private) ? { private: true } : {}) };
   const earlier = !source_key && replace && session_id
     ? [...ns.list].reverse().find((x) => x.sent && x.session_id === session_id && (x.kind ?? '') === kind && (replace === 'same' || !x.seen))
     : null;
@@ -9890,15 +10455,15 @@ Object.assign(handlers, {
     notifyState().policy = { ...policy, sources: notifyState().policy.sources };
     return notifyState().policy;
   },
-  set_notification_source({ key, level }, conn) {
+  set_notification_source({ key, level, kind = null }, conn) {
     const ns = notifyState();
     const n = ns.list.find((n) => n.source_key === key && !n.private && notificationVisible(n, conn));
     const old = ns.policy.sources.find((s) => s.key === key);
     if (!n && !old) throw badRequest('no such notification source');
-    ns.policy.sources = ns.policy.sources.filter((s) => s.key !== key);
+    ns.policy.sources = ns.policy.sources.filter((s) => s.key !== key || (s.kind ?? null) !== kind);
     if (level) {
-      ns.policy.sources.push({ key, name: n?.from || old?.name || 'Tessera', level });
-      for (const n of ns.list.filter((n) => n.source_key === key)) {
+      ns.policy.sources.push({ key, name: n?.from || old?.name || 'Tessera', level, ...(kind === null ? {} : { kind }) });
+      for (const n of ns.list.filter((n) => n.source_key === key && (kind === null || (n.kind || '') === kind))) {
         if (level === 'silent' || (level === 'digest' && n.level === 'page')) { n.level = level; n.quiet = true; n.reason = level === 'silent' ? 'you muted this source' : 'you chose less from this source'; }
       }
     }
@@ -9986,7 +10551,7 @@ Object.assign(handlers, {
   },
   send_notification(p) {
     const rec = p.session_id ? getRec(p) : null;
-    return addNotification({ title: p.title, body: p.body, session_id: p.session_id ?? null, from: senderOf(rec), delay: p.delay_secs ?? 0 });
+    return addNotification({ title: p.title, body: p.body, session_id: p.session_id ?? null, from: senderOf(rec), alert_reason: 'requested', delay: p.delay_secs ?? 0 });
   },
   pending_notifications(_p, conn, automatic = false) {
     const ns = notifyState();
@@ -10079,10 +10644,10 @@ Object.assign(handlers, {
     return { data: part.toString('base64'), offset: off, size: x.bytes.length,
       eof: state.appUpdateMode === 'truncated' || off + part.length >= x.bytes.length };
   },
-  // `mock_notify { session_id?, title, body, delay?, urgent? }` (tests): a message from a chat's agent.
+  // `mock_notify` (tests): an explicitly requested message/reminder, like send_notification.
   mock_notify(p) {
     const rec = p.session_id ? getRec(p) : null;
-    return addNotification({ title: p.title, body: p.body, session_id: rec?.info.id ?? null, from: senderOf(rec), urgent: p.urgent, delay: p.delay ?? 0 });
+    return addNotification({ title: p.title, body: p.body, session_id: rec?.info.id ?? null, from: senderOf(rec), alert_reason: p.alert_reason ?? 'requested', urgent: p.urgent, delay: p.delay ?? 0 });
   },
   // `mock_share { session_id?, board_id?, name, size?, source?, text? }` (tests): an agent shares a file in a
   // chat (a `share_file` call and its result), or a web view downloads one (`source: "web_view"`).
@@ -10258,6 +10823,34 @@ Object.assign(handlers, {
     }
     return { parents, entries: state.sessions.get(parents[0].id).entries.length };
   },
+  // A test can inspect the UI between deltas without racing the next token.
+  mock_stream_delta(p = {}) {
+    const rec = getRec(p), session_id = rec.info.id;
+    if (!rec.turn && rec.info.status === 'idle' && !p.finish) {
+      addEntry(rec, U(p.prompt ?? 'Write the answer.'));
+      const turn = rec.turn = new Turn(rec);
+      turn.phase = 'stream';
+      turn.manualText = { type: 'text', text: '' };
+      turn.parts = [turn.manualText];
+      setStatus(rec, 'running');
+      broadcast({ type: 'stream_started', session_id, model: turn.model });
+    }
+    const turn = rec.turn;
+    const part = turn?.manualText;
+    if (!part) throw badRequest('No manual reply to advance');
+    if (typeof p.text === 'string' && p.text) {
+      part.text += p.text;
+      broadcast({ type: 'stream_delta', session_id, delta: { part: 'text', index: 0, text: p.text } });
+    }
+    if (p.finish) {
+      broadcast({ type: 'stream_ended', session_id });
+      addEntry(rec, { ...A(part.text), model: turn.model, usage: zeroUsage() });
+      rec.turn = null;
+      setStatus(rec, 'idle');
+    }
+    return { ok: true };
+  },
+
   mock_stream(p = {}) {
     const rec = getRec(p);
     if (rec.turn || rec.info.status !== 'idle') throw badRequest('that chat is busy');
@@ -10284,6 +10877,8 @@ Object.assign(handlers, {
 // Persisted long-lived Claude workload for the idle/update performance check.
 handlers.mock_ui_busy = (p = {}) => uiBusyFixture(p, { seedSession, addEntry, emitSession, state, Turn, U, A, R, CALL, addNotification });
 handlers.mock_transcript_perf = (p = {}) => transcriptPerfFixture(p, { seedSession, emitSession, state, U, A, R, CALL });
+// A turn at work after a long wall of steps (dev/live-wall-fixture.mjs): seed, step, prepare, say, extras, finish.
+handlers.mock_live_wall = (p = {}) => liveWallFixture(p, { seedSession, addEntry, emitSession, broadcast, setStatus, state, Turn, U, A, R, CALL, TH, showBoard, boardShown, shareFile, zeroUsage, hex });
 // ─── end of STREAM mock handlers ──────────────────────────────────────────────
 
 // ─── DEVICES mock handlers (batch 15: one entry per computer, names) ─────────

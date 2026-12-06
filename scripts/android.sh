@@ -23,6 +23,12 @@ if [ "${TESSERA_ANDROID_PUBLIC_RELEASE:-0}" = 1 ]; then
   fi
 fi
 case "$MODE:$ARCH" in debug:aarch64|debug:x86_64|debug:all|release:aarch64|release:x86_64|release:all) ;; *) echo 'Invalid Android mode or architecture.' >&2; exit 1 ;; esac
+if [ "$MODE" = release ] && [ "${TESSERA_ANDROID_DEFER_SIGN:-0}" != 1 ]; then
+  # Validate before the expensive build. Existing keys are never re-passworded here.
+  # shellcheck source=scripts/android-key.sh
+  . "$ROOT/scripts/android-key.sh"
+  android_key_prepare
+fi
 
 # Tauri writes these once (`cargo tauri android init`) and git ignores them, so a copy of the
 # source from git lacks them. Without proguard-tauri.pro the release shrinker drops the methods
@@ -108,40 +114,11 @@ for f in "$ROOT"/vendor/wry/src/android/kotlin/*.kt; do
   fi
 done
 
+# CI builds without any signing secret, then signs in a separate step.
+if [ "$MODE" = release ] && [ "${TESSERA_ANDROID_DEFER_SIGN:-0}" = 1 ]; then exit 0; fi
 mkdir -p "$ROOT/out"
-# Release APKs come out unsigned. Sign them for sideloading with a local key
-# ($TESSERA_KEYSTORE, default: a debug key kept with the toolchain).
 if [ "$MODE" = "release" ]; then
-  KS="${TESSERA_KEYSTORE:-$TOOLCHAIN/android-user/tessera-sideload.jks}"
-  # The key's password: read from TESSERA_KEYSTORE_PASS_FILE (keep it where only
-  # you can read it, outside any folder agents may use on this computer), never
-  # on a command line. Without it, the fixed password keys made before use.
-  if [ -n "${TESSERA_KEYSTORE_PASS_FILE:-}" ]; then
-    KS_PASS="file:$TESSERA_KEYSTORE_PASS_FILE"
-    KT_PASS="-storepass:file $TESSERA_KEYSTORE_PASS_FILE -keypass:file $TESSERA_KEYSTORE_PASS_FILE"
-  else
-    KS_PASS="pass:tessera"
-    KT_PASS="-storepass tessera -keypass tessera"
-  fi
-  if [ ! -f "$KS" ]; then
-    # shellcheck disable=SC2086
-    (umask 077 && keytool -genkeypair -keystore "$KS" $KT_PASS -alias tessera \
-      -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Tessera sideload" >/dev/null)
-  fi
-  # Whoever reads the key (and its password) can sign updates the phone accepts.
-  chmod 600 "$KS"
-  BT="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-  APK_DIR="$BUILD/src/apps/tessera/src-tauri/gen/android/app/build/outputs/apk"
-  [ -n "$(find "$APK_DIR" -path '*/release/*' -name '*-unsigned.apk' -print -quit)" ] || {
-    echo 'ABORT: no unsigned release APK was produced.' >&2; exit 1
-  }
-  find "$APK_DIR" -path '*/release/*' -name '*-unsigned.apk' | while read -r apk; do
-    out="${apk%-unsigned.apk}.apk"
-    "$BT/zipalign" -f -p 4 "$apk" "$out.aligned"
-    "$BT/apksigner" sign --ks "$KS" --ks-key-alias "${TESSERA_KEY_ALIAS:-tessera}" --ks-pass "$KS_PASS" --key-pass "$KS_PASS" --out "$out" "$out.aligned"
-    "$BT/apksigner" verify "$out"
-    rm -f "$out.aligned" "$apk"
-  done
+  sh "$ROOT/scripts/android-sign.sh" "$BUILD/src/apps/tessera/src-tauri/gen/android/app/build/outputs/apk"
 fi
 find "$BUILD/src/apps/tessera/src-tauri/gen/android/app/build/outputs/apk" -path "*/$MODE/*" -name '*.apk' | while read -r apk; do
   name="tessera-$(basename "$(dirname "$(dirname "$apk")")")-$(basename "$(dirname "$apk")")-$ARCH.apk"

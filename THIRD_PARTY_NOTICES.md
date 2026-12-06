@@ -73,9 +73,12 @@ Under the SIL Open Font License 1.1, with their licence files next to them:
 - **Iosevka Term** 33.3.1, Copyright 2015–2025 Renzhi Li. Regular and bold
   terminal web fonts, with box drawing, blocks, braille and Powerline symbols.
   Loaded only when a terminal opens.
+- **Inter**, Copyright 2016 The Inter Project Authors. Loaded only with the
+  liquid glass look.
 
 Geologica, Marcellus and Martian Mono are the Latin and Latin Extended web
-subsets as published by Fontsource from Google Fonts. Iosevka Term is a
+subsets as published by Fontsource from Google Fonts. Inter is the Latin web
+subset as published by Google Fonts. Iosevka Term is a
 terminal-focused subset of the upstream release. Its source and exact
 subsetting recipe are in `apps/tessera/ui/src/assets/fonts/README-terminal.md`.
 
@@ -181,9 +184,9 @@ llama.cpp, Ollama or LM Studio.
 - **MIT OR Apache-2.0** (used under MIT): @tauri-apps/plugin-barcode-scanner
 - **MPL-2.0 OR Apache-2.0** (used under Apache-2.0): dompurify
 
-**Libraries and fonts kept in this repository** (7):
+**Libraries and fonts kept in this repository** (8):
 
-- **OFL-1.1**, 4: Geologica (font), Iosevka Term (font), Marcellus (font), Martian Mono (font)
+- **OFL-1.1**, 5: Geologica (font), Inter (font), Iosevka Term (font), Marcellus (font), Martian Mono (font)
 - **MIT**, 2: Capacitor (parts of wry's Android code), three.js
 - **ISC**: d3
 

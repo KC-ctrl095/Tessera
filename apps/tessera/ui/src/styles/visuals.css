@@ -1,0 +1,139 @@
+/* Pictures and pages share the answer's column without a frame around them. */
+.ivis {
+  position: relative;
+  margin: 4px 0;
+  width: 100%;
+  min-width: 0;
+}
+.ivis-title {
+  margin-top: 4px;
+  color: var(--faint);
+  font-size: .78em;
+  overflow-wrap: anywhere;
+}
+.ivis-tools {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 1;
+  pointer-events: none;
+}
+.ivis .ivis-act {
+  position: sticky;
+  top: 0;
+  width: 44px;
+  height: 44px;
+  color: var(--text);
+  opacity: 0;
+  pointer-events: auto;
+  background: transparent;
+}
+.ivis-act svg {
+  box-sizing: content-box;
+  padding: 3px;
+  border-radius: var(--r-sm);
+  background: var(--raised);
+}
+.ivis:hover .ivis-act, .ivis:focus-within .ivis-act { opacity: 1; }
+@media (pointer: coarse) {
+  .ivis .ivis-act:not(:focus-visible) { opacity: .55; }
+}
+.ivis-body {
+  position: relative;
+  min-width: 0;
+}
+/* The frame's box keeps its height while the frame comes and goes. */
+.ivis-frame-box {
+  position: relative;
+  width: 100%;
+  transition: height var(--t-fast) var(--ease);
+}
+.ivis-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease);
+}
+.ivis-frame-box.ready .ivis-frame {
+  opacity: 1;
+}
+.ivis-wait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--faint);
+  font-size: 0.82rem;
+  pointer-events: none;
+}
+.ivis.drawing .ivis-body,
+.ivis-markdown .ivis-wait,
+.ivis-image .ivis-wait {
+  min-height: 96px;
+}
+.ivis.drawing .ivis-wait {
+  position: absolute;
+}
+.ivis-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  height: 100%;
+  min-height: 64px;
+  padding: 12px 14px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+button.ivis-image {
+  display: block;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+.ivis-image img {
+  display: block;
+  margin: 0;
+  max-width: 100%;
+  max-height: min(var(--ivis-cap, 70vh), 560px);
+  object-fit: contain;
+}
+.ivis-prose img {
+  max-height: var(--ivis-cap, 70vh);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ivis-frame-box,
+  .ivis-frame {
+    transition: none;
+  }
+}
+
+/* An earlier showing of a visual the agent updated later: one quiet line. */
+.ivis-moved {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  color: var(--faint);
+  font-size: 0.82rem;
+}
+.ivis-moved-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+@media (pointer: coarse) {
+  .ivis-moved {
+    min-height: 44px;
+  }
+  .ivis-moved .link-btn {
+    min-height: 44px;
+    padding: 0 6px;
+  }
+}

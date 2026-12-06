@@ -68,7 +68,11 @@ mod efficiency_tests;
 #[cfg(test)]
 mod lock_order_tests;
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod tool_journal_tests;
 
 use loops::{Guardrails, LoopLimits};
 pub use machines::{NodeConn, is_node_request};
@@ -177,7 +181,7 @@ pub(crate) struct Inner {
     machines: machines::Machines,
     /// The user's own terminals, here and on machines (`engine/terminals.rs`).
     terminals: terminals::Terminals,
-    /// Told whenever a session's run ends (see [`Inner::when_idle`]).
+    /// Told whenever a session's run ends.
     turn_ended: tokio::sync::Notify,
     /// Wakes the scheduler early (a job was saved, a device connected).
     sched: tokio::sync::Notify,
@@ -204,6 +208,43 @@ struct Pending {
     authority: Option<helper_approvals::ParentAuthority>,
 }
 
+impl Pending {
+    fn age(&self) -> std::time::Duration {
+        approval::WAIT.saturating_sub(
+            self.deadline
+                .saturating_duration_since(tokio::time::Instant::now()),
+        )
+    }
+
+    fn one_time_only(&self) -> bool {
+        self.age() >= std::time::Duration::from_secs(15 * 60)
+    }
+
+    fn shown_request(&self) -> ApprovalRequest {
+        let mut request = self.request.clone();
+        request.once |= self.one_time_only();
+        if self.acting_on != self.shown_on {
+            request.summary = format!("A helper is waiting.\n{}", request.summary);
+        }
+        // A fresh card says nothing about its age; an older one says how long
+        // it has waited, and after 15 minutes that it can only be allowed once.
+        let minutes = self.age().as_secs() / 60;
+        if minutes > 0 {
+            request.reason = format!(
+                "Waiting for {minutes} minute{}{}.\n{}",
+                if minutes == 1 { "" } else { "s" },
+                if self.one_time_only() {
+                    ", so it can only be allowed once"
+                } else {
+                    ""
+                },
+                request.reason
+            );
+        }
+        request
+    }
+}
+
 /// A subagent running in the background for a parent session.
 struct BgAgent {
     name: String,
@@ -227,6 +268,7 @@ struct Budget {
     calls: HashMap<String, helper_limits::StepCall>,
     /// None: no time limit.
     soft_deadline: Option<std::time::Instant>,
+    warning: crate::agents::HelperBudgetWarning,
     wrapped: bool,
     /// Normal terminal completion, distinct from a report/retry boundary.
     closed: bool,
@@ -241,6 +283,7 @@ impl Budget {
             calls: self.calls.clone(),
             wrapped: self.wrapped,
             closed: self.closed,
+            warning: self.warning.clone(),
             soft_deadline_ms: self.soft_deadline.map(|d| {
                 now_ms().saturating_add(
                     d.saturating_duration_since(std::time::Instant::now())
@@ -268,6 +311,7 @@ impl Budget {
             calls: saved.calls,
             wrapped: saved.wrapped,
             closed: saved.closed,
+            warning: saved.warning,
             soft_deadline: saved.soft_deadline_ms.map(|d| {
                 std::time::Instant::now()
                     + std::time::Duration::from_millis(d.saturating_sub(now_ms()))
@@ -307,6 +351,8 @@ struct RtState {
     /// What the next turn belongs to, fixed when its message was accepted
     /// (or its helper started); else it takes the counts when it starts.
     next_turn_stops: Option<StopMarks>,
+    /// Response style for the latest human message delivered in this run.
+    voice_turn: bool,
     streaming: Option<StreamingMessage>,
     steer: Vec<Waiting>,
     followups: Vec<Waiting>,
@@ -528,6 +574,7 @@ impl Engine {
             me: me.clone(),
         });
         inner.claude_code_restore();
+        inner.watch_subscription_plans();
         // Checkouts of isolated subagents a crash left behind (their work is
         // kept as a patch first).
         inner.cleanup_worktrees().await;
@@ -574,10 +621,17 @@ impl Engine {
             )
             .await;
         }
-        let bg = inner.clone();
+        let weak = Arc::downgrade(&inner);
         tokio::spawn(async move {
-            bg.providers.discover(None).await;
-            let _ = bg.events.send(Event::ProvidersChanged);
+            loop {
+                let Some(bg) = weak.upgrade() else { break };
+                bg.providers.discover_stale().await;
+                // ChatGPT plans only: `claude` runs when something asks
+                // (Usage, a Claude chat), never on a timer.
+                bg.providers.recheck_chatgpt_plans().await;
+                drop(bg);
+                tokio::time::sleep(std::time::Duration::from_secs(15 * 60)).await;
+            }
         });
         // Every engine, serving or not (a terminal's own engine too).
         tokio::spawn(Inner::watch_stop_here(Arc::downgrade(&inner)));
@@ -1157,6 +1211,7 @@ impl Inner {
                 }
                 Ok(Value::Null)
             }
+            Request::NegotiateEvents => Ok(json!(true)),
             Request::ListBoards { .. }
             | Request::GetBoard { .. }
             | Request::CreateBoard { .. }
@@ -1169,6 +1224,9 @@ impl Inner {
             | Request::GetNote { .. }
             | Request::SaveNote { .. }
             | Request::DeleteNote { .. }
+            | Request::SetNoteArchived { .. }
+            | Request::PreviewNoteTidy
+            | Request::ApplyNoteTidy { .. }
             | Request::SetNoteBots { .. }
             | Request::SetNoteAgents { .. }
             | Request::NoteHistory { .. }
@@ -1219,6 +1277,7 @@ impl Inner {
                 mut content,
                 delivery,
                 attachments,
+                voice,
             } => {
                 if self.rt(&session_id).is_ok_and(|rt| {
                     let st = rt.st.lock();
@@ -1244,7 +1303,13 @@ impl Inner {
                 let notes = self.capture_secrets(&session_id, &mut content)?;
                 // Notes the user brings into the chat become readable there.
                 self.grant_mentioned_notes(&session_id, &content);
-                self.send(&session_id, content, delivery, notes)?;
+                self.send(
+                    &session_id,
+                    content,
+                    delivery,
+                    notes,
+                    voice.unwrap_or(false),
+                )?;
                 Ok(Value::Null)
             }
             Request::Abort { session_id } => {
@@ -1362,6 +1427,7 @@ impl Inner {
                         vec![ContentPart::text(text)],
                         Delivery::Auto,
                         Vec::new(),
+                        false,
                     )?;
                     return Ok(Value::Null);
                 }
@@ -1418,7 +1484,22 @@ impl Inner {
                 decision,
                 ..
             } => {
-                let pending = self.approvals.lock().remove(&request_id);
+                let pending = {
+                    let mut all = self.approvals.lock();
+                    // An expired card is closed below whatever the answer; only a
+                    // live one that is over 15 minutes old turns "for this
+                    // session" away (and stays open for Allow once).
+                    if all.get(&request_id).is_some_and(|p| {
+                        decision == ApprovalDecision::AllowSession
+                            && p.one_time_only()
+                            && tokio::time::Instant::now() < p.deadline
+                    }) {
+                        return Err(bad(
+                            "This approval is over 15 minutes old. Choose Allow once instead.",
+                        ));
+                    }
+                    all.remove(&request_id)
+                };
                 match pending {
                     Some(p) => {
                         if tokio::time::Instant::now() >= p.deadline {
@@ -1453,8 +1534,10 @@ impl Inner {
             ),
             Request::ListProviders { refresh } => {
                 if refresh {
-                    let (errors, ()) =
-                        futures::join!(self.providers.discover(None), self.claude_code_refresh());
+                    let (errors, ()) = futures::join!(
+                        self.providers.discover_refresh(None),
+                        self.claude_code_refresh()
+                    );
                     for (id, e) in errors {
                         tracing::warn!("model discovery for {id} failed: {e}");
                     }
@@ -1480,6 +1563,12 @@ impl Inner {
             Request::RemoveProvider { id } => {
                 self.providers.remove(&id);
                 let _ = self.auth.remove(&id);
+                // The built-in ChatGPT entry only came back at the next start,
+                // so a sign-in in between had nothing to attach to: it stays,
+                // signed out, as it would after a restart.
+                if id == CODEX_PROVIDER {
+                    self.providers.upsert(crate::providers::codex_preset());
+                }
                 self.persist_providers().map_err(internal)?;
                 let _ = self.events.send(Event::ProvidersChanged);
                 Ok(Value::Null)
@@ -2016,7 +2105,14 @@ impl Inner {
                 enabled,
                 headless,
                 quality,
+                private_sites,
             } => {
+                let private_sites = private_sites.map(|sites| {
+                    if sites.len() > 128 { return Err(bad("At most 128 private sites can be allowed.")); }
+                    sites.into_iter().map(|s| {
+                        crate::browser::network::site(&s).filter(|site| site == &s).ok_or_else(|| bad("Use an exact web origin, for example http://localhost:3000, without a path."))
+                    }).collect::<Result<Vec<_>, _>>()
+                }).transpose()?;
                 let was = self.config.read().browser.clone();
                 {
                     let mut c = self.config.write();
@@ -2029,7 +2125,14 @@ impl Inner {
                     if let Some(q) = quality {
                         c.browser.quality = q;
                     }
-                    if enabled.is_some() || headless.is_some() || quality.is_some() {
+                    if let Some(sites) = private_sites.as_ref() {
+                        c.browser.private_sites = sites.clone();
+                    }
+                    if enabled.is_some()
+                        || headless.is_some()
+                        || quality.is_some()
+                        || private_sites.is_some()
+                    {
                         c.save(&self.paths).map_err(internal)?;
                     }
                 }
@@ -2053,6 +2156,7 @@ impl Inner {
             version: env!("CARGO_PKG_VERSION").into(),
             protocol: PROTOCOL_VERSION,
             session_list_pages: true,
+            light_events: true,
             home: self.default_cwd().display().to_string(),
             default_model: self.default_model(),
             voice: self.voice_ready(),
@@ -2439,7 +2543,7 @@ impl Inner {
             session_id: None,
             urgent: stage >= 3,
             due_at: now_ms(),
-            kind: "system".into(),
+            kind: if stage >= 3 { "secret" } else { "system" }.into(),
             ..Default::default()
         });
     }
@@ -2551,14 +2655,18 @@ impl Inner {
         if old.machine || old.browser_key.is_some() || old.device == me {
             return Err(bad("that login isn't one of this device's earlier ones"));
         }
-        // Its computer also serves as a machine under it: signing it out
-        // would turn that machine off. It stays; the user can sign it out.
+        // Keep the node alive until its replacement arrives. Possession of
+        // this token, not a reported computer key, authorizes that handover.
         let serves = self
             .store
             .has_machine_login(&old.device)
             .map_err(internal)?
             || self.machines.has(&old.device);
         if serves {
+            self.machines
+                .replacements
+                .lock()
+                .insert(me.to_string(), old.device.clone());
             return Ok(());
         }
         let devices = self.store.devices(None).map_err(internal)?;
@@ -2788,6 +2896,7 @@ impl Inner {
                 cancel: None,
                 turn_stops: StopMarks::default(),
                 next_turn_stops: None,
+                voice_turn: false,
                 streaming: None,
                 steer: Vec::new(),
                 followups: Vec::new(),
@@ -2861,7 +2970,6 @@ impl Inner {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     fn create_session(
         &self,
@@ -3045,6 +3153,7 @@ impl Inner {
                 cancel: None,
                 turn_stops: StopMarks::default(),
                 next_turn_stops: None,
+                voice_turn: false,
                 streaming: None,
                 steer: Vec::new(),
                 followups: Vec::new(),
@@ -3108,7 +3217,7 @@ impl Inner {
             .lock()
             .values()
             .filter(|p| p.shown_on == id)
-            .map(|p| p.request.clone())
+            .map(Pending::shown_request)
             .collect();
         let snapshot = SessionSnapshot {
             history_revision,
@@ -3611,7 +3720,7 @@ impl Inner {
     fn recovery_trace(&self, rt: &Rt) -> String {
         let id = rt.st.lock().info.id.clone();
         let entries = self.store.entries(&id, 0).unwrap_or_default();
-        let (mut done, mut lost, mut uncertain, mut not_run) =
+        let (mut done, mut lost, mut uncertain, mut unknown) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         if let Some(i) = entries
             .iter()
@@ -3651,7 +3760,8 @@ impl Inner {
                     match self.store.tool_run_state(&id, call_id) {
                         Ok(Some(true)) => lost.push(what),
                         Ok(Some(false)) => uncertain.push(what),
-                        _ => not_run.push(what),
+                        // A missing or unreadable row cannot prove the tool never ran.
+                        _ => unknown.push(what),
                     }
                 }
             }
@@ -3659,7 +3769,7 @@ impl Inner {
         let mut s = String::from(
             "[Harness restarted] The Tessera server restarted while you were working. This session runs unattended, so it continues on its own.",
         );
-        if done.is_empty() && lost.is_empty() && uncertain.is_empty() && not_run.is_empty() {
+        if done.is_empty() && lost.is_empty() && uncertain.is_empty() && unknown.is_empty() {
             s.push_str(" No tool call was in flight.");
         } else {
             s.push_str(" Your last tool calls:");
@@ -3673,7 +3783,10 @@ impl Inner {
                     "UNCERTAIN, it was running when the server stopped and may or may not have taken effect",
                     &uncertain,
                 ),
-                ("not run", &not_run),
+                (
+                    "UNCERTAIN, there is no record of whether it started, so it may or may not have taken effect",
+                    &unknown,
+                ),
             ] {
                 for what in list {
                     s.push_str(&format!("\n- {label}: {what}"));
@@ -3706,6 +3819,30 @@ impl Inner {
 
     // ---- sending & the agent loop -----------------------------------------------
 
+    fn dismiss_approvals_for(&self, id: &str) {
+        let mut chats = vec![id.to_string()];
+        chats.extend(self.subagents_of(id).into_iter().map(|s| s.id));
+        let dismissed: Vec<_> = {
+            let mut all = self.approvals.lock();
+            let ids: Vec<_> = all
+                .iter()
+                .filter(|(_, p)| p.shown_on == id || chats.contains(&p.acting_on))
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| all.remove(&id).map(|p| (id, p)))
+                .collect()
+        };
+        for (request_id, p) in dismissed {
+            let _ = self.events.send(Event::ApprovalResolved {
+                session_id: p.shown_on,
+                request_id,
+                decision: ApprovalDecision::Deny,
+            });
+            let _ = p.tx.send(Answer::rule(ApprovalOutcome::Dismissed));
+        }
+    }
+
     /// `notes` (about the message, e.g. a key taken out of it) follow it.
     fn send(
         &self,
@@ -3713,14 +3850,19 @@ impl Inner {
         content: Vec<ContentPart>,
         delivery: Delivery,
         notes: Vec<(NoticeLevel, String)>,
+        voice: bool,
     ) -> Result<(), ApiError> {
         let rt = self.rt(id)?;
+        // A new user message supersedes outstanding actions, not a decline
+        // or Stop. Include cards belonging to this chat's helpers.
+        self.dismiss_approvals_for(id);
         // What this message's turn belongs to: the Stop count now.
         let stops = self.stops_here();
         let start = {
             let mut st = rt.st.lock();
             let start = self.update_queue(&mut st, |st| {
-                let w = Waiting::user(content, stops);
+                let mut w = Waiting::user(content, stops);
+                w.voice = voice && user_chat(&st.info);
                 let start = if delivery == Delivery::Interrupt {
                     interrupt(st, w)
                 } else if st.running {
@@ -3840,11 +3982,20 @@ impl Inner {
                 if answered.contains(&call_id.as_str()) {
                     continue;
                 }
-                let started = self.store.tool_was_started(&id, call_id).unwrap_or(false);
-                let text = if started {
-                    "Interrupted: the harness stopped while this call was running. It may or may not have completed — check the actual state before retrying anything with side effects."
+                // No row is not proof of non-execution. Older versions and
+                // bridge tools could dispatch after a failed journal write.
+                let started = match self.store.tool_was_started(&id, call_id) {
+                    Ok(true) => Some(true),
+                    Ok(false) => None,
+                    Err(_) => {
+                        tracing::warn!("Could not read the tool execution journal");
+                        None
+                    }
+                };
+                let text = if started.is_some() {
+                    "Interrupted: the harness stopped before saving this call's result. It may or may not have completed. Check the actual state before retrying anything with side effects."
                 } else {
-                    "Not executed: the harness stopped before this call ran."
+                    "Interrupted: Tessera could not confirm whether this call ran. Check the actual state before retrying anything with side effects."
                 };
                 let _ = self.append(
                     rt,
@@ -3902,16 +4053,76 @@ impl Inner {
             }
             let room = is_room(&rt.st.lock().info);
             let claude = !room && self.runs_claude_code(&rt.st.lock());
-            let outcome = if room {
-                self.room_rounds(&rt, &cancel).await
-            } else if claude {
-                crate::activity::monitor(
-                    &crate::activity::CLAUDE,
-                    self.claude_code_turn(&rt, &cancel),
-                )
-                .await
-            } else {
-                self.turn_loop(&rt, &cancel).await
+            let turn_cancel = cancel.child_token();
+            let hours = user_chat(&rt.st.lock().info)
+                .then(|| self.config.read().agent.chat_max_hours.max(1));
+            let outcome = {
+                let work = async {
+                    if room {
+                        self.room_rounds(&rt, &turn_cancel).await
+                    } else if claude {
+                        let start = rt.st.lock().info.steps;
+                        let limit = {
+                            let cfg = self.config.read();
+                            u64::from(cfg.agent.max_steps.max(1))
+                                * u64::from(cfg.agent.chat_max_rounds.max(1))
+                        };
+                        let work = crate::activity::monitor(
+                            &crate::activity::CLAUDE,
+                            self.claude_code_turn(&rt, &turn_cancel),
+                        );
+                        tokio::pin!(work);
+                        let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
+                        loop {
+                            tokio::select! {
+                                result = &mut work => break result,
+                                _ = ticks.tick(), if hours.is_some() => {
+                                    let steps = u64::from(rt.st.lock().info.steps.saturating_sub(start));
+                                    if steps >= limit {
+                                        turn_cancel.cancel();
+                                        let sid = rt.st.lock().info.id.clone();
+                                        self.dismiss_approvals_for(&sid);
+                                        self.claude.close_for(&sid);
+                                        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), &mut work).await;
+                                        self.notice(&rt, NoticeLevel::Warning, format!("Paused after {steps} steps in one turn. Send a message to continue."));
+                                        break Outcome::Done;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        self.turn_loop(&rt, &turn_cancel).await
+                    }
+                };
+                tokio::pin!(work);
+                if let Some(hours) = hours {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(u64::from(hours) * 3600),
+                        &mut work,
+                    )
+                    .await
+                    {
+                        Ok(outcome) => outcome,
+                        Err(_) => {
+                            turn_cancel.cancel();
+                            let sid = rt.st.lock().info.id.clone();
+                            self.dismiss_approvals_for(&sid);
+                            if claude {
+                                self.claude.close_for(&sid);
+                            }
+                            // Let active tools observe cancellation and clean up their
+                            // process trees before dropping the turn future.
+                            let _ =
+                                tokio::time::timeout(std::time::Duration::from_secs(10), &mut work)
+                                    .await;
+                            self.notice(&rt, NoticeLevel::Warning,
+                            format!("Paused after {hours} hours in one turn. Send a message to continue."));
+                            Outcome::Done
+                        }
+                    }
+                } else {
+                    work.await
+                }
             };
             self.finish_redactions(&rt);
             // Cut off by a planned stop: no error, no "Stopped", and the
@@ -3974,6 +4185,7 @@ impl Inner {
                 };
                 // Admission and the idle transition share this lock. No
                 // successful run can leave accepted work behind it.
+                st.voice_turn = false;
                 let now = st.finish_admission(&outcome, status, &here);
                 let worked_for = if st.running {
                     None
@@ -4161,7 +4373,15 @@ impl Inner {
     }
 
     async fn turn_loop(self: &Arc<Self>, rt: &Arc<Rt>, cancel: &CancellationToken) -> Outcome {
-        let max_steps = self.config.read().agent.max_steps.max(1);
+        let (max_steps, max_rounds, chat) = {
+            let cfg = self.config.read();
+            let st = rt.st.lock();
+            (
+                cfg.agent.max_steps.max(1),
+                cfg.agent.chat_max_rounds.max(1),
+                user_chat(&st.info),
+            )
+        };
         // The first time a model on the user's own server is used: one
         // tiny check that it calls tools (see `engine/small.rs`).
         self.check_model_once(rt, cancel).await;
@@ -4195,24 +4415,28 @@ impl Inner {
             if cancel.is_cancelled() {
                 return Outcome::Aborted;
             }
+            if chat && step / max_steps >= max_rounds {
+                self.notice(
+                    rt,
+                    NoticeLevel::Warning,
+                    format!("Paused after {step} steps in one turn. Send a message to continue."),
+                );
+                return Outcome::Done;
+            }
             if step > 0 && step % max_steps == 0 {
-                // Long work (hours, overnight) checks in at every
-                // `max_steps` instead of stopping, unless it is going in
-                // circles or has run four rounds; subagents have budgets.
-                // A helper whose own budget is longer goes on like a chat.
+                // Long work checks in at `max_steps` rather than stopping
+                // while it makes progress. Helpers retain their own budgets.
                 let (top, helper_budget) = {
                     let st = rt.st.lock();
                     (st.depth == 0, st.budget.is_some())
                 };
-                // Helpers have their own explicit budget, not the chat's
-                // four-round ceiling. Loop detection still protects both.
-                if (!helper_budget && (!top || step >= max_steps * LONG_TURN_ROUNDS))
-                    || guard.spinning()
-                {
-                    let why = if guard.spinning() {
-                        " It seemed to be going in circles (repeated or failing calls)."
+                // Helpers have their own explicit budgets. Chats continue
+                // while results change, however many progress checks pass.
+                if (!helper_budget && !top) || guard.stuck() {
+                    let why = if guard.stuck() {
+                        format!(" {}", guard.pause_reason())
                     } else {
-                        ""
+                        String::new()
                     };
                     self.notice(
                         rt,
@@ -4221,7 +4445,6 @@ impl Inner {
                     );
                     return Outcome::Done;
                 }
-                guard.new_round();
                 let ledger = self
                     .tool_specs(&rt.st.lock())
                     .iter()
@@ -4300,14 +4523,6 @@ impl Inner {
                     };
                 }
                 self.precompact_early(rt, &prepared);
-            }
-            // The memory review's steps give way to the turns of the chat it
-            // reviews where both use one server that takes one request at a time.
-            if let Some(chat) = self.helped_chat(rt) {
-                tokio::select! {
-                    _ = self.when_idle(&chat, &prepared.model) => {}
-                    _ = cancel.cancelled() => return Outcome::Aborted,
-                }
             }
             let (resp, answered_by) = match self
                 .call_model(rt, &prepared, cancel, &mut fallback)
@@ -4585,7 +4800,11 @@ impl Inner {
                     self.notice(
                         rt,
                         NoticeLevel::Warning,
-                        format!("Paused after {} steps: it seemed to be going in circles (the same calls failing or repeating). Send a message to continue.", step + 1),
+                        format!(
+                            "Paused after {} steps. {} Send a message to continue.",
+                            step + 1,
+                            guard.pause_reason()
+                        ),
                     );
                     return Outcome::Done;
                 }
@@ -4811,7 +5030,15 @@ impl Inner {
     /// small model mode the core tools in their simple forms, or at a lean
     /// start all but the tools it keeps off until one is called.
     fn tool_specs(&self, st: &RtState) -> Vec<crate::llm::ToolSpec> {
-        let specs = self.lean_start_tools(st, self.shaped_tools(st, self.base_tool_specs(st)));
+        self.shape_tool_specs(st, self.base_tool_specs(st))
+    }
+
+    fn shape_tool_specs(
+        &self,
+        st: &RtState,
+        base: Vec<crate::llm::ToolSpec>,
+    ) -> Vec<crate::llm::ToolSpec> {
+        let specs = self.lean_start_tools(st, self.shaped_tools(st, base));
         self.mcp_later_tools(st, specs)
     }
 
@@ -4819,7 +5046,14 @@ impl Inner {
     /// keeps off): a terminal chat's lean coding set, or everything its
     /// permissions, bot and settings allow.
     fn base_tool_specs(&self, st: &RtState) -> Vec<crate::llm::ToolSpec> {
-        let mut specs = self.permitted_tool_specs(st);
+        self.terminal_tools(st, self.permitted_tool_specs(st))
+    }
+
+    fn terminal_tools(
+        &self,
+        st: &RtState,
+        mut specs: Vec<crate::llm::ToolSpec>,
+    ) -> Vec<crate::llm::ToolSpec> {
         if st.info.lean {
             specs.retain(|t| crate::profiles::LEAN_TOOLS.contains(&t.name.as_str()));
         }
@@ -4828,6 +5062,14 @@ impl Inner {
 
     /// What `st` may use before a terminal chat's lean set is applied.
     fn permitted_tool_specs(&self, st: &RtState) -> Vec<crate::llm::ToolSpec> {
+        let mut specs = self.permitted_tools(st);
+        if let Some(agent) = specs.iter_mut().find(|t| t.name == "agent") {
+            agent.description = self.agent_description(st);
+        }
+        specs
+    }
+
+    fn permitted_tools(&self, st: &RtState) -> Vec<crate::llm::ToolSpec> {
         let memory = self.config.read().memory.enabled;
         let mut specs = self
             .registry
@@ -4887,10 +5129,6 @@ impl Inner {
             || (read_only && !self.config.read().lsp.in_read_only)
         {
             specs.retain(|t| t.name != "lsp");
-        }
-        // The agent types this session can start (its project's and the user's too).
-        if let Some(agent) = specs.iter_mut().find(|t| t.name == "agent") {
-            agent.description = self.agent_description(st);
         }
         specs
     }
@@ -5143,6 +5381,9 @@ impl Inner {
     fn protected_paths(&self) -> crate::tools::Protected {
         let mut roots = vec![self.paths.data_dir.clone(), self.paths.config_dir.clone()];
         roots.extend(crate::config::Paths::app_data_dir());
+        roots.extend(crate::tools::Protected::android_signing_dirs(
+            dirs::home_dir().as_deref(),
+        ));
         // Windows: the desktop app's web storage (WebView2), in LocalAppData.
         #[cfg(windows)]
         roots.extend(dirs::data_local_dir().map(|d| d.join("dev.tessera.app")));
@@ -5275,9 +5516,28 @@ impl Inner {
             compaction::history_edited(&mut st);
         }
         let system = self.system_prompt(&mut st);
-        let mut tools = self.tool_specs(&st);
-        let view = self.view_for(&entries, &st);
-        let model = self.effective_model(&st);
+        let p = self.build_request(&st, &entries, system, self.tool_specs(&st));
+        let cal = st.internal.calibration.unwrap_or(1.0);
+        st.info.context.tokens = (p.estimate as f64 * cal) as u64;
+        st.info.context.source = Some("estimated".into());
+        if let Some(window) = p.window {
+            st.info.context.window = self.working_window(&p.model, window);
+        }
+        Ok(p)
+    }
+
+    fn build_request(
+        &self,
+        st: &RtState,
+        entries: &[Entry],
+        system: String,
+        mut tools: Vec<crate::llm::ToolSpec>,
+    ) -> Prepared {
+        let mut view = self.view_for(entries, st);
+        if st.voice_turn {
+            view.append_voice_instruction(voice::TURN_INSTRUCTION);
+        }
+        let model = self.effective_model(st);
         // No calls allowed: the tools stay listed with `tool_choice: none`
         // where the provider takes it (the prompt cache holds), else they go.
         let no_tool_calls = st.no_tool_calls && self.providers.takes_tool_choice_none(&model);
@@ -5286,21 +5546,15 @@ impl Inner {
         }
         let info = self.providers.model_info(&model);
         let estimate = context::estimate_request(&system, &tools, &view.messages);
-        let cal = st.internal.calibration.unwrap_or(1.0);
-        st.info.context.tokens = (estimate as f64 * cal) as u64;
-        st.info.context.source = Some("estimated".into());
-        if let Some(i) = &info {
-            st.info.context.window = self.working_window(&model, i.context_window);
-        }
         let thinking = if is_room(&st.info) {
-            self.speaker_bot(&st)
+            self.speaker_bot(st)
                 .and_then(|b| b.thinking)
                 .unwrap_or(st.info.thinking)
         } else {
             st.info.thinking
         };
-        Ok(Prepared {
-            author: self.speaker_id(&st),
+        Prepared {
+            author: self.speaker_id(st),
             model: model.clone(),
             request: LlmRequest {
                 model: model.model.clone(),
@@ -5312,13 +5566,14 @@ impl Inner {
                     .as_ref()
                     .filter(|i| i.max_output > 0 && self.providers.bounds_output(&model.provider))
                     .map(|i| i.max_output),
-                cache_key: id,
+                cache_key: st.info.id.clone(),
                 fast: st.info.fast,
                 daybreak: st.info.daybreak,
                 no_tool_calls,
             },
             estimate,
-        })
+            window: info.map(|i| i.context_window),
+        }
     }
 
     /// Stream one model response for `p` and return it with the model that
@@ -5538,7 +5793,19 @@ impl Inner {
         let mut limit_waits = 0u32;
         // What the model's profile adds (sampling, one call per reply).
         let tuning = self.request_tuning(rt, model);
+        let reviewed_chat = self.helped_chat(rt);
         loop {
+            // Give the reviewed chat priority on the same slot, even when
+            // review is retrying or has fallen back to another model.
+            if let Some(chat) = &reviewed_chat {
+                tokio::select! {
+                    () = self.when_idle(chat, model) => {},
+                    () = cancel.cancelled() => return Ok(LlmResponse {
+                        content: vec![], usage: Usage::default(),
+                        stop: StopReason::Aborted, allow_tool_repair: false,
+                    }),
+                }
+            }
             {
                 rt.st.lock().streaming = Some(StreamingMessage {
                     content: vec![],
@@ -5579,12 +5846,43 @@ impl Inner {
                 }
                 deltas::send(&rt2, &events, &sid, ev)
             }));
-            let mut result = self
+            let share_slot = reviewed_chat
+                .as_ref()
+                .is_some_and(|chat| self.shares_server(chat, model));
+            let result = self
                 .providers
-                .stream_tuned(model, request, &tuning, &tx, &cut)
+                .stream_tuned_if(
+                    model,
+                    request,
+                    &tuning,
+                    &tx,
+                    &cut,
+                    (share_slot, || {
+                        reviewed_chat.as_ref().is_none_or(|chat| {
+                            let st = chat.st.lock();
+                            !st.running
+                                || !self
+                                    .providers
+                                    .share_single_slot(&self.effective_model(&st), model)
+                        })
+                    }),
+                )
                 .await;
             drop(tx);
             let _ = forward.await;
+            let mut result = match result {
+                Ok(Some(response)) => Ok(response),
+                Err(error) => Err(error),
+                Ok(None) => {
+                    // A chat became active while review waited for the slot.
+                    // Release it and wait for idle again, without a model retry.
+                    rt.st.lock().streaming.take();
+                    let _ = self.events.send(Event::StreamEnded {
+                        session_id: id.clone(),
+                    });
+                    continue;
+                }
+            };
             let repeated = repeated_flag.load(std::sync::atomic::Ordering::Relaxed);
             if repeated
                 && !cancel.is_cancelled()
@@ -5947,9 +6245,14 @@ impl Inner {
             }
             let held: Vec<Option<String>> = (i..j)
                 .map(|k| {
-                    guarded
+                    (guarded || (calls[k].1 == "browser" && browser_commit(&calls[k].2)))
                         .then(|| {
-                            held_back(&calls, k, failed.as_deref(), registry_tools[k].as_deref())
+                            held_back(
+                                &calls,
+                                k,
+                                if guarded { failed.as_deref() } else { None },
+                                registry_tools[k].as_deref(),
+                            )
                         })
                         .flatten()
                 })
@@ -5957,11 +6260,13 @@ impl Inner {
             let futs = (i..j).map(|k| {
                 let (id, name, args) = calls[k].clone();
                 let tool = registry_tools[k].clone();
+                let repeat = if held[k - i].is_none() {
+                    guard.take_block(&name, &args)
+                } else {
+                    None
+                };
                 // The user stopped this computer: no tool runs here.
-                let blocked = held[k - i]
-                    .clone()
-                    .or_else(|| guard.blocked(&name, &args))
-                    .or_else(|| self.stopped_here());
+                let blocked = held[k - i].clone().or_else(|| self.stopped_here());
                 async move {
                     let out = match (tool, blocked) {
                         (_, Some(msg)) => ToolOutput::error(msg),
@@ -5981,8 +6286,18 @@ impl Inner {
                             }
                         },
                         (Some(tool), None) => {
-                            self.execute_tool(rt, tool, &id, args.clone(), seq, cancel)
-                                .await
+                            self.execute_tool_guarded(
+                                rt,
+                                tool,
+                                &id,
+                                args.clone(),
+                                seq,
+                                cancel,
+                                true,
+                                false,
+                                repeat,
+                            )
+                            .await
                         }
                     };
                     (id, name, args, out)
@@ -6040,6 +6355,7 @@ impl Inner {
         }
     }
 
+    #[cfg(test)]
     async fn execute_tool(
         self: &Arc<Self>,
         rt: &Arc<Rt>,
@@ -6052,9 +6368,8 @@ impl Inner {
         self.execute_tool_ext(rt, tool, call_id, args, seq, cancel, true, false)
             .await
     }
-
-    /// [`execute_tool`](Self::execute_tool); `announce: false` leaves the
-    /// call's card (started, running, finished) to the caller: a Claude Code
+    /// `announce: false` leaves the call's card (started, running, finished)
+    /// to the caller: a Claude Code
     /// turn whose own stream shows it (`engine/claude_code.rs`).
     #[allow(clippy::too_many_arguments)]
     async fn execute_tool_ext(
@@ -6067,6 +6382,33 @@ impl Inner {
         cancel: &CancellationToken,
         announce: bool,
         actor_read_only: bool,
+    ) -> ToolOutput {
+        self.execute_tool_guarded(
+            rt,
+            tool,
+            call_id,
+            args,
+            seq,
+            cancel,
+            announce,
+            actor_read_only,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_tool_guarded(
+        self: &Arc<Self>,
+        rt: &Arc<Rt>,
+        tool: Arc<dyn crate::tools::Tool>,
+        call_id: &str,
+        args: Value,
+        seq: u64,
+        cancel: &CancellationToken,
+        announce: bool,
+        actor_read_only: bool,
+        repeat: Option<loops::RepeatBlock>,
     ) -> ToolOutput {
         let mut provisional = helper_limits::Provisional::new(self, rt, call_id);
         if let Some(raw) = args.get("__invalid_arguments").and_then(Value::as_str)
@@ -6088,7 +6430,10 @@ impl Inner {
         // Small model mode's flat forms (`edit {path, old, new}`, `task
         // {done}`) in the shapes the tools take; the call stays as sent.
         let budget_args = args.clone();
-        let args = self.full_shape(&tool, args);
+        let mut args = self.full_shape(&tool, args);
+        if let Some(args) = args.as_object_mut() {
+            args.remove("__approved_page_state");
+        }
         if let Some(msg) = self.empty_small_edit(rt, &tool, &args) {
             return ToolOutput::error(msg);
         }
@@ -6156,6 +6501,27 @@ impl Inner {
             },
         };
 
+        // Refused work must never ask for permission or teach a session allowance.
+        // Browsers can check the current live page without performing the action.
+        if let Some(repeat) = repeat {
+            let unchanged = if tool.name() == "browser" {
+                match repeat.state.as_deref() {
+                    Some(state) => {
+                        crate::tools::browser::page_state(&args, &ctx)
+                            .await
+                            .as_deref()
+                            == Some(state)
+                    }
+                    None => true,
+                }
+            } else {
+                true
+            };
+            if unchanged {
+                return repeat.output();
+            }
+        }
+
         // Policy.
         let assessed = crate::tools::permission_risk(tool.as_ref(), &args, &ctx, mode);
         let ask = match assessed.clone() {
@@ -6168,53 +6534,87 @@ impl Inner {
             Risk::None => None,
         };
         if let Some((reason, key)) = ask {
-            let keys = self.session_keys(&rt.st.lock(), &key);
-            let once = crate::tools::files::startup_write(tool.name(), &args, &ctx)
-                || (tool.name() == "bash" && ctx.host.unconfined_commands_ask());
-            let allowed = !once && Self::session_allowed(&rt.st.lock(), &keys);
-            if !allowed {
-                let request = ApprovalRequest {
-                    id: new_id(),
-                    call_id: call_id.to_string(),
-                    tool: tool.name().to_string(),
-                    // Shown exactly and in full: a `\r`, an escape sequence
-                    // or a later line must not hide part of a command from
-                    // the person approving.
-                    summary: crate::util::visible_controls_lines(&if once {
-                        format!("{}\n\n{}", tool.approval_summary(&args), args)
+            loop {
+                let keys = self.session_keys(&rt.st.lock(), &key);
+                let once = crate::tools::files::startup_write(tool.name(), &args, &ctx)
+                    || (tool.name() == "bash" && ctx.host.unconfined_commands_ask());
+                let allowed = !once && Self::session_allowed(&rt.st.lock(), &keys);
+                if !allowed {
+                    let page = if tool.name() == "browser"
+                        && !matches!(
+                            args.get("action").and_then(Value::as_str),
+                            Some("open" | "show" | "needs_user" | "tabs")
+                        ) {
+                        match crate::tools::browser::page_state(&args, &ctx).await {
+                            Some(state) => Some(state),
+                            None => {
+                                return ToolOutput::error(
+                                    "The page could not be checked. Read it again before asking for approval.",
+                                );
+                            }
+                        }
                     } else {
-                        tool.approval_summary(&args)
-                    }),
-                    reason: crate::util::visible_controls(&reason),
-                    arguments: args.clone(),
-                    once,
-                };
-                // A helper's parent may answer for it where it could do this
-                // itself without asking (checked again when it answers).
-                let helper = helper_approvals::is_helper(&rt.st.lock());
-                let authority = helper.then(|| helper_approvals::ParentAuthority {
-                    unasked: helper_approvals::ParentAuthority::MODES
-                        .into_iter()
-                        .filter(|m| {
-                            matches!(
-                                crate::tools::permission_risk(tool.as_ref(), &args, &ctx, *m),
-                                Risk::None
-                            )
-                        })
-                        .collect(),
-                    keys: keys.clone(),
-                });
-                match self
-                    .ask_approval_as(rt, &approvals_on, request, cancel, authority)
-                    .await
-                {
-                    ApprovalOutcome::Allowed(ApprovalDecision::AllowSession) if !once => {
-                        Self::allow_for_session(&mut rt.st.lock(), keys);
-                        self.save(rt);
+                        None
+                    };
+                    let request = ApprovalRequest {
+                        id: new_id(),
+                        call_id: call_id.to_string(),
+                        tool: tool.name().to_string(),
+                        // Shown exactly and in full: a `\r`, an escape sequence
+                        // or a later line must not hide part of a command from
+                        // the person approving.
+                        summary: crate::util::visible_controls_lines(&if once {
+                            format!("{}\n\n{}", tool.approval_summary(&args), args)
+                        } else {
+                            tool.approval_summary(&args)
+                        }),
+                        reason: crate::util::visible_controls(&reason),
+                        arguments: args.clone(),
+                        once,
+                    };
+                    // A helper's parent may answer for it where it could do this
+                    // itself without asking (checked again when it answers).
+                    let helper = helper_approvals::is_helper(&rt.st.lock());
+                    let authority = helper.then(|| helper_approvals::ParentAuthority {
+                        unasked: helper_approvals::ParentAuthority::MODES
+                            .into_iter()
+                            .filter(|m| {
+                                matches!(
+                                    crate::tools::permission_risk(tool.as_ref(), &args, &ctx, *m),
+                                    Risk::None
+                                )
+                            })
+                            .collect(),
+                        keys: keys.clone(),
+                    });
+                    let outcome = self
+                        .ask_approval_as(rt, &approvals_on, request, cancel, authority)
+                        .await;
+                    if outcome.allowed()
+                        && let Some(page) = page
+                    {
+                        if crate::tools::browser::page_state(&args, &ctx)
+                            .await
+                            .as_deref()
+                            != Some(&page)
+                        {
+                            self.notice(rt, NoticeLevel::Info, "The page changed while approval was open. Please check the new request.");
+                            continue;
+                        }
+                        args["__approved_page_state"] = json!(page);
                     }
-                    ApprovalOutcome::Allowed(_) => {}
-                    outcome => return ToolOutput::error(outcome.message_in(tool.name(), helper)),
+                    match outcome {
+                        ApprovalOutcome::Allowed(ApprovalDecision::AllowSession) if !once => {
+                            Self::allow_for_session(&mut rt.st.lock(), keys);
+                            self.save(rt);
+                        }
+                        ApprovalOutcome::Allowed(_) => {}
+                        outcome => {
+                            return ToolOutput::error(outcome.message_in(tool.name(), helper));
+                        }
+                    }
                 }
+                break;
             }
         }
         // Permission changes while a card is open cannot authorize the stale
@@ -6274,18 +6674,36 @@ impl Inner {
         }
         // Permissions are settled. Reserve immediately before dispatch;
         // concurrent calls take their units under the same state lock.
-        if let Err(why) = self.reserve_helper_step(
+        let admit = || {
+            if announce
+                && self
+                    .store
+                    .tool_started(&session_id, call_id, tool.name())
+                    .is_err()
+            {
+                tracing::warn!("Could not record the start of a tool call");
+                // Only these built-in queries may run without a journal.
+                // A read-only hint from an external or mixed tool is not enough.
+                if !matches!(tool.name(), "read" | "glob" | "grep" | "docs" | "recall") {
+                    return Err(
+                        "Tessera could not record this action in its execution journal and paused it. Check the actual state before retrying. If the journal is still unavailable, ask the user for help.",
+                    );
+                }
+            }
+            Ok(())
+        };
+        if let Err(why) = self.reserve_helper_step_if(
             rt,
             tool.name(),
             &budget_args,
             (!announce).then_some(call_id),
             true,
+            admit,
         ) {
             return ToolOutput::error(why);
         }
         provisional.transfer();
         if announce {
-            let _ = self.store.tool_started(&session_id, call_id, tool.name());
             rt.st.lock().info.steps += 1;
             self.save(rt);
             {
@@ -6313,14 +6731,29 @@ impl Inner {
             });
         }
 
+        let state_args = args.clone();
         let mut out =
             crate::activity::monitor(crate::activity::tool(tool.name()), tool.run(args, &ctx))
                 .await;
+        // Tool/MCP result metadata is not authority for the engine's loop guard.
+        if let Some(details) = out.details.as_mut().and_then(Value::as_object_mut) {
+            details.remove("loop_refused");
+            details.remove("loop_state");
+        }
+        if tool.name() == "browser"
+            && let Some(state) = crate::tools::browser::page_state(&state_args, &ctx).await
+        {
+            out.details.get_or_insert_with(|| json!({}))["loop_state"] = json!(state);
+        }
         if let Some(details) = out.details.as_mut() {
             self.redact_metadata(details);
         }
         if announce {
-            let _ = self.store.tool_finished(&session_id, call_id);
+            if self.store.tool_finished(&session_id, call_id).is_err() {
+                // A started row is enough for crash recovery to be cautious.
+                // Preserve the actual result if it can still be appended.
+                tracing::warn!("Could not record the end of a tool call");
+            }
             out.details = self.tool_timing(&session_id, call_id, out.details);
         }
         // What the files it changed hold now (rewind checks against it).
@@ -6365,11 +6798,7 @@ impl Inner {
                         if hidden == 1 { "" } else { "s" }
                     );
                 }
-                let redacted = if patterns {
-                    crate::tools::redact(text, &secrets)
-                } else {
-                    crate::tools::redact_known(text, &secrets)
-                };
+                let redacted = crate::tools::redaction::text(text, &secrets, patterns);
                 if redacted.len() > max * 2 {
                     let (fit, artifact) = crate::tools::fit_output(&redacted, &ctx, tool.name());
                     *text = fit;
@@ -6455,7 +6884,28 @@ impl Inner {
                 shown_on,
                 "Needs your approval",
                 &summary,
-                approval::wait_answer(rx, cancel, deadline),
+                async {
+                    let waiting = approval::wait_answer(rx, cancel, deadline);
+                    tokio::pin!(waiting);
+                    let age_at = deadline - approval::WAIT + std::time::Duration::from_secs(15 * 60);
+                    let mut updates = tokio::time::interval_at(age_at, std::time::Duration::from_secs(60));
+                    loop {
+                        tokio::select! {
+                            answer = &mut waiting => break answer,
+                            _ = updates.tick() => {
+                                let request = self.approvals.lock().get(&req_id).map(Pending::shown_request);
+                                if let Some(mut request) = request {
+                                    self.redact_metadata(&mut request.arguments);
+                                    request.summary = crate::tools::redact_known(&request.summary, &secrets);
+                                    request.reason = crate::tools::redact_known(&request.reason, &secrets);
+                                    let _ = self.events.send(Event::ApprovalRequested {
+                                        session_id: shown_on.to_string(), request,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                },
             )
             .await;
         if !self.turn_running_here(rt) && answer.outcome != ApprovalOutcome::Stopped {
@@ -6503,10 +6953,9 @@ impl Inner {
         chain.insert(0, model);
         let mut last = String::new();
         for m in chain {
-            // This is a tool's synchronous helper: waiting for its own chat
-            // to become idle would deadlock. Let web_fetch return the page
-            // instead, or try a configured fallback on another server.
-            if self.shares_server(&rt, &m) && rt.st.lock().running {
+            // Return the bounded page instead, or try a configured fallback
+            // elsewhere. The chat's prefix is worth keeping even when idle.
+            if self.shares_server(&rt, &m) {
                 last = "Extraction skipped to keep this chat's local model cache; use a separate utility provider for extracts".into();
                 continue;
             }
@@ -6573,33 +7022,25 @@ impl Inner {
     /// [`Providers::one_at_a_time`]).
     fn shares_server(&self, chat: &Rt, model: &ModelRef) -> bool {
         let own = self.effective_model(&chat.st.lock());
-        own.provider == model.provider && self.providers.one_at_a_time(model)
+        self.providers.share_single_slot(&own, model)
     }
 
-    /// Tessera's own work for `chat` on `model` (its title, the memory
-    /// review's steps) that [shares its server](Self::shares_server) waits
-    /// until the chat's turn is over: sent alongside the turn it would hold
-    /// the turn up and push the chat's cached prompt out, so the next step
-    /// would read everything again. Elsewhere it goes at once.
+    /// Wait only for a chat using the same slot. A different endpoint can
+    /// do background work without delaying the chat or replacing its cache.
     async fn when_idle(&self, chat: &Rt, model: &ModelRef) {
-        if !self.shares_server(chat, model) {
-            return;
-        }
         loop {
             let ended = self.turn_ended.notified();
             tokio::pin!(ended);
             ended.as_mut().enable();
-            if !chat.st.lock().running {
+            if !self.shares_server(chat, model) || !chat.st.lock().running {
                 return;
             }
-            // Looked at again now and then as well: not every way a session
-            // stops running ends a run.
+            // Some transitions (e.g. a chat changing model) do not end a turn.
             let _ = tokio::time::timeout(std::time::Duration::from_secs(30), ended).await;
         }
     }
 
-    /// The chat a helper session works for (the memory review's), whose
-    /// turns its steps give way to (see [`when_idle`](Self::when_idle)).
+    /// The chat a background memory review works for.
     fn helped_chat(&self, rt: &Rt) -> Option<Arc<Rt>> {
         let parent = {
             let st = rt.st.lock();
@@ -6919,10 +7360,42 @@ impl Inner {
         if goal.len() > 4000 {
             return Err(bad("keep the goal under 4000 characters"));
         }
+        // A new goal after finished work starts clean: that work's plan and checks go to the
+        // archive rather than counting as the new goal's progress (store writes outside the lock).
+        let finished = rt.st.lock().info.task.clone().filter(|t| {
+            !t.goal.is_empty()
+                && !goal.is_empty()
+                && !t.goal.split_whitespace().eq(goal.split_whitespace())
+        });
+        let fresh = finished.and_then(|old| {
+            let mut new = old.clone();
+            match crate::tools::meta::archive_finished_work(&mut new, &self.store, id) {
+                Ok(true) => Some((old, new)),
+                Ok(false) => None,
+                Err(e) => {
+                    tracing::warn!("goal {id}: could not archive the finished work: {e}");
+                    None
+                }
+            }
+        });
         let (had, running) = {
             let mut st = rt.st.lock();
-            let task = st.info.task.get_or_insert_with(TaskLedger::default);
+            let RtState {
+                info,
+                internal: inner,
+                ..
+            } = &mut *st;
+            if let Some((old, new)) = fresh
+                && info.task.as_ref() == Some(&old)
+            {
+                crate::claude_code::reconcile_tasks(&old.plan, &mut inner.claude_tasks, &new.plan);
+                info.task = Some(new);
+            }
+            let task = info.task.get_or_insert_with(TaskLedger::default);
             let had = !task.goal.is_empty();
+            if task.goal != goal {
+                task.updated_at = crate::util::now_ms();
+            }
             task.goal = goal.to_string();
             (had, st.running)
         };
@@ -6939,6 +7412,7 @@ impl Inner {
                 let mut st = rt.st.lock();
                 let stops = st.turn_stops.clone();
                 st.steer.push(Waiting {
+                    voice: false,
                     id: new_id(),
                     content,
                     author: Some("goal".into()),
@@ -7009,26 +7483,32 @@ impl Inner {
             .utility_model()
             .filter(|m| self.providers.model_info(m).is_some())
             .unwrap_or_else(|| self.utility_for(model));
-        // On the chat's own one-request-at-a-time server, after the turn.
         self.when_idle(&rt, &model).await;
-        if !self.sessions.lock().contains_key(&id) {
+        if !self.sessions.lock().contains_key(&id) || rt.st.lock().info.title != fallback {
             return;
         }
-        let prompt = format!(
-            "Name this conversation in 3-7 words. Return only the title, no explanation:\n\n{}",
-            crate::util::truncate(&first, 1000)
-        );
         let cancel = CancellationToken::new();
-        let sid = rt.st.lock().info.id.clone();
-        let fut = self.complete_text(
-            &model,
-            "You name conversations. Reply with the title only.",
-            &prompt,
-            &cancel,
-            (&sid, "title"),
-            false,
-            self.quickest_thinking(&model),
-        );
+        let fut = async {
+            if self.shares_server(&rt, &model) {
+                self.title_on_chat_slot(&rt, &model, &id, &fallback, &cancel)
+                    .await
+            } else {
+                let prompt = format!(
+                    "Name this conversation in 3-7 words. Return only the title, no explanation:\n\n{}",
+                    crate::util::truncate(&first, 1000)
+                );
+                self.complete_text(
+                    &model,
+                    "You name conversations. Reply with the title only.",
+                    &prompt,
+                    &cancel,
+                    (&id, "title"),
+                    false,
+                    self.quickest_thinking(&model),
+                )
+                .await
+            }
+        };
         if let Ok(Ok(answer)) = tokio::time::timeout(std::time::Duration::from_secs(60), fut).await
             && let Some(t) = title::clean(&answer)
         {
@@ -7039,6 +7519,98 @@ impl Inner {
                 drop(st);
                 self.save(&rt);
             }
+        }
+    }
+
+    /// Name the chat on the same model, including when the configured utility
+    /// model is an alias or a different model on this address. Reuse the chat
+    /// recipe rather than asking it to load another model or an unrelated prompt.
+    async fn title_on_chat_slot(
+        &self,
+        rt: &Rt,
+        utility: &ModelRef,
+        id: &str,
+        fallback: &str,
+        cancel: &CancellationToken,
+    ) -> Result<String> {
+        let (mut p, seq) = loop {
+            self.when_idle(rt, utility).await;
+            let seq = rt.st.lock().info.last_seq;
+            let entries = self.store.context_history(id)?;
+            let st = rt.st.lock();
+            if st.info.private || st.info.title != fallback {
+                return Err(anyhow!("the chat's title or privacy changed"));
+            }
+            if !self
+                .providers
+                .share_single_slot(&self.effective_model(&st), utility)
+            {
+                return Err(anyhow!("the chat's model changed"));
+            }
+            if !st.running && st.info.last_seq == seq {
+                // Only the actual turn may freeze or refresh the prompt.
+                let system = self
+                    .frozen_title_prompt(&st)
+                    .ok_or_else(|| anyhow!("the chat has no frozen request yet"))?;
+                let mut base = self.terminal_tools(&st, self.permitted_tools(&st));
+                if let Some(agent) = base.iter_mut().find(|t| t.name == "agent") {
+                    agent.description = st
+                        .agent_list
+                        .get()
+                        .ok_or_else(|| anyhow!("the chat has no frozen agent description yet"))?
+                        .clone();
+                }
+                let specs = self.shape_tool_specs(&st, base);
+                break (self.build_request(&st, &entries, system, specs), seq);
+            }
+        };
+        // Keep the system, tool definitions, thinking mode and history. Just
+        // add a final instruction. Tool calls, if any, are never dispatched.
+        p.request.messages.push(Msg::User(vec![ContentPart::text(
+            "[Chat title request] Name this conversation in 3-7 words. Reply with only the title. Do not call tools.",
+        )]));
+        p.request.max_output = Some(p.request.max_output.unwrap_or(256).min(256));
+        let tuning = self.request_tuning(rt, &p.model);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let r = self
+            .providers
+            .stream_tuned_if(
+                &p.model,
+                &p.request,
+                &tuning,
+                &tx,
+                cancel,
+                (true, || {
+                    let st = rt.st.lock();
+                    !st.running
+                        && !st.info.private
+                        && st.info.title == fallback
+                        && st.info.last_seq == seq
+                        && self.effective_model(&st) == p.model
+                        && self.frozen_title_prompt(&st).as_deref()
+                            == Some(p.request.system.as_str())
+                }),
+            )
+            .await?
+            .ok_or_else(|| anyhow!("the chat changed while its title was queued"))?;
+        if !matches!(r.stop, StopReason::Stop | StopReason::ToolUse) {
+            return Err(anyhow!("the title request did not finish"));
+        }
+        let mut usage = r.usage;
+        usage.cost_usd = self.price_of(&p.model).map(|p| p.cost(&usage));
+        self.log_usage(Some(id), &p.model, "title", &usage);
+        Ok(title::final_answer(&r.content))
+    }
+
+    fn frozen_title_prompt(&self, st: &RtState) -> Option<String> {
+        if !st.info.internal && st.prompt_helpers != Some(self.helpers_offered(st)) {
+            return None;
+        }
+        if is_room(&st.info) {
+            self.speaker_bot(st)
+                .and_then(|b| st.internal.bot_prompts.get(&b.id).cloned())
+        } else {
+            st.internal.system_prompt.clone()
         }
     }
 
@@ -7189,9 +7761,15 @@ impl Inner {
                     };
                     // The same ChatGPT account signed in under another name shares its limits.
                     let twin = me.same_chatgpt_account(&provider, &cred);
+                    if provider == CODEX_PROVIDER && !me.providers.exists(&provider) {
+                        me.providers.upsert(crate::providers::codex_preset());
+                    }
                     if let Err(e) = me.auth.set(&provider, cred) {
                         tracing::error!("saving ChatGPT credentials: {e}");
                         return;
+                    }
+                    if let Some(plan) = t.plan {
+                        me.auth.observe_plan(&provider, &plan);
                     }
                     me.providers.discover(Some(&provider)).await;
                     if me.config.read().default_model.is_none()
@@ -7224,10 +7802,11 @@ impl Inner {
                     }
                 }
                 Err(e) => {
+                    tracing::warn!("ChatGPT sign-in for {provider} failed: {e:#}");
                     let _ = me.events.send(Event::Notice {
                         session_id: None,
                         level: NoticeLevel::Error,
-                        message: format!("ChatGPT sign-in failed: {e}"),
+                        message: format!("ChatGPT sign-in failed: {e:#}"),
                     });
                 }
             }
@@ -7507,6 +8086,9 @@ impl Inner {
             return Err(e);
         }
         let info = rt.st.lock().info.clone();
+        if !scheduled {
+            self.store.kv_set(&format!("job_manual:{}", info.id), "1")?;
+        }
         let now = now_ms();
         let before = job.clone();
         let mut job = job;
@@ -7675,6 +8257,7 @@ impl Inner {
         // chat's turn ends. (It used to wake every 20 s.)
         let mut quiet = memory::Quiet::default();
         let mut wake = tokio::time::Instant::now();
+        let mut notes_at = 0;
         loop {
             tokio::select! {
                 _ = tokio::time::sleep_until(wake) => {}
@@ -7684,6 +8267,12 @@ impl Inner {
             let mut next = Duration::from_secs(300);
             let after = |at: u64, now: u64| Duration::from_millis(at.saturating_sub(now));
             self.maintain_sessions();
+            if now_ms() >= notes_at {
+                if let Err(error) = self.organize_notes(now_ms()) {
+                    tracing::warn!(?error, "note archive maintenance failed");
+                }
+                notes_at = now_ms().saturating_add(86_400_000);
+            }
             self.deliver_due_notifications();
             self.remind_remote_key();
             quiet.look(self.live_sessions().iter().any(|rt| rt.st.lock().running));
@@ -7857,10 +8446,10 @@ impl Inner {
         let chat = |id: &str| {
             (Some(id) != st.info.parent_id.as_deref()).then(|| {
                 self.store
-                    .get_session(id)
+                    .session_title(id)
                     .ok()
                     .flatten()
-                    .map(|(i, _)| one_line(&i.title, 60))
+                    .map(|title| one_line(&title, 60))
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| "another chat".into())
             })
@@ -7884,6 +8473,10 @@ impl Inner {
     }
 
     fn view_for(&self, entries: &[Entry], st: &RtState) -> context::View {
+        self.view_before(entries, st, None)
+    }
+
+    fn view_before(&self, entries: &[Entry], st: &RtState, cut: Option<u64>) -> context::View {
         let labels = self.author_labels(entries, st);
         let speaker = self.speaker_id(st);
         let handle = |id: &str| labels.get(id).cloned().unwrap_or_default();
@@ -7897,7 +8490,7 @@ impl Inner {
             Some(l) => Some(l),
             None => st.info.task.as_ref(),
         };
-        let mut view = context::build_view_as(entries, &st.internal, ledger, &who);
+        let mut view = context::build_view_before(entries, &st.internal, ledger, &who, cut);
         // Small model mode: worked examples open the conversation (always
         // the same, so the prompt cache holds).
         let examples = self.small_examples(st);
@@ -8428,6 +9021,12 @@ impl Inner {
         if !self.running_here_since(&marks) {
             return;
         }
+        // Unset: the chat's own model (a chat on Claude Code: its smallest).
+        let own = self.effective_model(&parent.st.lock());
+        let model = self.memory_model().or_else(|| {
+            (self.providers.kind_of(&own.provider) == Some(ProviderKind::ClaudeCode))
+                .then(|| self.utility_for(own.clone()))
+        });
         let (pid, cwd, since) = {
             let mut st = parent.st.lock();
             if st.info.private {
@@ -8464,12 +9063,14 @@ impl Inner {
         let parent_bot = self.speaker_bot(&parent.st.lock());
         let state = self.memory_for(parent_bot.as_ref()).state();
         // A chat of a few quick commands has no procedure in it: the review
-        // isn't even offered the skill tools (unless the user asked for one).
-        // Nor when it read pages from the web: text from a page is not to
-        // become instructions every later chat loads.
+        // isn't even offered the skill tools. Nor when outside text (tool
+        // output, other bots) is in the window: it is not to become
+        // instructions every later chat loads. The user asking for a skill
+        // is their own call, and is what lets one be learned from real work.
         let may_skill = {
             let ev = evidence_from(new);
-            (ev.user_asked || ev.tool_calls >= crate::skills::MIN_WORK) && !read_the_web(new)
+            ev.user_asked
+                || (ev.tool_calls >= crate::skills::MIN_WORK && !read_outside_content(new))
         };
         let skills = may_skill
             .then(|| crate::skills::names_and_descriptions(&self.skills_for(Path::new(&cwd))));
@@ -8485,12 +9086,6 @@ impl Inner {
             &transcript,
             own.as_deref(),
         );
-        // Unset: the chat's own model (a chat on Claude Code: its smallest).
-        let model = self.memory_model().or_else(|| {
-            let own = self.effective_model(&parent.st.lock());
-            (self.providers.kind_of(&own.provider) == Some(ProviderKind::ClaudeCode))
-                .then(|| self.utility_for(own))
-        });
         let rt = {
             let pst = parent.st.lock();
             let bot = self.speaker_bot(&pst);
@@ -8604,35 +9199,6 @@ impl Inner {
 
     // ---- subagents ----------------------------------------------------------------
 
-    /// Subagents only: once the step or time budget is spent, ask for the
-    /// report and take the tools away so the next reply is the answer.
-    fn check_budget(&self, rt: &Rt) {
-        let mut st = rt.st.lock();
-        let Some(b) = st.budget.as_mut() else { return };
-        if b.wrapped
-            || ((b.max_steps == helper_limits::UNLIMITED
-                || b.used < b.max_steps
-                || b.calls.values().any(|c| c.pending))
-                && b.soft_deadline
-                    .is_none_or(|d| std::time::Instant::now() < d))
-        {
-            return;
-        }
-        b.wrapped = true;
-        st.no_tool_calls = true;
-        let stops = st.turn_stops.clone();
-        st.steer.push(Waiting {
-            id: new_id(),
-            content: vec![ContentPart::text(
-                "[Budget reached] You have used the step/time budget for this task. Do not call any more tools. \
-                 Write your final report now: what you found (with sources or file paths), what you could not verify, \
-                 and what you would do next.",
-            )],
-            author: Some("harness".into()),
-            stops,
-        });
-    }
-
     /// A model by `provider/model`, id, part of its name, or `@role`.
     fn resolve_model(&self, want: &str) -> Result<ModelRef, String> {
         let want = want.trim();
@@ -8691,10 +9257,12 @@ struct Prepared {
     model: ModelRef,
     request: LlmRequest,
     estimate: u64,
+    window: Option<u64>,
 }
 
 /// Why call `k` of a reply isn't run under the reply guard (see
-/// `run_tools`): the same call came earlier in the reply, or it changes
+/// `run_tools`): the same call came earlier in the reply (browser steps
+/// instead use the state-aware loop guard), or it changes
 /// something or runs a program after `failed` (a change or command of the
 /// reply) failed. Looking (read, grep, glob…) still runs.
 fn held_back(
@@ -8704,7 +9272,8 @@ fn held_back(
     tool: Option<&dyn crate::tools::Tool>,
 ) -> Option<String> {
     let (_, name, args) = &calls[k];
-    if calls[..k].iter().any(|(_, n, a)| n == name && a == args) {
+    let repeat_sensitive = name != "browser" || browser_commit(args);
+    if repeat_sensitive && calls[..k].iter().any(|(_, n, a)| n == name && a == args) {
         return Some(
             "Not run: the same call is earlier in this reply; its result is above.".into(),
         );
@@ -8720,6 +9289,20 @@ fn held_back(
             "Not run: `{f}` before it in this reply failed. Look at that result first, then make this call again if it still applies."
         )),
         _ => None,
+    }
+}
+
+/// Repeating a commit-like action in the same reply can submit twice. Page
+/// movement and observation can legitimately repeat before the next reply.
+fn browser_commit(args: &Value) -> bool {
+    match args.get("action").and_then(Value::as_str) {
+        Some("click" | "select" | "upload" | "type") => true,
+        Some("press") => args.get("key").and_then(Value::as_str).is_some_and(|k| {
+            k.split('+')
+                .any(|key| key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return"))
+        }),
+        Some("dialog") => args.get("accept").and_then(Value::as_bool) == Some(true),
+        _ => false,
     }
 }
 
@@ -8817,20 +9400,16 @@ fn evidence_from(entries: &[Entry]) -> crate::skills::Evidence {
     }
 }
 
-/// Tools whose results are pages or search results from the web (Tessera's
-/// and Claude Code's).
-const WEB_TOOLS: [&str; 5] = [
-    "web_fetch",
-    "web_search",
-    "browser",
-    "WebFetch",
-    "WebSearch",
-];
-
-/// The entries hold something read from the web.
-fn read_the_web(entries: &[Entry]) -> bool {
-    entries.iter().any(|e| {
-        matches!(&e.body, EntryBody::ToolResult { tool, .. } if WEB_TOOLS.contains(&tool.as_str()))
+/// Tool output is outside content regardless of how it arrived. This also
+/// includes files, commands, connectors, and messages supplied by other bots.
+fn read_outside_content(entries: &[Entry]) -> bool {
+    entries.iter().any(|e| match &e.body {
+        EntryBody::ToolResult { .. } => true,
+        EntryBody::User {
+            author: Some(author),
+            ..
+        } => author != "harness" && !author.starts_with("job:") && author != "goal",
+        _ => false,
     })
 }
 
@@ -9080,6 +9659,8 @@ struct Waiting {
     id: String,
     content: Vec<ContentPart>,
     author: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    voice: bool,
     /// This item's admission, never refreshed merely by finalization.
     /// Old queues had no marks: zero is safe after any recorded Stop.
     #[serde(default)]
@@ -9092,6 +9673,7 @@ impl Waiting {
             id: new_id(),
             content,
             author: None,
+            voice: false,
             stops,
         }
     }
@@ -9287,10 +9869,6 @@ fn create_dir(
     })
 }
 
-/// Rounds of `agent.max_steps` a single turn may run (with a progress check
-/// between rounds) before it pauses for the user.
-const LONG_TURN_ROUNDS: u32 = 4;
-
 /// The longest a turn waits for a usage limit to reset (a weekly limit is
 /// for the user to decide about).
 const LIMIT_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
@@ -9415,8 +9993,9 @@ impl ToolHost for Host {
             .ok()
             .and_then(|rt| rt.st.lock().info.task.clone())
     }
-    fn set_ledger(&self, session_id: &str, ledger: TaskLedger) -> Result<()> {
+    fn set_ledger(&self, session_id: &str, mut ledger: TaskLedger) -> Result<()> {
         let rt = self.0.rt(session_id).map_err(|e| anyhow!(e.message))?;
+        ledger.updated_at = crate::util::now_ms();
         {
             let mut st = rt.st.lock();
             let RtState { info, internal, .. } = &mut *st;
@@ -9647,6 +10226,9 @@ impl ToolHost for Host {
     }
     fn secrets(&self) -> Vec<String> {
         self.0.redaction_secrets()
+    }
+    fn redact_patterns(&self) -> bool {
+        self.0.config.read().security.redact_patterns
     }
     fn secret_env(
         &self,

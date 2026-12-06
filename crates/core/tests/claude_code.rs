@@ -19,7 +19,7 @@ use tessera_proto::*;
 /// A stand-in for `claude -p --input-format stream-json …`. It logs its
 /// arguments and the messages it gets to `calls.jsonl` beside itself.
 const FAKE: &str = r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, select, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
 def log(kind, value):
@@ -41,8 +41,10 @@ if args[:2] == ["auth", "status"]:
         sys.exit(0)
     out = os.path.exists(os.path.join(HERE, "signed_out"))
     key = os.path.exists(os.path.join(HERE, "api_key"))
+    plan_file = os.path.join(HERE, "plan")
+    plan = open(plan_file).read().strip() if os.path.exists(plan_file) else "max"
     print(json.dumps({"loggedIn": not out, "authMethod": "api_key" if key else "claude.ai", "apiProvider": "firstParty",
-                      "email": "ann@example.com", "subscriptionType": "max"}))
+                      "email": "ann@example.com", "subscriptionType": plan}))
     sys.exit(0)
 log("args", args)
 # Only synthetic startup state beside this stand-in is ever read: what the
@@ -243,13 +245,26 @@ while True:
     if m.get("type") == "control_request" and m["request"]["subtype"] == "initialize":
         hooks = m["request"].get("hooks") or {}
         log("hooks", sorted(hooks))
+        log("hook-matchers", hooks)
+        if os.path.exists("delay-initialize"):
+            if os.path.exists("result-before-init"):
+                emit({"type":"result", "subtype":"success", "is_error":False, "session_id":session})
+            log("initialize-delayed", True)
+            while not os.path.exists("release-initialize"):
+                if select.select([sys.stdin], [], [], 0.02)[0]:
+                    line = sys.stdin.readline()
+                    if not line:
+                        sys.exit(0)
+                    log("in", json.loads(line))
         if os.path.exists("reject-init"):
             emit({"type":"control_response", "response":{"subtype":"error", "request_id":m["request_id"], "error":"hooks refused"}})
             continue
         emit({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {"models": [
             {"value": "default", "displayName": "Default"},
             {"value": "opus", "displayName": "Opus 9", "supportedEffortLevels": ["low", "high"], "supportsFastMode": True},
-            {"value": "haiku", "displayName": "Haiku 9"}], "hooks_applied": True if hooks else None}}})
+            {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku 5.5", "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "fable", "resolvedModel": "claude-fable-5-2", "displayName": "Fable 5.2", "supportsFastMode": True},
+            {"value": "claude-opus-4-8", "displayName": "Opus 4.8", "supportsFastMode": True}], "hooks_applied": bool(hooks) and not os.path.exists("ignored-hooks")}}})
         if bridge:
             # Claude Code connects its MCP servers at start-up.
             mcp("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "claude-code"}})
@@ -720,6 +735,24 @@ while True:
     elif text.strip().startswith("unknown result"):
         say("Partial answer.")
         emit({"type":"result", "subtype":"future_subtype", "is_error":False, "result":"Everything succeeded", "session_id":session})
+        sys.exit(0)
+    elif text.strip().startswith("new protocol example"):
+        for _ in range(2):
+            emit({"type":"future_message", "details":"example data"})
+            emit({"type":"system", "subtype":"future_system"})
+            emit({"type":"system", "subtype":"status", "status":"future_status"})
+            emit({"type":"stream_event", "event":{"type":"new_event"}})
+            emit({"type":"stream_event", "event":{"type":"content_block_delta", "delta":{"type":"new_delta"}}})
+            emit({"type":"result", "subtype":"future_subtype", "is_error":True})
+            emit({"type":"system", "subtype":"task_notification", "status":"future_status"})
+        unknown = mcp("example/list")
+        assert unknown["error"]["code"] == -32601
+        say("Trying a new tool.", [("new-tool-id", "ExampleTool", {"example": True})])
+        decision = hook("PreToolUse", {"tool_name":"ExampleTool", "tool_input":{}, "tool_use_id":"new-tool-id"}, "new-tool-id", "ExampleTool")
+        assert decision.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+        tool_result("new-tool-id", "This tool is not supported.", True)
+        emit({"type":"assistant", "message":{"id":"extra-block", "content":[{"type":"extra_block", "data":"example"}, {"type":"text", "text":"Kept going."}]}, "extra_field":True})
+        result("ok")
     elif text.strip().startswith("late "):
         name, inp = parse_call(text, "late ")
         say("Done early.")
@@ -736,6 +769,12 @@ while True:
         tool_result("toolu_ask", out, res.get("isError", False))
         log("called", {"name": name, "text": out, "error": res.get("isError", False)})
         say("Tool said: " + out[:120])
+        result("ok")
+    elif "study visual" in text:
+        out, err = call("whiteboard", {"action": "show", "title": "Session plan", "html": "<p>Review, practice, recap</p>"}, "toolu_study%d" % n[0])
+        assert not err and out.endswith("To place it inside your answer, put this id in a fenced `visual` block."), out
+        board_id = out.split()[2]
+        say("The plan is ready.\n\n```visual\n" + board_id + "\n```\n\n```card\n{\"title\":\"Study time\",\"value\":6}\n```")
         result("ok")
     elif "tessera " in text:
         name, inp = parse_call(text, "tessera ")
@@ -900,6 +939,11 @@ while True:
               "rateLimitType": "seven_day_opus", "unifiedWindows": windows}})
         say("Checked.")
         result("ok")
+    elif "weekly only limits" in text:
+        emit({"type":"rate_limit_event", "rate_limit_info":{"status":"allowed", "subscriptionType":"ultra",
+              "rateLimitType":"seven_day", "unifiedWindows":{"seven_day":{"utilization":0.3, "resetsAt":int(time.time())+400000}}}})
+        say("Weekly only.")
+        result("ok")
     elif "use up the plan" in text:
         if not ACCOUNT:
             # The usual account's plan is used up for hours.
@@ -994,12 +1038,15 @@ while True:
         result("ok")
     elif "slow helper" in text:
         bg = "in the background" in text
+        late_start = "late task start" in text
         inp = {"description": "Watch it", "prompt": "watch", "subagent_type": "general-purpose", "run_in_background": bg}
         say("Starting a helper.", [("toolu_slow_ag", "Agent", inp)])
+        if late_start:
+            tool_result("toolu_slow_ag", "Async agent launched successfully.", extra={"agentId":"agent_s"})
         emit({"type": "system", "subtype": "task_started", "task_id": "task_s", "tool_use_id": "toolu_slow_ag", "description": "Watch it",
               "subagent_type": "general-purpose", "is_backgrounded": bg, "task_type": "local_agent"})
-        if bg:
-            tool_result("toolu_slow_ag", "Async agent launched successfully.")
+        if bg and not late_start:
+            tool_result("toolu_slow_ag", "Async agent launched successfully.", extra={"agentId":"agent_s", "backgroundTaskId":"task_s"})
         say("Watching.", [("toolu_w1", "Bash", {"command": "sleep 100"})], parent="toolu_slow_ag")
         m = wait_for(lambda m: m.get("type") == "control_request" and m["request"]["subtype"] == "stop_task")
         if m is None:
@@ -1125,6 +1172,54 @@ while True:
         procs = sum(1 for d in os.listdir("/proc") if d.isdigit())
         say("%d processes" % procs)
         result("ok")
+    elif text.startswith("quiet fixture "):
+        kind = text.removeprefix("quiet fixture ")
+        tid = "toolu_quiet"
+        if kind in ("native", "background"):
+            inp = {"command":"pwd", "description":"Print the folder", "run_in_background":kind == "background"}
+            say("Working quietly.", [(tid, "Bash", inp)])
+            hook("PreToolUse", {"tool_name":"Bash", "tool_input":inp, "tool_use_id":tid}, tid, "Bash")
+            if kind == "background":
+                emit({"type":"system", "subtype":"task_started", "task_id":"quiet-task", "tool_use_id":tid, "is_backgrounded":True})
+                tool_result(tid, "Working in the background.")
+        else:
+            say("Thinking quietly.")
+        # The host must have processed the preceding frames before the
+        # test jumps its clock. A pipe write alone is not that guarantee.
+        def quiet_barrier(rid):
+            emit({"type":"control_request", "request_id":rid, "request":{"subtype":"fixture_ready"}})
+            wait_for(lambda m: m.get("type") == "control_response" and m["response"]["request_id"] == rid)
+        quiet_barrier("quiet-ready")
+        log("quiet-ready", kind)
+        queued_replays = []
+        while True:
+            m = wait_for(lambda m: m.get("type") == "user" or m.get("request", {}).get("subtype") == "get_context_usage")
+            if not m:
+                break
+            if m["type"] == "user":
+                newer = m["message"]["content"][-1]["text"]
+                log("quiet-user", newer)
+                queued_replays.append(dict(m, isReplay=True))
+                if newer == "Finish the example":
+                    for replay in queued_replays:
+                        emit(replay)
+                    if kind == "native":
+                        tool_result(tid, "Done.")
+                    if kind == "background":
+                        emit({"type":"system", "subtype":"task_notification", "task_id":"quiet-task", "tool_use_id":tid, "status":"completed"})
+                    say("Finished the example.")
+                    result("ok")
+                    break
+                continue
+            rid = m["request_id"]
+            if not rid.startswith("liveness-"):
+                continue
+            log("liveness-check", True)
+            # Even an error is an answer, but only if it matches this request.
+            rid = "unrelated" if kind == "unresponsive" else rid
+            emit({"type":"control_response", "response":{"subtype":"error", "request_id":rid, "error":"unsupported"}})
+            quiet_barrier("quiet-checked")
+            log("liveness-reply-processed", True)
     elif "hang" in text.split():
         # Match the fixture's command word, never the substring in "unchanged".
         say("Working on it")
@@ -1301,6 +1396,7 @@ impl Setup {
         self.engine
             .handle(
                 Request::Send {
+                    voice: None,
                     session_id: id.into(),
                     content: vec![ContentPart::text(text)],
                     delivery: Delivery::Auto,
@@ -1440,6 +1536,48 @@ async fn approval(rx: &mut tokio::sync::broadcast::Receiver<Event>) -> ApprovalR
     })
     .await
     .expect("no approval was requested")
+}
+
+#[tokio::test]
+async fn voice_style_is_late_and_never_enters_claude_history() {
+    // Exercise the stream-json contract independently of kernel namespaces.
+    let s = setup_with("[security]\nsandbox = 'off'\n").await;
+    let chat = s.chat(PermissionMode::Ask).await;
+    s.engine
+        .handle(
+            Request::Send {
+                voice: Some(true),
+                session_id: chat.id.clone(),
+                content: vec![ContentPart::text("Tell me about the moon.")],
+                delivery: Delivery::Interrupt,
+                attachments: vec![],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    s.settle(&chat.id).await;
+    s.send(&chat.id, "Tell me about the sun.").await;
+    s.settle(&chat.id).await;
+    let prompts = s.prompts();
+    let first = prompts
+        .iter()
+        .find(|p| p.contains("Tell me about the moon."))
+        .unwrap();
+    assert_eq!(first.matches("[Voice conversation]").count(), 1);
+    assert!(first.find("Tell me about the moon.") < first.find("[Voice conversation]"));
+    let second = prompts
+        .iter()
+        .find(|p| p.contains("Tell me about the sun."))
+        .unwrap();
+    assert!(!second.contains("[Voice conversation]"));
+    let entries = s.snapshot(&chat.id).await.entries;
+    assert!(entries.iter().any(|e| matches!(&e.body, EntryBody::User { content, author: None } if plain_text(content) == "Tell me about the moon.")));
+    assert!(
+        !serde_json::to_string(&entries)
+            .unwrap()
+            .contains("[Voice conversation]")
+    );
 }
 
 #[tokio::test]
@@ -2139,6 +2277,15 @@ async fn claude_runs_only_when_something_asks() {
             .any(|p| p.id == "claude-code" && p.authenticated)
     );
     assert_eq!(s.started(), ran);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16 * 60)).await;
+    tokio::time::resume();
+    tokio::task::yield_now().await;
+    assert_eq!(
+        s.started(),
+        ran,
+        "the periodic inventory poll must not run Claude"
+    );
     // A refreshed list asks again.
     let _: Vec<ProviderInfo> = s.call(Request::ListProviders { refresh: true }).await;
     assert_eq!(s.started(), ran + 2);
@@ -3092,6 +3239,120 @@ async fn its_plan_limits_show_on_the_usage_page() {
     );
 }
 
+#[tokio::test]
+async fn claude_auth_status_follows_current_and_legacy_plans_and_a_custom_fee_stays_with_its_plan()
+{
+    let s = setup().await;
+    for (raw, name, fee) in [
+        ("pro", "Pro", 20.0),
+        ("max_5x", "Max", 100.0),
+        ("max_20x", "Ultra", 200.0),
+        ("max", "Max", 100.0),
+        ("ultra", "Ultra", 200.0),
+        ("default_claude_max_5x", "Max", 100.0),
+        ("default_claude_max_20x", "Ultra", 200.0),
+    ] {
+        fs::write(s.fake.path().join("plan"), raw).unwrap();
+        let _: ClaudeCodeInfo = s
+            .call(Request::ClaudeCodeStatus {
+                refresh: true,
+                provider: None,
+            })
+            .await;
+        let r: UsageReport = s
+            .call(Request::GetUsage {
+                from: None,
+                to: None,
+                utc_offsets: Vec::new(),
+            })
+            .await;
+        let sub = r
+            .subscriptions
+            .iter()
+            .find(|s| s.provider == "claude-code")
+            .unwrap();
+        assert_eq!(sub.plan.as_deref(), Some(name));
+        assert_eq!(sub.monthly_usd, Some(fee));
+    }
+    let s = &s;
+    let usage = move || async move {
+        let r: UsageReport = s
+            .call(Request::GetUsage {
+                from: None,
+                to: None,
+                utc_offsets: Vec::new(),
+            })
+            .await;
+        r.subscriptions
+            .into_iter()
+            .find(|s| s.provider == "claude-code")
+            .unwrap()
+    };
+    let status = move |raw: &'static str| async move {
+        fs::write(s.fake.path().join("plan"), raw).unwrap();
+        let _: ClaudeCodeInfo = s
+            .call(Request::ClaudeCodeStatus {
+                refresh: true,
+                provider: None,
+            })
+            .await;
+    };
+    let _: Value = s
+        .call(Request::SetSubscription {
+            provider: "claude-code".into(),
+            plan: Some("Ultra".into()),
+            monthly_usd: Some(90.0),
+        })
+        .await;
+    status("max_20x").await;
+    assert_eq!(usage().await.monthly_usd, Some(90.0), "same plan, own fee");
+    status("pro").await;
+    let sub = usage().await;
+    assert_eq!(sub.monthly_usd, Some(20.0), "another plan, its list price");
+    assert!(
+        sub.plan_changes
+            .last()
+            .unwrap()
+            .contains("from Ultra to Pro on")
+    );
+}
+
+#[tokio::test]
+async fn weekly_only_reply_replaces_claudes_previous_five_hour_window() {
+    let s = setup().await;
+    let chat = s.chat(PermissionMode::Default).await;
+    for text in [
+        "check my limits",
+        "weekly only limits",
+        "hello after my plan changed",
+    ] {
+        s.send(&chat.id, text).await;
+        s.settle(&chat.id).await;
+    }
+    let r: UsageReport = s
+        .call(Request::GetUsage {
+            from: None,
+            to: None,
+            utc_offsets: Vec::new(),
+        })
+        .await;
+    let sub = r
+        .subscriptions
+        .iter()
+        .find(|s| s.provider == "claude-code")
+        .unwrap();
+    // The 5-hour window is gone; Opus's own weekly limit holds until it resets.
+    assert_eq!(
+        sub.limits
+            .iter()
+            .map(|l| l.window.as_str())
+            .collect::<Vec<_>>(),
+        ["weekly", "weekly_opus"]
+    );
+    assert_eq!(sub.plan.as_deref(), Some("Ultra"));
+    assert_eq!(sub.monthly_usd, Some(200.0));
+}
+
 /// Tessera's context is part of Claude Code's system prompt: it stays the
 /// same for the whole conversation (a change would be a full prompt-cache
 /// miss on every turn after it), and is brought up to date only when
@@ -3251,6 +3512,7 @@ async fn steering_reaches_claude_code_in_the_same_turn() {
     s.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: chat.id.clone(),
                 content: vec![ContentPart::text("use the staging server")],
                 delivery: Delivery::Steer,
@@ -3346,14 +3608,35 @@ async fn a_chat_waiting_on_its_background_work_is_finished_once_at_the_end() {
         finished(&mut events).is_empty(),
         "not finished while it waits"
     );
+    let inbox: Vec<UserNotification> = serde_json::from_value(
+        s.engine
+            .handle(Request::ListNotificationInbox, None)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(inbox.iter().all(|n| n.kind != "finished"), "{inbox:?}");
     s.settle(&chat.id).await;
     assert_eq!(
         texts(&s.snapshot(&chat.id).await.entries).last().unwrap(),
         "All done."
     );
-    let n = finished(&mut events);
+    assert!(
+        finished(&mut events).is_empty(),
+        "finished replies never page"
+    );
+    let n: Vec<UserNotification> = serde_json::from_value(
+        s.engine
+            .handle(Request::ListNotificationInbox, None)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let n: Vec<_> = n.into_iter().filter(|n| n.kind == "finished").collect();
     assert_eq!(n.len(), 1, "{n:?}");
     assert_eq!(n[0].title, "Finished");
+    assert_eq!(n[0].level, NotificationLevel::Digest);
+    assert!(n[0].quiet && n[0].sent && !n[0].seen);
     assert!(n[0].body.ends_with("All done."), "{n:?}");
 }
 
@@ -3849,6 +4132,7 @@ async fn claude_subagents_are_sessions_like_tesseras() {
         .engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: child.clone(),
                 content: vec![ContentPart::text("hello")],
                 delivery: Delivery::Auto,
@@ -4012,6 +4296,41 @@ async fn shown_tiles(s: &Setup) -> usize {
         .flat_map(|m| &m.tiles)
         .filter(|t| t.board_id.is_some() || t.note_id.is_some())
         .count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claude_code_answer_keeps_visual_details_and_markdown_source() {
+    let s = setup().await;
+    let chat = s.chat(PermissionMode::Auto).await;
+    s.send(&chat.id, "study visual").await;
+    s.settle(&chat.id).await;
+    let snap = s.snapshot(&chat.id).await;
+    assert_eq!(tool_calls(&snap.entries), ["whiteboard"]);
+    let board = snap
+        .entries
+        .iter()
+        .find_map(|e| match &e.body {
+            EntryBody::ToolResult {
+                tool,
+                details: Some(d),
+                is_error: false,
+                ..
+            } if tool == "whiteboard" => Some(&d["board"]),
+            _ => None,
+        })
+        .expect("stored result for the board");
+    assert_eq!(board["title"], "Session plan");
+    assert_eq!(board["kind"], "html");
+    assert_eq!(board["inline"], true);
+    let fence = format!("```visual\n{}\n```", board["id"].as_str().unwrap());
+    assert!(texts(&snap.entries).last().unwrap().contains(&fence));
+    assert_eq!(shown_tiles(&s).await, 0);
+    assert!(
+        texts(&snap.entries)
+            .last()
+            .unwrap()
+            .contains("```card\n{\"title\":\"Study time\",\"value\":6}\n```")
+    );
 }
 
 /// AGENT-TILES: a Claude Code turn's whiteboards, notes and browsing are
@@ -5613,6 +5932,7 @@ async fn bridged_agents_waits_on_another_model_and_returns_its_result() {
     s.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: child.info.id.clone(),
                 content: vec![ContentPart::text("hello")],
                 delivery: Delivery::Auto,
@@ -7572,6 +7892,7 @@ async fn wave2_settings_change_during_turn_refreshes_only_before_queued_turn() {
     s.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: chat.id.clone(),
                 content: vec![ContentPart::text("echo context")],
                 delivery: Delivery::FollowUp,
@@ -7678,6 +7999,7 @@ async fn wave2_refresh_waits_for_an_already_queued_second_turn_to_finish() {
     s.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: chat.id.clone(),
                 content: vec![ContentPart::text("wave2 slow boundary second")],
                 delivery: Delivery::FollowUp,
@@ -7698,6 +8020,7 @@ async fn wave2_refresh_waits_for_an_already_queued_second_turn_to_finish() {
     s.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: chat.id.clone(),
                 content: vec![ContentPart::text("echo context")],
                 delivery: Delivery::FollowUp,
@@ -8225,14 +8548,9 @@ async fn environment_changes_do_not_rebuild_claudes_frozen_context() {
     assert_eq!(prompts.len(), 3);
     assert!(
         !prompts[0].contains("[Environment update]"),
-        "fresh context already holds current facts"
+        "Claude Code supplies the starting environment"
     );
-    assert!(
-        contexts[0]
-            .as_str()
-            .unwrap()
-            .contains("- Model: claude-code/opus")
-    );
+    assert!(!contexts[0].as_str().unwrap().contains("# Environment"));
     assert!(
         prompts[1].contains("[Environment update]") && prompts[1].contains("claude-code/sonnet")
     );
@@ -8537,6 +8855,7 @@ async fn wave4_legacy_helper_ownership_survives_restart_without_second_workers()
         s.engine
             .handle(
                 Request::Send {
+                    voice: None,
                     session_id: cli.clone(),
                     content: vec![ContentPart::text("do more")],
                     delivery: Delivery::Auto,
@@ -9129,6 +9448,7 @@ async fn ledger_closed_before_queued_take_is_resent_with_work_even_after_restart
         s.send(&chat.id, "ledger change then wait").await;
         wait_for_ledger_ready(&s).await;
         s.call::<Value>(Request::Send {
+            voice: None,
             session_id: chat.id.clone(),
             content: vec![ContentPart::text("queued ledger work must not disappear")],
             delivery: Delivery::Steer,
@@ -9228,6 +9548,7 @@ async fn ledger_accepted_queued_delivery_keeps_the_short_marker_after_restart() 
     s.send(&chat.id, "ledger change then wait").await;
     wait_for_ledger_ready(&s).await;
     s.call::<Value>(Request::Send {
+        voice: None,
         session_id: chat.id.clone(),
         content: vec![ContentPart::text("accepted queued ledger work")],
         delivery: Delivery::Steer,
@@ -9555,7 +9876,16 @@ async fn native27_bridged_files_have_native_tags_seen_lines_and_reader_errors() 
         "alpha\nbeta\n"
     );
     let list = s.logged("native27-inventory").pop().unwrap();
-    for name in ["write", "edit", "glob", "web_fetch"] {
+    for name in [
+        "bash",
+        "read",
+        "write",
+        "edit",
+        "grep",
+        "glob",
+        "web_fetch",
+        "note",
+    ] {
         let tool = list
             .as_array()
             .unwrap()
@@ -9563,8 +9893,9 @@ async fn native27_bridged_files_have_native_tags_seen_lines_and_reader_errors() 
             .find(|t| t["name"] == name)
             .unwrap();
         assert_eq!(
-            tool["_meta"]["anthropic/alwaysLoad"], false,
-            "new tools are deferred"
+            tool["_meta"]["anthropic/alwaysLoad"],
+            name != "web_fetch",
+            "everyday tools load upfront; rarely used ones wait for a search"
         );
     }
 }
@@ -9734,6 +10065,7 @@ async fn native27_exact_agent_schema_runs_a_native_helper_with_shared_permission
 async fn native27_limit_resume_notifies_once_total_and_next_episode_can_notify() {
     let s = setup_with("[agent]\nreview_interval = 0\nnotify_after_minutes = 0.0000001\n").await;
     let chat = s.chat(PermissionMode::Auto).await;
+    let mut previous = None;
     for episode in 0..2 {
         let mut rx = s.engine.subscribe();
         s.send(&chat.id, "native27 limit resume").await;
@@ -9744,11 +10076,25 @@ async fn native27_limit_resume_notifies_once_total_and_next_episode_can_notify()
                 notices.push(notification.title);
             }
         }
-        assert_eq!(notices.len(), 1, "episode {episode}: {notices:?}");
-        assert_eq!(
-            notices[0], "Finished",
-            "automatic waits stay quiet, then the awaited reply alerts once"
+        assert!(
+            notices.is_empty(),
+            "episode {episode}: no phone alert: {notices:?}"
         );
+        let inbox: Vec<UserNotification> = serde_json::from_value(
+            s.engine
+                .handle(Request::ListNotificationInbox, None)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let finished: Vec<_> = inbox.iter().filter(|n| n.kind == "finished").collect();
+        assert_eq!(finished.len(), 1, "episode {episode}: {inbox:?}");
+        let n = finished[0];
+        assert_eq!(n.title, "Finished");
+        assert_eq!(n.level, NotificationLevel::Digest);
+        assert!(n.quiet && n.sent && !n.seen);
+        assert_ne!(previous, Some(n.id), "each episode has its own revision");
+        previous = Some(n.id);
         assert_eq!(s.snapshot(&chat.id).await.info.status, SessionStatus::Idle);
         fs::remove_file(s.work.join("native27-limit-hit")).unwrap();
     }
@@ -10408,4 +10754,289 @@ async fn native_edit_details_are_scrubbed_at_the_persistence_boundary() {
     while let Ok(event) = events.try_recv() {
         assert!(!serde_json::to_string(&event).unwrap().contains(value));
     }
+}
+
+#[tokio::test]
+async fn native_chat_turns_have_the_same_outer_progress_budget() {
+    let s = setup_with("[agent]\nmax_steps = 1\nchat_max_rounds = 2\nreview_interval = 0\n").await;
+    let chat = s.chat(PermissionMode::Auto).await;
+    let command = builtin_actions(json!([
+        {"tool":"Glob","input":{"pattern":"one*"}},
+        {"tool":"Glob","input":{"pattern":"two*"}},
+        {"tool":"Glob","input":{"pattern":"three*"},"wait_mode":true}
+    ]));
+    s.send(&chat.id, &command).await;
+    s.settle(&chat.id).await;
+    let entries = s.snapshot(&chat.id).await.entries;
+    assert!(
+        entries.iter().any(
+            |e| matches!(&e.body, EntryBody::Notice {text,..} if text.contains("steps in one turn"))
+        ),
+        "{entries:?}"
+    );
+    assert_eq!(s.logged("executed").len(), 2);
+}
+
+#[tokio::test]
+async fn claude_ignores_new_protocol_items_without_ending_the_turn() {
+    let s = setup().await;
+    let chat = s.chat(PermissionMode::Default).await;
+    s.send(&chat.id, "new protocol example").await;
+    s.settle(&chat.id).await;
+    let snapshot = s.snapshot(&chat.id).await;
+    assert_eq!(snapshot.info.status, SessionStatus::Idle);
+    assert!(
+        texts(&snapshot.entries)
+            .iter()
+            .any(|text| text.contains("Kept going."))
+    );
+    assert!(
+        tool_calls(&snapshot.entries)
+            .iter()
+            .any(|tool| tool == "ExampleTool")
+    );
+}
+
+#[tokio::test]
+async fn a_success_reply_that_says_hooks_were_ignored_sends_no_work() {
+    let s = setup().await;
+    std::fs::write(s.work.join("ignored-hooks"), "").unwrap();
+    let chat = s.chat(PermissionMode::Default).await;
+    s.send(&chat.id, "hello").await;
+    s.settle(&chat.id).await;
+    assert!(s.prompts().is_empty());
+    assert_eq!(
+        s.logged("hook-matchers")[0]["PreToolUse"][0]["onFailure"],
+        "block"
+    );
+    let snapshot = s.snapshot(&chat.id).await;
+    assert_eq!(snapshot.info.status, SessionStatus::Error);
+    assert!(
+        last_notice(&snapshot.entries)
+            .1
+            .contains("No user work was sent")
+    );
+}
+
+#[tokio::test]
+async fn appended_claude_context_excludes_duplicate_project_and_environment() {
+    use tessera_core::util::estimate_tokens;
+    let s = setup().await;
+    let chat = s.chat(PermissionMode::Default).await;
+    let duplicate = "Use four spaces for indentation.\n".repeat(24);
+    let project = s.work.parent().unwrap();
+    std::fs::create_dir(project.join(".git")).unwrap();
+    std::fs::write(project.join("CLAUDE.md"), &duplicate).unwrap();
+    std::fs::write(
+        s.work.join("TESSERA.md"),
+        "Write the report in plain words.\n",
+    )
+    .unwrap();
+    s.send(&chat.id, "hello").await;
+    s.settle(&chat.id).await;
+    let contexts = s.logged("context");
+    let after = contexts.last().unwrap().as_str().unwrap();
+    assert!(after.contains("Write the report in plain words."));
+    assert!(!after.contains("Use four spaces"));
+    assert!(!after.contains("# Environment"));
+    let before = after.replacen(
+        "# Project instructions\n",
+        &format!(
+            "# Project instructions\n## {}\n{}\n\n",
+            project.join("CLAUDE.md").display(),
+            duplicate.trim()
+        ),
+        1,
+    ) + "\n\n# Environment\n- Date: 2026-12-04\n- Model: claude-code/opus";
+    eprintln!(
+        "Appended context: {} bytes (~{} tokens) before, {} bytes (~{} tokens) after",
+        before.len(),
+        estimate_tokens(&before),
+        after.len(),
+        estimate_tokens(after)
+    );
+    assert!(before.len() > after.len() + 800);
+    assert!(estimate_tokens(&before) > estimate_tokens(after) + 150);
+}
+
+#[tokio::test]
+async fn hung_claude_reports_an_unfinished_turn_and_allows_another_message() {
+    // These are stream and journal tests, not command namespace tests.
+    let s = setup_with("[security]\nsandbox = 'off'\n").await;
+    let chat = s.chat(PermissionMode::Default).await;
+    s.send(&chat.id, "quiet fixture unresponsive").await;
+    lite_log(&s, "quiet-ready").await;
+    lite_advance(16 * 60).await;
+    lite_log(&s, "liveness-check").await;
+    assert_eq!(
+        s.snapshot(&chat.id).await.info.status,
+        SessionStatus::Running
+    );
+    lite_advance(12).await;
+    s.settle(&chat.id).await;
+    let snap = s.snapshot(&chat.id).await;
+    assert_eq!(snap.info.status, SessionStatus::Error);
+    assert!(
+        last_notice(&snap.entries)
+            .1
+            .contains("including to a liveness check")
+    );
+    s.send(&chat.id, "hello again").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.snapshot(&chat.id).await.info.status, SessionStatus::Idle);
+}
+
+async fn steer_fixture(s: &Setup, id: &str, text: &str) {
+    let request: Request = serde_json::from_value(json!({"method":"send", "params": {
+        "session_id":id, "content":[ContentPart::text(text)], "delivery":Delivery::Steer,
+    }}))
+    .unwrap();
+    s.call::<Value>(request).await;
+}
+
+#[tokio::test]
+async fn quiet_claude_is_kept_when_responsive_or_tools_are_open() {
+    for kind in ["thinking", "native", "background"] {
+        // These are stream and journal tests, not command namespace tests.
+        let s = setup_with("[security]\nsandbox = 'off'\n").await;
+        let chat = s.chat(PermissionMode::Default).await;
+        s.send(&chat.id, &format!("quiet fixture {kind}")).await;
+        lite_log(&s, "quiet-ready").await;
+        lite_advance(16 * 60).await;
+        if kind == "thinking" {
+            lite_log(&s, "liveness-reply-processed").await;
+        }
+        lite_advance(12).await;
+        assert_eq!(
+            s.snapshot(&chat.id).await.info.status,
+            SessionStatus::Running,
+            "{kind}"
+        );
+        assert_eq!(
+            s.logged("liveness-check").len(),
+            usize::from(kind == "thinking"),
+            "{kind}"
+        );
+        steer_fixture(&s, &chat.id, "Finish the example").await;
+        s.settle(&chat.id).await;
+        assert!(
+            texts(&s.snapshot(&chat.id).await.entries)
+                .iter()
+                .any(|t| t == "Finished the example.")
+        );
+    }
+}
+
+#[tokio::test]
+async fn successful_steer_restarts_the_quiet_clock_before_any_cli_reply() {
+    // These are stream and journal tests, not command namespace tests.
+    let s = setup_with("[security]\nsandbox = 'off'\n").await;
+    let chat = s.chat(PermissionMode::Default).await;
+    s.send(&chat.id, "quiet fixture thinking").await;
+    lite_log(&s, "quiet-ready").await;
+    lite_advance(880).await;
+    steer_fixture(&s, &chat.id, "One more thought").await;
+    lite_advance(2).await;
+    lite_log(&s, "quiet-user").await;
+    // The CLI logs the delivery but intentionally sends no replay or progress.
+    lite_advance(30).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(s.logged("liveness-check").is_empty());
+    steer_fixture(&s, &chat.id, "Finish the example").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.snapshot(&chat.id).await.info.status, SessionStatus::Idle);
+}
+
+#[tokio::test]
+async fn a_fresh_cli_receives_no_queued_work_before_accepting_hooks() {
+    for early_result in [false, true] {
+        // These are stream and journal tests, not command namespace tests.
+        let s = setup_with("[security]\nsandbox = 'off'\n").await;
+        fs::write(s.work.join("delay-initialize"), "").unwrap();
+        fs::write(s.work.join("reject-init"), "").unwrap();
+        if early_result {
+            fs::write(s.work.join("result-before-init"), "").unwrap();
+        }
+        let chat = s.chat(PermissionMode::Default).await;
+        s.send(&chat.id, "First message").await;
+        lite_log(&s, "initialize-delayed").await;
+        steer_fixture(&s, &chat.id, "Queued message").await;
+        lite_advance(3).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(s.prompts().is_empty());
+        assert_eq!(s.snapshot(&chat.id).await.queued.len(), 1);
+        fs::write(s.work.join("release-initialize"), "").unwrap();
+        s.settle(&chat.id).await;
+        assert!(s.prompts().is_empty());
+        let snap = s.snapshot(&chat.id).await;
+        assert_eq!(snap.info.status, SessionStatus::Error);
+        assert!(
+            last_notice(&snap.entries)
+                .1
+                .contains("No user work was sent")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bridge_action_is_paused_if_only_the_execution_journal_fails() {
+    // These are stream and journal tests, not command namespace tests.
+    let s = setup_with("[security]\nsandbox = 'off'\n").await;
+    let chat = s.chat(PermissionMode::Auto).await;
+    fs::write(s.work.join("draft.txt"), "Original draft.").unwrap();
+    let db = rusqlite::Connection::open(Paths::at(s.home.path()).db_file()).unwrap();
+    db.execute_batch("CREATE TRIGGER refuse_start BEFORE INSERT ON tool_runs BEGIN SELECT RAISE(ABORT, 'Cannot record start'); END;").unwrap();
+    s.send(
+        &chat.id,
+        r#"tessera write {"path":"new.txt","content":"New draft."}"#,
+    )
+    .await;
+    s.settle(&chat.id).await;
+    assert!(!s.work.join("new.txt").exists());
+    let calls = s.logged("called");
+    assert_eq!(calls[0]["error"], true);
+    assert!(
+        calls[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("could not record this action in its execution journal and paused it")
+    );
+    s.send(&chat.id, r#"tessera read {"path":"draft.txt"}"#)
+        .await;
+    s.settle(&chat.id).await;
+    let read = s.logged("called").pop().unwrap();
+    assert_eq!(read["error"], false, "{read}");
+    assert!(read["text"].as_str().unwrap().contains("Original draft."));
+}
+
+#[tokio::test]
+async fn stop_uses_a_task_id_announced_after_the_helper_card_closed() {
+    // These are stream and journal tests, not command namespace tests.
+    let s = setup_with("[security]\nsandbox = 'off'\n").await;
+    let chat = s.chat(PermissionMode::Default).await;
+    let mut rx = s.engine.subscribe();
+    s.send(
+        &chat.id,
+        "slow helper in the background with late task start",
+    )
+    .await;
+    let child = subagent_session(&mut rx, "toolu_slow_ag").await;
+    s.call::<Value>(Request::Abort {
+        session_id: child.id.clone(),
+    })
+    .await;
+    lite_log(&s, "stop_task").await;
+    assert_eq!(s.logged("stop_task")[0]["task_id"], "task_s");
+    s.settle(&chat.id).await;
+    let snap = s.snapshot(&chat.id).await;
+    assert_eq!(snap.info.status, SessionStatus::Idle);
+    assert!(
+        texts(&snap.entries)
+            .iter()
+            .any(|t| t == "Went on without it.")
+    );
+    assert_eq!(
+        s.snapshot(&child.id).await.info.status,
+        SessionStatus::Interrupted
+    );
 }

@@ -7,7 +7,7 @@
 // one click on, presets, folders, "Ask first", who can use it, the desktop
 // control warning, putting startup files back. Machine calls in chats name
 // the machine. Desktop and phone widths, dark and light.
-import { APP, MOCK, SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
+import { APP, MOCK, SHOTS, check, device, finish, mock, run, signIn, sleep, unfold, wsClient } from "./cdp.mjs";
 import { shellScript } from "./machines-shell.mjs";
 const REAL = !!process.env.REAL; // a real throwaway server: no mock-only controls
 
@@ -244,6 +244,9 @@ run(async () => {
       "…and, since Desktop asks before every action, no “Allow for this session”: it asks each time",
     );
     await p.clickText(".approval-actions .btn-primary", "Allow");
+    // The call is one of the turn's steps, in its line (running or done; the line stays open as it ends).
+    await p.waitFor(`!document.querySelector('.approval') && document.querySelector('.pane.focused .turn-fold-head')`, 15000);
+    await unfold(p);
     await p.waitFor(`[...document.querySelectorAll('.tool')].pop()?.dataset.status === 'ok'`, 15000);
     const done = await p.eval(`[...document.querySelectorAll('.tool')].pop().querySelector('.tool-name').textContent.trim()`);
     check(done === "Desktop", "after it runs, the tool card still names Desktop", done);

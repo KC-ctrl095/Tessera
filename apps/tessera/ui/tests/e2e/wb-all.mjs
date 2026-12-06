@@ -149,14 +149,26 @@ run(async () => {
       }
     }
     if (theme === "dark") {
-      // the transcript card reopens a closed tile
-      const cards = await p.eval(`document.querySelectorAll('.board-card').length`);
-      check(cards >= 1, "the whiteboard tool call shows as a board card");
-      const homeClosed = await p.eval(`__mod('lib/workspace.ts').then(m => { const id = m.paneShowingBoard('wb_seed7home'); if (id) m.closePane(id); return !m.paneShowingBoard('wb_seed7home'); })`);
-      await sleep(300);
-      await p.eval(`[...document.querySelectorAll('.board-card')].find(c => c.textContent.includes('Home network'))?.click()`);
-      await sleep(1200);
-      check(homeClosed && (await p.eval(`__mod('lib/workspace.ts').then(m => !!m.paneShowingBoard('wb_seed7home'))`)), "the board card reopens a closed tile");
+      // The transcript's inline visual can reopen a closed tile.
+      const visual = '.ivis[data-visual-call="call_wb1"][data-board="wb_seed7home"]';
+      await p.waitFor(`document.querySelector(${JSON.stringify(visual)})`);
+      check(await p.eval(`!!document.querySelector(${JSON.stringify(visual + ' .ivis-title')})?.textContent.includes('Home network')`), "the whiteboard tool call shows as an inline visual");
+      const home = await p.eval(`__mod('lib/workspace.ts').then(m => m.paneShowingBoard('wb_seed7home') ?? m.openBoard('wb_seed7home'))`);
+      const homeFrame = (id) => `document.querySelector('[data-pane-id="${id}"] .board-iframe')`;
+      await p.waitFor(homeFrame(home));
+      await p.click(`[data-pane-id="${home}"] .head-close`);
+      const homeClosed = await p.waitFor(`__mod('lib/workspace.ts').then(m => !m.paneShowingBoard('wb_seed7home'))`);
+      // The mosaic is crowded here. Activate the real controls without depending on hit targets
+      // moving while the transcript follows its tail. Pointer activation is covered by inline-visuals.
+      const options = JSON.stringify(`${visual} [aria-label="Visual options"]`);
+      await p.eval(`document.querySelector(${options}).click()`);
+      const fullScreen = `[...document.querySelectorAll('.menu-pop .menu-item')].find(b => b.textContent.trim() === 'Full screen')`;
+      await p.waitFor(fullScreen);
+      await p.eval(`${fullScreen}.click()`);
+      await p.waitFor(`__mod('lib/workspace.ts').then(m => !!m.paneShowingBoard('wb_seed7home'))`);
+      const reopened = await p.eval(`__mod('lib/workspace.ts').then(m => m.paneShowingBoard('wb_seed7home'))`);
+      const homeOpen = await p.waitFor(homeFrame(reopened));
+      check(homeClosed && homeOpen, "Full screen from the inline visual reopens a closed tile");
       // pause off screen: another mosaic → no frame; back → frame again
       const before = await p.eval(`document.querySelectorAll('.board-iframe').length`);
       await p.eval(`__mod('lib/workspace.ts').then(m => m.switchWorkspace(3))`);

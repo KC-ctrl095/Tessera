@@ -19,18 +19,20 @@ export function createVoiceHost(paneId: string, session: () => SessionState | un
   const idle: View = { phase: "idle", conversation: false, level: 0, note: "" };
   const [pending, setPending] = createSignal<View>(idle);
   let generation = 0, disposed = false;
-  let sender: ((text: string) => Promise<void>) | undefined;
+  let sender: ((text: string, conversation: boolean) => Promise<void>) | undefined;
   let unbind: (() => void) | undefined;
   const stop = () => { generation++; host()?.stop(); setPending(idle); };
   onCleanup(() => { disposed = true; stop(); });
   return {
     view: () => host()?.view() ?? pending(),
+    get status() { return hostPart.get()?.VoiceStatus; },
+    interrupt: () => host()?.interrupt(),
     choice: () => host()?.choice(),
     choose: (engine: VoiceEngineChoice) => host()?.choose(engine),
     error: () => host()?.error() ?? hostPart.error(),
     stop,
     finish: (send = false) => { const active = host(); if (active) active.finish(send); else stop(); },
-    bindSend(send: (text: string) => Promise<void>) {
+    bindSend(send: (text: string, conversation: boolean) => Promise<void>) {
       unbind?.(); sender = send; unbind = host()?.bindSend(send);
       return () => { if (sender === send) { sender = undefined; unbind?.(); unbind = undefined; } };
     },

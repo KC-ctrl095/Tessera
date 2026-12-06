@@ -10,6 +10,7 @@ use tessera_proto::*;
 async fn say(e: &Engine, sid: &str, text: &str) -> String {
     e.handle(
         Request::Send {
+            voice: None,
             session_id: sid.into(),
             content: vec![ContentPart::text(text)],
             delivery: Delivery::Auto,

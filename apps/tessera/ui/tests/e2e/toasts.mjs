@@ -276,7 +276,8 @@ run(async () => {
     await sleep(900);
     await clear(ph);
     await ui(ph, `m.holdToasts(true)`);
-    await probe.rpc("mock_notify", { session_id: BOT, title: "Your week is planned", body: "Monday: dentist at 9. Wednesday: the release. Friday: nothing, on purpose." });
+    // The inbox groups exact repeats across all devices. Each layout needs its own delivery.
+    await probe.rpc("mock_notify", { session_id: BOT, title: `Your week is planned (${theme})`, body: "The new plan is ready to review." });
     await waitFor(async () => (await geom(ph)).toasts.some((t) => /Your week/.test(t.text)));
     await sleep(400);
     g = await geom(ph);

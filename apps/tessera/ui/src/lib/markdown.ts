@@ -257,7 +257,7 @@ const COPY_SVG =
  * Post-process rendered markdown inside `root`: code block chrome + copy
  * buttons, highlighting (skipped while streaming), scrollable tables.
  */
-export function enhance(root: HTMLElement, highlight: boolean) {
+export function enhance(root: HTMLElement, highlight: boolean, answer = false) {
   for (const pre of Array.from(root.querySelectorAll("pre"))) {
     if (pre.parentElement?.classList.contains("code-block")) continue;
     const code = pre.querySelector("code");
@@ -280,9 +280,26 @@ export function enhance(root: HTMLElement, highlight: boolean) {
   if (highlight) highlightIn(root);
   for (const table of Array.from(root.querySelectorAll("table"))) {
     if (table.parentElement?.classList.contains("table-wrap")) continue;
+    if (answer) alignNumbers(table);
     const wrap = document.createElement("div");
     wrap.className = "table-wrap";
     table.replaceWith(wrap);
     wrap.append(table);
+  }
+}
+
+const numeric = /^[+−-]?\s*\p{Sc}?\s*[+−-]?\s*(?:\d{1,3}(?:[, \u00a0\u202f]\d{3})+|\d+)?(?:[.,]\d+)?\s*(?:[%‰]|\p{Sc})?$/u;
+
+function alignNumbers(table: HTMLTableElement) {
+  const head = table.tHead?.rows[0];
+  const rows = Array.from(table.tBodies).flatMap((b) => Array.from(b.rows));
+  if (!head || !rows.length) return;
+  for (let i = 0; i < head.cells.length; i++) {
+    if (!rows.every((r) => {
+      const s = r.cells[i]?.textContent?.trim().replace(/^\((.*)\)$/, "$1") ?? "";
+      return /\d/.test(s) && numeric.test(s);
+    })) continue;
+    head.cells[i].setAttribute("align", "right");
+    for (const row of rows) row.cells[i].setAttribute("align", "right");
   }
 }

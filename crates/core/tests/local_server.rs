@@ -1,6 +1,6 @@
 //! A model server on this computer or network that answers one request at a
-//! time (llama.cpp as one user runs it): Tessera's own work for a chat waits
-//! for the chat's turn, checkpoints are written on the spot (in place, from
+//! time (llama.cpp as one user runs it): unrelated work skips that slot,
+//! checkpoints are written on the spot (in place, from
 //! the chat's cached prompt, where the server allows), subagents take turns,
 //! and a turn that may call no tool keeps its tools listed.
 
@@ -63,7 +63,7 @@ fn titles_asked(h: &Harness) -> usize {
         .requests
         .lock()
         .iter()
-        .filter(|r| system(r).starts_with("You name conversations"))
+        .filter(|r| title_request(r))
         .count()
 }
 
@@ -75,16 +75,21 @@ async fn settle_long(h: &Harness, id: &str) {
 }
 
 #[tokio::test]
-async fn the_title_waits_for_the_turn_on_a_server_that_takes_one_request() {
+async fn a_single_slot_keeps_its_prefix_between_turns() {
     for parallel in [false, true] {
         let h = local(
-            vec![Reply::Slow(Duration::from_millis(1500), "Done.".into())],
+            vec![
+                Reply::Tools(vec![("read".into(), json!({"path":"draft.txt"}))]),
+                Reply::Slow(Duration::from_millis(1500), "Done.".into()),
+                Reply::Text("Also done.".into()),
+            ],
             100_000,
             if parallel { "parallel = 4" } else { "" },
             "",
             "",
         )
         .await;
+        std::fs::write(h.work.join("draft.txt"), "Backups for the test project.").unwrap();
         let s = h.session().await;
         h.send(&s.id, "Plan the move of the NAS backups").await;
         tokio::time::sleep(Duration::from_millis(700)).await;
@@ -99,22 +104,43 @@ async fn the_title_waits_for_the_turn_on_a_server_that_takes_one_request() {
         assert_eq!(info.title, "Plan the move of the NAS backups");
         assert_eq!(titles_asked(&h), 0);
         h.settle(&s.id).await;
-        for _ in 0..100 {
-            if h.info(&s.id).await.title == "Test Title" {
-                break;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while h.info(&s.id).await.title != "Test Title" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        assert_eq!(h.info(&s.id).await.title, "Test Title");
-        let order: Vec<bool> = h
-            .mock
-            .state
-            .requests
-            .lock()
-            .iter()
-            .map(|r| system(r).starts_with("You name conversations"))
-            .collect();
-        assert_eq!(order, [false, true], "the title after the turn");
+        })
+        .await
+        .unwrap();
+        h.send(&s.id, "Check the spare copy too").await;
+        h.settle(&s.id).await;
+        assert_eq!(titles_asked(&h), 1);
+        assert!(!h.work.join("title-only.txt").exists());
+        let entries = h.entries(&s.id).await;
+        assert_eq!(
+            tool_results(&entries).len(),
+            1,
+            "only the real chat read ran"
+        );
+        let requests = h.mock.state.requests.lock();
+        assert_eq!(requests.len(), 4);
+        let [_, last, title, next] = requests.as_slice() else {
+            unreachable!()
+        };
+        assert!(title_request(title));
+        assert_eq!(last["model"], title["model"]);
+        assert_eq!(last["tools"], title["tools"]);
+        assert_eq!(title["tools"], next["tools"]);
+        let [last, title, next] = [last, title, next].map(|r| r["messages"].as_array().unwrap());
+        assert_eq!(last, &title[..last.len()]);
+        let shared = &title[..title.len() - 1];
+        assert_eq!(shared, &next[..shared.len()]);
+        assert_eq!(title.len(), next.len());
+        assert_ne!(title.last(), next.last());
+        println!(
+            "title and next turn share all {} history messages through the divergence ({} serialized message bytes), with identical tools; 0 title tool calls dispatched",
+            shared.len(),
+            serde_json::to_vec(shared).unwrap().len()
+        );
     }
 }
 
@@ -663,10 +689,68 @@ async fn task_pruning_and_size_caps_archive_exact_text_for_recall() {
 }
 
 #[tokio::test]
+async fn provider_context_overflow_compacts_and_retries_with_less_history() {
+    let mut script: Vec<_> = (0..15)
+        .map(|i| {
+            Reply::Tools(vec![(
+                "read".into(),
+                json!({"path": format!("draft-{i}.txt")}),
+            )])
+        })
+        .collect();
+    script.push(Reply::HttpError(
+        400,
+        "maximum context length exceeded".into(),
+    ));
+    script.push(Reply::Text("Draft review complete".into()));
+    let h = local(script, 100_000, "discover = true", "reasoning = false", "").await;
+    let text = format!("{}\n", "x".repeat(100)).repeat(40);
+    for i in 0..15 {
+        std::fs::write(h.work.join(format!("draft-{i}.txt")), &text).unwrap();
+    }
+    let s = h.session().await;
+    h.send(&s.id, "Review the drafts in order").await;
+    h.settle(&s.id).await;
+    let entries = h.entries(&s.id).await;
+    assert_eq!(tool_results(&entries).len(), 15);
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|e| matches!(e.body, EntryBody::Compaction { .. }))
+            .count(),
+        1
+    );
+    assert!(entries.iter().any(|e| matches!(&e.body, EntryBody::Assistant { content, stop: StopReason::Stop, .. } if content.iter().any(|p| matches!(p, AssistantPart::Text { text } if text == "Draft review complete")))));
+    let requests = h.mock.agent_requests();
+    assert_eq!(requests.len(), 17);
+    let bytes = |step: usize| {
+        serde_json::to_vec(&requests[step]["messages"])
+            .unwrap()
+            .len()
+    };
+    let (before, after) = (bytes(15), bytes(16));
+    assert!(after < before, "{before} -> {after}");
+    println!(
+        "provider overflow: 1 checkpoint, 1 successful retry, 15 reads with no redispatch, message bytes {before} -> {after}"
+    );
+}
+
+#[tokio::test]
 async fn repeated_native_checkpoints_do_not_repeat_the_unchanged_ledger_in_the_nudge() {
-    let mut script: Vec<Reply> = (0..15).map(|i| step(i, 4_000)).collect();
+    let read_step = |i| {
+        Reply::Tools(vec![(
+            "read".into(),
+            json!({"path": format!("part-{i}.txt")}),
+        )])
+    };
+    let mut script: Vec<Reply> = (0..15).map(read_step).collect();
     script.push(Reply::Text("first done".into()));
     let h = local(script, 100_000, "discover = true", "reasoning = false", "").await;
+    // Grow the prefix with real file reads, without needing a process sandbox.
+    let text = format!("{}\n", "x".repeat(100)).repeat(40);
+    for i in 0..16 {
+        std::fs::write(h.work.join(format!("part-{i}.txt")), &text).unwrap();
+    }
     let s = h.session().await;
     h.engine
         .handle(
@@ -691,11 +775,10 @@ async fn repeated_native_checkpoints_do_not_repeat_the_unchanged_ledger_in_the_n
         .await
         .unwrap();
     settle_long(&h, &s.id).await;
-    h.mock.state.script.lock().extend(
-        (15..30)
-            .map(|i| step(i, 4_000))
-            .chain([Reply::Text("second done".into())]),
-    );
+    // Grow by one step so the second cut is still before the first
+    // checkpoint's position in the log, inside its verbatim tail.
+    h.mock.push(read_step(15));
+    h.mock.push(Reply::Text("second done".into()));
     h.send(&s.id, "second build").await;
     settle_long(&h, &s.id).await;
     h.engine
@@ -712,6 +795,30 @@ async fn repeated_native_checkpoints_do_not_repeat_the_unchanged_ledger_in_the_n
     let requests = h.mock.state.requests.lock().clone();
     let checkpoints: Vec<_> = requests.iter().filter(|r| in_place_checkpoint(r)).collect();
     assert_eq!(checkpoints.len(), 2);
+    let entries = h.entries(&s.id).await;
+    let cuts: Vec<_> = entries
+        .iter()
+        .filter_map(|e| match e.body {
+            EntryBody::Compaction { first_kept_seq, .. } => Some((e.seq, first_kept_seq)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cuts.len(), 2);
+    assert!(
+        cuts[1].1 < cuts[0].0,
+        "fixture must cut before the earlier checkpoint: {cuts:?}"
+    );
+    let previous = h.mock.agent_requests().pop().unwrap();
+    let before = previous["messages"].as_array().unwrap();
+    let summary = checkpoints[1]["messages"].as_array().unwrap();
+    let prefix = &summary[..summary.len() - 1];
+    assert_eq!(&before[..prefix.len()], prefix);
+    assert_eq!(previous["tools"], checkpoints[1]["tools"]);
+    println!(
+        "second checkpoint: {} prefix messages, {} serialized prefix bytes",
+        prefix.len(),
+        serde_json::to_vec(prefix).unwrap().len()
+    );
     let first = checkpoints[0]["messages"]
         .as_array()
         .unwrap()

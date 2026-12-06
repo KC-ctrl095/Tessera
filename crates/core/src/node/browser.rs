@@ -2918,7 +2918,7 @@ pub fn args(profile: &Path, scale: Option<f64>) -> Vec<String> {
 
 /// The browser's whole environment: its own home and temporary folder,
 /// the language, and nothing of the desktop session.
-fn browser_env(home: &Path, tmp: &Path) -> Vec<(String, String)> {
+pub(crate) fn browser_env(home: &Path, tmp: &Path) -> Vec<(String, String)> {
     let mut env = vec![
         ("HOME".to_string(), home.display().to_string()),
         ("TMPDIR".to_string(), tmp.display().to_string()),
@@ -3044,7 +3044,7 @@ async fn write_pipe(writer: PipeWriter, mut rx: queue::Receiver<Vec<u8>>, stop: 
 // ---- Landlock ------------------------------------------------------------------
 
 #[cfg(target_os = "linux")]
-mod confine {
+pub(crate) mod confine {
     //! The browser's Landlock domain: read the system, write only its own
     //! folders. Everything is prepared before the fork; `apply` only makes
     //! system calls.
@@ -3118,6 +3118,11 @@ mod confine {
 
     /// [`plan`], and `extra` files it may read (a display's credentials).
     pub fn plan_with(bin: &Path, own: &Path, extra: &[PathBuf]) -> Option<Plan> {
+        plan_folders(bin, &[own], extra)
+    }
+
+    /// Server profiles and downloads are separate folders, not the whole data directory.
+    pub fn plan_folders(bin: &Path, own: &[&Path], extra: &[PathBuf]) -> Option<Plan> {
         let abi = abi();
         if abi < 1 {
             return None;
@@ -3181,7 +3186,7 @@ mod confine {
             rules.push((PathBuf::from(f), READ_FILE | WRITE_FILE));
         }
         // Its own folder: everything.
-        rules.push((own.to_path_buf(), handled));
+        rules.extend(own.iter().map(|p| (p.to_path_buf(), handled)));
         for f in extra {
             rules.push((f.clone(), READ_FILE));
         }
@@ -3248,7 +3253,7 @@ mod confine {
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-mod confine {
+pub(crate) mod confine {
     use std::path::{Path, PathBuf};
 
     pub struct Plan;
@@ -3260,6 +3265,10 @@ mod confine {
     }
 
     pub fn plan(_bin: &Path, _own: &Path) -> Option<Plan> {
+        None
+    }
+
+    pub fn plan_folders(_bin: &Path, _own: &[&Path], _extra: &[PathBuf]) -> Option<Plan> {
         None
     }
 

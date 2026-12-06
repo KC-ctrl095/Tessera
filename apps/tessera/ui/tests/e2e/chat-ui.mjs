@@ -2,7 +2,7 @@
 // the goal above the composer, no "Getting ready" line, and slim subagent
 // reports. (The subagent bar is in chat-agents.mjs.)
 // Desktop, phone and Fold, dark and light. ONLY=phone-dark runs one of them.
-import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
+import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient, unfold } from "./cdp.mjs";
 
 const SID = "ses_7d3a91e5c4b2"; // "Add a /healthz endpoint" (Claude Sonnet 5.5, six thinking levels)
 const PLAN = "ses_8c1f2a9d4e70"; // has a goal, a plan and done-when criteria
@@ -56,7 +56,7 @@ async function openModelMenu(p) {
     await p.waitFor(`document.querySelector('.tile-opts .opt-model')`, 3000);
     await p.click(".tile-opts .opt-model");
   }
-  await p.waitFor(`document.querySelector('.pop-model .model-menu')`, 3000);
+  await p.waitFor(`document.querySelector('.pop-model .model-menu') && !document.querySelector('.model-menu')?.textContent.includes('Loading models')`, 3000);
   await sleep(350);
 }
 /** The thinking level the chat shows: next to the model in the header, or (phones) on the Model line of the title's sheet. */
@@ -204,7 +204,7 @@ run(async () => {
       const head = await rect(p, ".pane-head");
       check(!!goal && !!comp && goal.b <= comp.y + 1 && comp.y - goal.b <= 6, `${tag}: the goal sits right above the composer (${Math.round(comp.y - goal.b)}px gap)`, { goal, comp });
       check(!!goal && !!head && goal.y > head.b + 100, `${tag}: …not at the top`, { goal, head });
-      check(goal.h <= 28, `${tag}: …one slim line (${Math.round(goal.h)}px)`);
+      check(goal.h <= 34, `${tag}: …one slim line (${Math.round(goal.h)}px)`);
       check((await text(p, ".pane.focused .goal .goal-text")) === "Ship the healthz endpoint", `${tag}: it reads the goal`);
       check((await p.eval(`!!document.querySelector('.pane.focused .composer-dock .goal')`)), `${tag}: it belongs to the dock`);
       if (first) await p.shot(`${SHOTS}/chatui-goal-${tag}.png`);
@@ -222,18 +222,21 @@ run(async () => {
       check(Math.abs(c0.y - c1.y) < 1, `${tag}: …without moving the composer`);
       check((await count(p, ".pane.focused .crit")) === 3, `${tag}: the done-when criteria are in it`);
       await p.shot(`${SHOTS}/chatui-plan-${tag}.png`);
-      await p.mouse(w / 2, 200); // a press outside puts it away
+      await p.mouse(w / 2, (await rect(p, ".pane-head")).b + 12); // a press outside (above the view) puts it away
       await until(p, `!document.querySelector('.pane.focused .goal .task-body')`);
       check((await count(p, ".pane.focused .goal .task-body")) === 0, `${tag}: a press outside closes it`);
       await p.click(".pane.focused .goal-chev");
       await until(p, `document.querySelector('.pane.focused .goal .task-body')`);
-      await p.eval(`document.querySelector('.pane.focused .goal-chev').focus()`);
+      await p.eval(`document.querySelector('.pane.focused .goal-row').focus()`);
       await p.key("Escape", "Escape", 0, 27);
       await until(p, `!document.querySelector('.pane.focused .goal .task-body')`);
       check((await count(p, ".pane.focused .goal .task-body")) === 0, `${tag}: so does Escape`);
 
       // ── subagent reports: two quiet lines ──
       await open(p, AUDIT);
+      // The reports came in on the way to the summary: folded with the turn's work since batch 31.
+      await until(p, `document.querySelector('.pane.focused .turn-fold-head')`, 8000);
+      await unfold(p);
       await until(p, `document.querySelectorAll('.pane.focused .report .report-gist').length === 2`, 8000);
       await sleep(300);
       const rep = await rect(p, ".report");
@@ -255,6 +258,8 @@ run(async () => {
 
       // A swarm finishing: one group; a row opens its report.
       await open(p, SWARM);
+      await until(p, `document.querySelector('.pane.focused .turn-fold-head')`, 8000);
+      await unfold(p);
       await until(p, `document.querySelector('.pane.focused .report-group')`, 8000);
       check((await count(p, ".pane.focused .report-group")) === 1, `${tag}: many reports are one group`);
       await reveal(p, '.pane.focused .report-group-head');

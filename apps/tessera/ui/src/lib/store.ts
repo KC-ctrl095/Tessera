@@ -328,8 +328,8 @@ export const api = {
   /** Undo what happened after entry `to_seq` (the last one kept): the files, the conversation or both. */
   rewind: (session_id: string, to_seq: number, o: { files: boolean; conversation: boolean; dryRun?: boolean }) =>
     rpc<RewindResult>("rewind", { session_id, to_seq, files: o.files, conversation: o.conversation, dry_run: !!o.dryRun }),
-  send: (session_id: string, content: ContentPart[], delivery: Delivery = "auto", attachments: Attachment[] = []) =>
-    rpc<null>("send", { session_id, content, delivery, attachments }),
+  send: (session_id: string, content: ContentPart[], delivery: Delivery = "auto", attachments: Attachment[] = [], voice?: boolean) =>
+    rpc<null>("send", { session_id, content, delivery, attachments, voice }),
   abort: (session_id: string) => rpc<null>("abort", { session_id }),
   compact: (session_id: string, instructions?: string) =>
     rpc<null>("compact", { session_id, instructions: instructions?.trim() || null }),
@@ -541,10 +541,6 @@ export function upsertSession(raw: SessionInfo, newBaseline = false): boolean {
   return true;
 }
 
-function lastSeqOf(s: SessionState): number {
-  return s.entries.length ? s.entries[s.entries.length - 1].seq : 0;
-}
-
 /** Insert entries (sorted by seq, deduped) into a session draft. */
 function mergeEntries(d: SessionState, entries: Entry[]) {
   if (!d.entries.length && !d.pending.length && !Object.keys(d.running).length && entries.every((e, i) => !i || e.seq > entries[i - 1].seq)) {
@@ -610,7 +606,8 @@ function applySnapshot(raw: SessionSnapshot, incremental: boolean) {
     flushDeltas();
     const current = state.sessions[raw.info.id]?.info;
     const connection = connectionGeneration();
-    const snap = { ...raw, info: current && sessionConnections.get(raw.info.id) === connection && (raw.info.revision ?? 0) < (current.revision ?? 0) ? current : normInfo(raw.info) };
+    const stale = current && sessionConnections.get(raw.info.id) === connection && (raw.info.revision ?? 0) < (current.revision ?? 0);
+    const snap = { ...raw, info: stale ? current : normInfo(raw.info) };
     sessionConnections.set(raw.info.id, connection);
     const id = snap.info.id;
     if (snap.info.private) privateIds.add(id);
@@ -639,6 +636,9 @@ function applySnapshot(raw: SessionSnapshot, incremental: boolean) {
         } else mergeEntries(d, snap.entries);
         d.loaded = true;
         d.loading = false;
+        // Newer events already corrected live state. An older snapshot may add
+        // missing entries, but must not resurrect a finished stream or tool.
+        if (stale) return;
         // Replacing local streaming state with the snapshot's is always correct
         // (a stream we already show keeps its clocks: resyncs don't restart them).
         const st = snap.streaming;
@@ -713,6 +713,10 @@ export function loadOlderHistory(id: string): Promise<void> {
 const requestedHistory = new Set<string>();
 /** Sessions to load once more when the load in flight is done (COMPOSER: no stale status line). */
 const loadAgain = new Set<string>();
+/** Explicit catch-up requests are never spent by the bounded snapshot/event race retries. */
+const catchUpAgain = new Set<string>();
+/** Only snapshots prove a range complete. A newer live event can arrive after a dropped entry. */
+const historyThrough = new Map<string, number>();
 /** Events seen per session, to tell whether some arrived while a snapshot was on its way. */
 const sessionEvents = new Map<string, number>();
 
@@ -737,6 +741,39 @@ export function peekSession(id: string): void {
     .finally(() => { if (peeking.get(id) === stamp) peeking.delete(id); });
 }
 
+const boardLoads = new Map<string, { version: number; promise: Promise<void> }>();
+/** Large board events carry only a reference. Visible views ask for the body once. */
+export function ensureBoardContent(id: string): Promise<void> {
+  const board = state.boards[id];
+  if (!board?.content_ref) return Promise.resolve();
+  const existing = boardLoads.get(id);
+  if (existing) return existing.promise;
+  const version = board.version;
+  const generation = bootGen, connection = connectionGeneration();
+  const current = () => generation === bootGen && connection === connectionGeneration();
+  const promise = api.getBoard(id).then((full) => {
+    if (current() && state.boards[id] && state.boards[id].version <= full.version)
+      upsertBoard(full);
+  }).finally(() => {
+    if (boardLoads.get(id)?.promise !== promise) return;
+    boardLoads.delete(id);
+    // It changed during the fetch. One follow-up, not a timer or a polling loop.
+    if (current() && state.boards[id]?.content_ref && state.boards[id].version !== version)
+      void ensureBoardContent(id).catch(() => {});
+  });
+  boardLoads.set(id, { version, promise });
+  return promise;
+}
+
+function upsertBoard(board: Whiteboard) {
+  const previous = state.boards[board.id];
+  if (previous && previous.version > board.version) return;
+  // A duplicate reference must not evict an already fetched body.
+  const value = board.content_ref && previous?.version === board.version && !previous.content_ref
+    ? { ...board, content: previous.content, content_ref: false } : board;
+  setState("boards", board.id, reconcile(value));
+}
+
 export function ensureLoaded(id: string): Promise<void> {
   const s = state.sessions[id];
   if (s?.loaded) return Promise.resolve();
@@ -749,12 +786,14 @@ export function loadSession(id: string, incremental: boolean, round = 0): Promis
   if (existing && existing.generation === bootGen && existing.connection === connectionGeneration()) {
     // Asked again (a resync) while a load is on its way: its answer may
     // predate what we missed, so load once more after it.
-    if (incremental) loadAgain.add(id);
+    if (incremental) catchUpAgain.add(id);
     return existing.promise;
   }
   const s = state.sessions[id];
   if (s) setState("sessions", id, "loading", true);
-  const since = incremental && s?.loaded ? lastSeqOf(s) : undefined;
+  const since = incremental && s?.loaded
+    ? Math.min(historyThrough.get(id) ?? 0, s.entries.length ? s.entries[s.entries.length - 1].seq : 0)
+    : undefined;
   const seen = sessionEvents.get(id) ?? 0;
   const generation = bootGen;
   const connection = connectionGeneration();
@@ -769,10 +808,12 @@ export function loadSession(id: string, incremental: boolean, round = 0): Promis
         return api.getSession(id, undefined, {}).then((full) => {
           if (!current()) return;
           applySnapshot(full, false);
+          historyThrough.set(id, full.entries.length ? full.entries[full.entries.length - 1].seq : 0);
           if ((sessionEvents.get(id) ?? 0) !== seen) loadAgain.add(id);
         });
       }
       applySnapshot(snap, since !== undefined);
+      historyThrough.set(id, snap.entries.length ? snap.entries[snap.entries.length - 1].seq : (since ?? 0));
       // Shorter than what we had: it was rewound while we weren't listening, so
       // what we hold after that point may differ. Reload it all (once this load is done).
       if (since !== undefined && snap.info.last_seq < since) setTimeout(() => { if (current()) void loadSession(id, false).catch(() => {}); });
@@ -791,10 +832,11 @@ export function loadSession(id: string, incremental: boolean, round = 0): Promis
       if (inflight.get(id)?.promise !== p) return;
       inflight.delete(id);
       const again = loadAgain.delete(id);
-      const nextRound = generation !== bootGen ? 0 : round + 1;
+      const explicit = catchUpAgain.delete(id);
+      const nextRound = explicit || generation !== bootGen ? 0 : round + 1;
       // A reconnect can queue a retry before the first, still-pending snapshot rejects.
       // It must not require loaded=true, or that mounted view can stay empty forever.
-      if (again && nextRound <= 2 && requestedHistory.has(id))
+      if ((explicit || (again && nextRound <= 2)) && requestedHistory.has(id))
         setTimeout(() => {
           // Removal/server switch can cancel this queued retry before the timer runs.
           if (requestedHistory.has(id) && connection === connectionGeneration()) void loadSession(id, true, nextRound).catch(() => {});
@@ -807,18 +849,40 @@ export function loadSession(id: string, incremental: boolean, round = 0): Promis
 /** Bumped whenever the providers were fetched again (model roles live beside them). */
 const [providersTick, setProvidersTick] = createSignal(0);
 export { providersTick };
+export const [voiceRouteTick, setVoiceRouteTick] = createSignal(0);
 
 export async function refreshProviders(refresh = false) {
   const generation = bootGen, connection = connectionGeneration();
   try {
     const providers = await api.listProviders(refresh);
-    if (generation !== bootGen || connection !== connectionGeneration()) return;
+    if (generation !== bootGen || connection !== connectionGeneration()) return false;
     setState("providers", reconcile(providers, { key: "id" }));
     setState("providersLoaded", true);
     setProvidersTick((n) => n + 1);
+    return true;
   } catch (e) {
     console.warn("list_providers failed", e);
+    return false;
   }
+}
+
+/** All model pickers share one refresh, also when several tiles open together. */
+export const [modelsRefreshing, setModelsRefreshing] = createSignal(false);
+const modelsChecks = new Map<string, { at: number; pending?: Promise<boolean> }>();
+export function reloadModels(force = false): Promise<boolean> {
+  const server = state.conn.serverId;
+  if (!server) return Promise.resolve(false);
+  const check = modelsChecks.get(server) ?? { at: 0 };
+  modelsChecks.set(server, check);
+  if (check.pending) return check.pending;
+  if (!force && Date.now() - check.at < 15 * 60_000) return Promise.resolve(true);
+  check.at = Date.now();
+  setModelsRefreshing(true);
+  check.pending = refreshProviders(true).finally(() => {
+    check.pending = undefined;
+    if (state.conn.serverId === server) setModelsRefreshing(false);
+  });
+  return check.pending;
 }
 
 export async function refreshArchived() {
@@ -866,6 +930,8 @@ export async function bootstrap() {
   const info = await api.hello();
   if (gen !== bootGen || connection !== connectionGeneration()) return;
   setState("server", info);
+  if (info.light_events) await rpc<boolean>("negotiate_events").catch(() => false);
+  if (gen !== bootGen || connection !== connectionGeneration()) return;
   const [first, bots] = await Promise.all([
     info.session_list_pages
       ? api.listSessionPage(false, null, openSessionIds())
@@ -904,15 +970,14 @@ export async function bootstrap() {
     const current = () => gen === bootGen && connection === connectionGeneration();
     if (!current()) return;
     void refreshProviders(); // cached only; explicit refresh remains live
+    void resyncBoards();
     void Promise.all([
       api.listJobs().catch(() => [] as Job[]),
-      api.listBoards().catch(() => [] as Whiteboard[]),
       api.listNotes().catch(() => null),
-    ]).then(([jobs, boards, notes]) => {
+    ]).then(([jobs, notes]) => {
       if (!current()) return;
       batch(() => {
         setState("jobs", reconcile(jobs, { key: "id" }));
-        setState("boards", reconcile(Object.fromEntries(boards.map((b) => [b.id, b]))));
         setState("notes", reconcile(Object.fromEntries((notes ?? []).map((n) => [n.id, n]))));
         setState("notesLoaded", notes !== null);
       });
@@ -943,11 +1008,37 @@ export async function bootstrap() {
   await resync;
 }
 
+let boardsSync: Promise<void> | undefined;
+let boardsAgain = false;
+async function resyncBoards(): Promise<void> {
+  if (boardsSync) { boardsAgain = true; return boardsSync; }
+  const generation = bootGen, connection = connectionGeneration();
+  const before = new Map(Object.values(state.boards).map((b) => [b.id, b.version]));
+  const current = () => generation === bootGen && connection === connectionGeneration();
+  const promise = api.listBoards().then((boards) => {
+    if (!current()) return;
+    const seen = new Set(boards.map((b) => b.id));
+    batch(() => {
+      for (const board of boards) upsertBoard(board);
+      for (const [id, version] of before)
+        if (!seen.has(id) && state.boards[id]?.version === version) setState("boards", id, undefined!);
+    });
+  }).catch(() => {}).finally(() => {
+    if (boardsSync !== promise) return;
+    boardsSync = undefined;
+    const again = boardsAgain;
+    boardsAgain = false;
+    if (again && current()) void resyncBoards();
+  });
+  boardsSync = promise;
+  return promise;
+}
+
 export async function resyncOpen() {
   // Unseen restored tiles have no history to resync. Previously requested first snapshots
   // must retry too: a disconnect may have rejected them before loaded became true.
   const ids = [...new Set(openSessionIds())].filter((id) =>
-    state.sessions[id]?.loaded || (requestedHistory.has(id) && inflight.get(id)?.generation !== bootGen),
+    state.sessions[id]?.loaded || requestedHistory.has(id),
   );
   await Promise.all(
     ids.map((id) =>
@@ -960,6 +1051,9 @@ export async function resyncOpen() {
 
 function removeSessionLocal(id: string) {
   requestedHistory.delete(id);
+  historyThrough.delete(id);
+  catchUpAgain.delete(id);
+  loadAgain.delete(id);
   historyPages.delete(id);
   olderInflight.delete(id);
   sessionConnections.delete(id);
@@ -977,6 +1071,11 @@ export function resetServerState() {
   olderInflight.clear();
   peeking.clear();
   loadAgain.clear();
+  catchUpAgain.clear();
+  historyThrough.clear();
+  boardLoads.clear();
+  boardsSync = undefined;
+  boardsAgain = false;
   sessionEvents.clear();
   batch(() => {
     setState("server", null);
@@ -1265,8 +1364,11 @@ function applyEventInner(e: Event) {
     }
     case "approval_requested": {
       const s = state.sessions[e.session_id];
-      if (!s || s.approvals.some((a) => a.id === e.request.id)) return;
-      setState("sessions", e.session_id, "approvals", (l) => [...l, e.request]);
+      if (!s) return;
+      // The server refreshes an old card's age and one-time-only choice.
+      const index = s.approvals.findIndex((a) => a.id === e.request.id);
+      if (index >= 0) setState("sessions", e.session_id, "approvals", index, e.request);
+      else setState("sessions", e.session_id, "approvals", (l) => [...l, e.request]);
       return;
     }
     case "approval_resolved":
@@ -1299,7 +1401,7 @@ function applyEventInner(e: Event) {
       for (const cb of mosaicListeners) cb(e.layout);
       return;
     case "board_updated":
-      setState("boards", e.board.id, reconcile(e.board));
+      upsertBoard(e.board);
       return;
     case "board_removed":
       setState("boards", produce((d) => void delete d[e.id]));
@@ -1315,9 +1417,27 @@ function applyEventInner(e: Event) {
     case "providers_changed":
       void refreshProviders();
       return;
+    case "voice_changed":
+      batch(() => {
+        if (state.server) {
+          setState("server", "voice_engine", e.engine);
+          setState("server", "voice", e.voice);
+        }
+        if (e.route_changed || e.engine === "off") setVoiceRouteTick(n => n + 1);
+      });
+      return;
     case "resync":
+      // A lost event could have switched voice off. Stop first, then refresh.
+      const tick = setVoiceRouteTick(n => n + 1), connection = connectionGeneration();
+      void api.hello().then((info) => {
+        if (tick === voiceRouteTick() && connection === connectionGeneration() && state.server) {
+          setState("server", "voice_engine", info.voice_engine);
+          setState("server", "voice", info.voice);
+        }
+      }).catch(() => {});
       // The server dropped events for us: reload what the panes show.
       void resyncOpen();
+      void resyncBoards();
       return;
     case "notice": {
       // Chat progress, reconnects and automatic retry notices already live
@@ -1461,7 +1581,7 @@ export const isBusy = (s: SessionInfo | undefined) =>
 
 // ── actions with optimistic UI ───────────────────────────────────────────
 
-export async function sendMessage(sessionId: string, content: ContentPart[], delivery: Delivery, attachments: Attachment[] = []) {
+export async function sendMessage(sessionId: string, content: ContentPart[], delivery: Delivery, attachments: Attachment[] = [], voice?: boolean) {
   const s = state.sessions[sessionId];
   // While the agent works, a message waits in `queued` (shown as a chip)
   // until the server injects it; only an idle send appears right away.
@@ -1471,7 +1591,7 @@ export async function sendMessage(sessionId: string, content: ContentPart[], del
     setState("sessions", sessionId, "pending", (l) => [...l, { id: pid, content, delivery, at: Date.now() }]);
   }
   try {
-    await api.send(sessionId, content, delivery, attachments);
+    await api.send(sessionId, content, delivery, attachments, voice);
   } catch (e) {
     if (state.sessions[sessionId]) {
       setState("sessions", sessionId, "pending", (l) => l.filter((p) => p.id !== pid));

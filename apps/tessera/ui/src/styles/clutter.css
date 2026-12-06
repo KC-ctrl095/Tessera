@@ -1,0 +1,27 @@
+/* The notes list's tools and groups, and why a notification came (track C), in the sidebar's
+   language: quiet text buttons, faint help lines, groups headed by a spaced inscription. */
+.note-library-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 2px 8px 6px; }
+.note-library-tools .input { flex: 1 1 100%; min-width: 0; min-height: 36px; }
+.note-library-tools button, .note-restore { min-height: 44px; padding: 0 10px; color: var(--muted); border-radius: var(--r-xs); font-size: 0.82rem; font-weight: 500; transition: background var(--t-fast), color var(--t-fast); }
+.note-library-tools button:hover, .note-restore:hover { background: var(--hover); color: var(--text); }
+.note-library-tools button[aria-pressed="true"] { color: var(--text); box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong); }
+.note-restore { color: var(--accent-text); }
+.note-library-help { margin: 0; padding: 6px 10px; color: var(--faint); font-size: 0.74rem; line-height: 1.45; }
+.note-agent-group summary { display: flex; align-items: center; min-height: 30px; padding: 0 8px; margin: 4px 0 0; border-radius: var(--r-xs); cursor: pointer; overflow-wrap: anywhere; font-family: var(--display); font-size: 0.66rem; letter-spacing: 0.15em; text-transform: uppercase; color: var(--faint); }
+.note-agent-group summary:hover { background: var(--hover); color: var(--text-2); }
+.note-agent-group summary span { margin-left: 8px; font-family: var(--font); letter-spacing: 0; color: var(--faint); font-variant-numeric: tabular-nums; }
+/* A chat's notes inside the group: its name in plain words. */
+.note-agent-group details summary { margin: 0; padding-left: 18px; font-family: var(--font); font-size: 0.8rem; letter-spacing: 0; text-transform: none; color: var(--muted); }
+.note-tidy { overflow-y: auto; }
+.note-tidy > p { margin: 10px 16px; overflow-wrap: anywhere; color: var(--text-2); font-size: 0.9rem; line-height: 1.5; }
+.inbox-why { flex-basis: 100%; padding: 0 14px 6px 30px; color: var(--muted); font-size: 0.78rem; }
+.inbox-why summary { display: flex; align-items: center; min-height: 30px; padding: 0 2px; cursor: pointer; color: var(--faint); }
+.inbox-why summary:hover { color: var(--text-2); }
+.inbox-why p { margin: 0 2px 8px; overflow-wrap: anywhere; line-height: 1.5; }
+.inbox-undo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; color: var(--text-2); font-size: 0.84rem; }
+.inbox-undo button { min-height: 44px; padding: 0 10px; border-radius: var(--r-xs); color: var(--accent-text); font-weight: 500; }
+.inbox-undo button:hover { background: var(--hover); }
+@media (pointer: coarse) {
+  .note-library-tools .input, .note-agent-group summary, .inbox-why summary { min-height: 44px; }
+}
+@media (max-width: 700px) { .notification-inbox .inbox-mark { width: 44px; height: 44px; } .notification-inbox .inbox-toolbar button { min-height: 44px; } }

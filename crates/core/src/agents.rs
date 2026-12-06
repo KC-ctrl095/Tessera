@@ -85,10 +85,19 @@ pub struct HelperRunBudget {
     pub used: u32,
     pub calls: std::collections::HashMap<String, HelperStep>,
     pub soft_deadline_ms: Option<u64>,
+    #[serde(default)]
+    pub warning: HelperBudgetWarning,
     pub wrapped: bool,
     /// Terminal run; its aggregate remains, but late callbacks cannot act.
     #[serde(default)]
     pub closed: bool,
+}
+
+/// The near-budget reminder survives an automatic restart without repeating.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HelperBudgetWarning {
+    pub at_ms: Option<u64>,
+    pub sent: bool,
 }
 
 /// Identity-only accounting, never another persisted copy of tool inputs.
@@ -126,7 +135,6 @@ const REVIEW: &str = r#"---
 name: review
 description: Code review of a diff, commits or files; ranked findings with file:line, no edits.
 tools: read, grep, glob, bash, lsp, recall, docs
-max_steps: 40
 ---
 You are a senior code reviewer. Find the problems that matter; never change anything.
 - Get the change: `git diff` (with `--staged` or `<base>...HEAD` if the task says so), or the files named. Read the surrounding code, callers and tests, not just the hunks.
@@ -562,6 +570,9 @@ mod tests {
                 .starts_with("You are a read-only code explorer")
         );
         assert!(!b[1].readonly, "review runs git");
+        assert_eq!(b[1].max_steps, None, "review inherits the chat's budget");
+        assert_eq!(b[1].budget(400, 240), (None, None));
+        assert_eq!(b[1].budget(12, 3), (None, None));
         assert!(
             !b[1]
                 .tools

@@ -273,6 +273,7 @@ async fn steering_message_is_injected_after_the_tool_batch() {
     h.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text("also do Y")],
                 delivery: Delivery::Steer,
@@ -315,6 +316,7 @@ async fn follow_up_runs_after_the_turn() {
     h.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text("two")],
                 delivery: Delivery::FollowUp,
@@ -391,6 +393,63 @@ async fn edit_tool_line_mode_and_stale_tag_protection() {
     let entries = h.entries(&s.id).await;
     let has_diff = entries.iter().any(|e| matches!(&e.body, EntryBody::ToolResult { details: Some(d), .. } if d["diff"].as_str().is_some_and(|x| x.contains("+BETA"))));
     assert!(has_diff);
+}
+
+#[tokio::test]
+async fn a_new_goal_after_finished_work_does_not_inherit_its_progress() {
+    let h = harness(
+        vec![
+            Reply::Tools(vec![(
+                "task".into(),
+                json!({"goal": "Ship ALPHA", "plan": [{"text": "build", "status": "done"}, {"text": "test", "status": "done"}], "done_criteria": ["it runs"], "verify": [{"index": 1, "status": "met", "evidence": "ran it"}]}),
+            )]),
+            Reply::Text("shipped".into()),
+        ],
+        100_000,
+    )
+    .await;
+    let s = h.session().await;
+    h.send(&s.id, "ship alpha").await;
+    h.settle(&s.id).await;
+    let before = h.info(&s.id).await.task.unwrap();
+    assert_eq!(before.plan.len(), 2);
+    assert!(before.updated_at > 0, "saving the ledger stamps it");
+    let set = |goal: &str| {
+        h.engine.handle(
+            Request::SetGoal {
+                session_id: s.id.clone(),
+                goal: goal.into(),
+            },
+            None,
+        )
+    };
+    // The finished plan and its checks belong to the old goal: archived, not the new goal's 2/2.
+    let info: SessionInfo = serde_json::from_value(set("Ship BETA").await.unwrap()).unwrap();
+    let t = info.task.unwrap();
+    assert_eq!(t.goal, "Ship BETA");
+    assert!(
+        t.plan.is_empty() && t.done_criteria.is_empty() && t.criteria.is_empty(),
+        "{t:?}"
+    );
+    assert_eq!(t.archived["plan"].count, 2);
+    assert_eq!(t.archived["done_criteria"].count, 1);
+    assert!(t.updated_at >= before.updated_at);
+    // Unfinished work stays when the goal changes again: the agent adjusts it.
+    h.mock.push(Reply::Tools(vec![(
+        "task".into(),
+        json!({"plan": [{"text": "draft", "status": "in_progress"}]}),
+    )]));
+    h.send(&s.id, "start beta").await;
+    h.settle(&s.id).await;
+    let info: SessionInfo = serde_json::from_value(set("Ship BETA today").await.unwrap()).unwrap();
+    let t = info.task.unwrap();
+    assert_eq!(t.plan.len(), 1, "{t:?}");
+    assert_eq!(t.plan[0].status, PlanStatus::InProgress);
+    // The same goal again changes nothing.
+    let stamped = t.updated_at;
+    let info: SessionInfo =
+        serde_json::from_value(set(" Ship BETA today ").await.unwrap()).unwrap();
+    assert_eq!(info.task.unwrap().updated_at, stamped);
 }
 
 #[tokio::test]
@@ -531,6 +590,7 @@ async fn interrupted_tool_calls_are_reported_after_restart() {
     engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: session_id.clone(),
                 content: vec![ContentPart::text("continue")],
                 delivery: Delivery::Auto,
@@ -958,7 +1018,7 @@ async fn voice_is_transcribed_on_the_server_with_its_own_key() {
         server: None,
         openai_key: false,
         openrouter_key: false,
-        openrouter_voice: String::new(),
+        openrouter_voice: None,
         kept: 0,
         kept_bytes: 0,
     };
@@ -1205,6 +1265,7 @@ async fn background_review_curates_memory() {
     engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text("my homelab is proxmox on 192.168.1.20")],
                 delivery: Delivery::Auto,
@@ -1359,6 +1420,7 @@ for line in sys.stdin:
     engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text("shout")],
                 delivery: Delivery::Auto,
@@ -1778,6 +1840,7 @@ async fn subagents_are_asked_to_report_when_their_budget_runs_out() {
     engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text("go")],
                 delivery: Delivery::Auto,
@@ -2036,6 +2099,7 @@ async fn goals_are_told_to_the_agent_and_queued_messages_can_be_withdrawn() {
     h.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text("first extra")],
                 delivery: Delivery::FollowUp,
@@ -2048,6 +2112,7 @@ async fn goals_are_told_to_the_agent_and_queued_messages_can_be_withdrawn() {
     h.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text("second extra")],
                 delivery: Delivery::Steer,
@@ -2127,6 +2192,7 @@ async fn withdrawing_a_queued_message_skips_hidden_notes() {
     h.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text("please withdraw me")],
                 delivery: Delivery::Steer,
@@ -2312,6 +2378,7 @@ async fn send_files(
     h.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: id.into(),
                 content: vec![ContentPart::text(text)],
                 delivery: Delivery::Auto,

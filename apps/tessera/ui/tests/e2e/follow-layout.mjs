@@ -1,6 +1,6 @@
 // Intent/engine-timing regressions plus real mock streaming, with native anchoring disabled.
 // Desktop, Fold cover (344px), unfolded Fold; both themes. No real server/profile/model.
-import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from './cdp.mjs';
+import { SHOTS, check, device, finish, mock, openLive, run, signIn, sleep, wsClient, unfold } from "./cdp.mjs";
 
 // Synthetic 600x340 PNG. Markdown deliberately allows only inline images, never remote fetches.
 const IMAGE = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAlgAAAFUAQMAAADCgtB5AAAABlBMVEVUe2r////oXxOFAAAAMElEQVR42u3BgQAAAADDoPlTX+EAVQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB8BmTwAAGkYMQDAAAAAElFTkSuQmCC';
@@ -146,16 +146,27 @@ run(async () => {
       const fixture = (await ws.rpc('mock_phone_lag', { chats: 1, calls: 12, helpers: 3 })).result;
       const sid = fixture.parents[0].id;
       await open(p, sid);
-      await p.waitFor(`document.querySelector('${T} .steps-head') && document.querySelector('.pane.focused .agents-head')`);
+      await p.waitFor(`document.querySelector('${T} .turn-fold-head, ${T} .steps-head') && document.querySelector('.pane.focused .agents-head')`);
       await frame(p);
       check(await p.eval(gap) <= 2, `${label}: opening a populated chat starts at bottom without overflow-anchor`);
+      // Finished turns fold (batch 31): open them for the step strips below, then back to the live end.
+      await unfold(p);
+      await frame(p);
+      await p.eval(`document.querySelector('.pane.focused .jump-latest')?.click()`);
+      await frame(p);
       const code = '```ts\n' + Array.from({ length: 80 }, (_, i) => `const value${i} = await request(${i});`).join('\n') + '\n```\n\n';
       const image = `![Late diagram](${IMAGE})\n\n`;
       const text = image + code + Array.from({ length: 350 }, (_, i) => `## Burst ${i}\n\n${'A growing **markdown** block with code and text. '.repeat(16)}\n\n`).join('');
       await ws.rpc('mock_stream', { session_id: sid, text, thinking: 1500,
         chunk: mobile ? [12, 60] : [200, 1400], delay: mobile ? [80, 250] : [40, 180], seed: 9 });
-      await p.waitFor(`document.querySelector('${T} .thinking.live .thinking-head')`, 10000);
-      await pinned(p, label, 'thinking expansion while generating', () => p.click(`${T} .thinking.live .thinking-head`));
+      // The running turn's work is folded into its live line: it opens where it is (tests/e2e/live-fold.mjs),
+      // then back to the live end for what follows.
+      await openLive(p, '.pane.focused', 10000);
+      await p.eval(`document.querySelector('.pane.focused .activity-jump')?.click()`);
+      await frame(p);
+      // Its reasoning may be done by now (the reply goes on): the newest reasoning block either way.
+      await p.waitFor(`document.querySelector('${T} .item-fold:not([hidden]) .turn-fold.live ~ * .thinking-head, ${T} .item-fold:not([hidden]):has(.turn-fold.live) ~ .item .thinking-head')`, 10000);
+      await pinned(p, label, 'thinking expansion while generating', () => p.eval(`[...document.querySelectorAll('${T} .thinking-head')].at(-1).click()`));
       await p.waitFor(`document.querySelector('${T} .md.streaming code')?.textContent.includes('value79')`, 30000);
       // Defer the accepted inline image's source, then let the browser actually load/decode it late.
       // Remote-image interception would test a feature Tessera intentionally refuses for privacy.
@@ -228,6 +239,11 @@ run(async () => {
       // Finished helper reports in a parent that is generating its next reply.
       const audit = 'ses_7a1c5e93b2d0';
       await open(p, audit);
+      // The reports came in on the way to its summary: folded since batch 31, opened here.
+      await p.waitFor(`document.querySelector('${T} .turn-fold-head')`);
+      await unfold(p);
+      await frame(p);
+      await p.eval(`document.querySelector('.pane.focused .jump-latest')?.click()`);
       await p.waitFor(`document.querySelector('${T} .report-head')`);
       await ws.rpc('mock_stream', { session_id: audit, text, chunk: [200, 1400], delay: [40, 180] });
       await p.waitFor(live);

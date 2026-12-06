@@ -57,6 +57,7 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 semver = "1"
 tessera-core = { path = "../../../crates/core" }
+windows-version = "0.1"
 windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging"] }
 webview2-com = "0.39"
 tempfile = "3"

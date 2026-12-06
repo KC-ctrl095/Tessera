@@ -226,6 +226,30 @@ async fn an_app_from_before_the_choice_keeps_its_transcription_service() {
 }
 
 #[tokio::test]
+async fn an_old_save_leaves_the_openrouter_voice_alone_until_explicitly_changed() {
+    let h = harness(vec![], 100_000).await;
+    save(&h, |c| c.openrouter_voice = Some("george".into()))
+        .await
+        .unwrap();
+    let old = json!({"enabled": false, "provider": "custom", "base_url": "", "model": "", "language": "", "has_key": false});
+    let saved = h
+        .engine
+        .handle(
+            serde_json::from_value(json!({"method": "save_voice", "params": {"config": old}}))
+                .unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["openrouter_voice"], "george");
+    assert_eq!(get(&h).await.openrouter_voice.as_deref(), Some("george"));
+    let reset = save(&h, |c| c.openrouter_voice = Some(String::new()))
+        .await
+        .unwrap();
+    assert_eq!(reset.openrouter_voice.as_deref(), Some("sarah"));
+}
+
+#[tokio::test]
 async fn openai_gets_speech_only_when_chosen_and_with_the_users_key() {
     let h = harness(vec![], 100_000).await;
     let spec = json!({"id": "openai", "name": "OpenAI", "kind": "openai_chat", "base_url": h.mock.url,
@@ -465,7 +489,7 @@ async fn an_engine_that_cant_run_here_is_reported_after_the_check() {
     let h = harness(vec![], 100_000).await;
     fake_engines(
         h.dir.path(),
-        "#!/bin/sh\necho 'Illegal instruction' >&2\nexit 132\n",
+        "#!/bin/sh\necho 'private-engine-diagnostic' >&2\nkill -ILL \"$$\"\n",
     );
     h.engine.handle(Request::InstallVoice, None).await.unwrap();
     let mut s = get(&h).await.server.unwrap();
@@ -478,21 +502,19 @@ async fn an_engine_that_cant_run_here_is_reported_after_the_check() {
     }
     assert_eq!(s.state, "failed");
     let e = s.error.unwrap();
-    assert!(
-        e.contains("speech recognition doesn't run on this computer")
-            && e.contains("Illegal instruction"),
-        "{e}"
-    );
+    assert!(e.contains("speech recognition doesn't run on this computer"));
+    assert!(e.contains("Illegal instruction") && e.contains("CPU features"));
+    assert!(!e.contains("private-engine-diagnostic"));
     let e = transcribe(&h, &speech_wav(1.0), None, false)
         .await
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::Provider);
 }
 
-/// The service deliberately echoes the exact request credential on both routes.
-/// Only synthetic keys are used, in throwaway config/vault and a loopback fixture.
+/// A loopback service echoes credentials and speech in its error body. The
+/// caller gets a safe error, and the shared device event stream gets nothing.
 #[tokio::test]
-async fn speech_errors_scrub_echoed_service_and_openai_keys_and_transport_userinfo() {
+async fn speech_errors_do_not_expose_echoed_service_and_openai_keys_text_or_userinfo() {
     use axum::{
         Router,
         extract::State,
@@ -500,43 +522,107 @@ async fn speech_errors_scrub_echoed_service_and_openai_keys_and_transport_userin
         routing::post,
     };
     use std::sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU16, Ordering},
     };
-    let status = Arc::new(AtomicU16::new(500));
+
+    const SERVICE_KEY: &str = "fixture-service-credential-echo";
+    const OPENAI_KEY: &str = "fixture-openai-credential-echo";
+    const WORDS: &str = "fixture private speech";
+    const USER: &str = "fixture-url-user";
+    const PASSWORD: &str = "fixture-url-password";
+    const QUERY: &str = "fixture-url-query";
+
+    fn assert_private(output: &str, channel: &str) {
+        for (kind, value) in [
+            ("service key", SERVICE_KEY.to_owned()),
+            ("encoded service key", b64(SERVICE_KEY.as_bytes())),
+            ("OpenAI key", OPENAI_KEY.to_owned()),
+            ("encoded OpenAI key", b64(OPENAI_KEY.as_bytes())),
+            ("speech", WORDS.to_owned()),
+            ("URL user", USER.to_owned()),
+            ("URL password", PASSWORD.to_owned()),
+            ("URL query", QUERY.to_owned()),
+        ] {
+            assert!(!output.contains(&value), "{channel} exposed {kind}");
+        }
+    }
+
+    async fn failed_speech<T>(
+        h: &Harness,
+        request: impl Future<Output = Result<T, tessera_proto::ApiError>>,
+    ) -> tessera_proto::ApiError {
+        // The websocket server subscribes to this same broadcast for other devices.
+        let mut other_device = h.engine.subscribe();
+        let error = request.await.err().expect("the speech request must fail");
+        assert_private(&serde_json::to_string(&error).unwrap(), "API error");
+        tokio::task::yield_now().await;
+        assert!(
+            matches!(
+                other_device.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ),
+            "a failed speech request must not send a device event"
+        );
+        error
+    }
+
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let captured = logs.clone();
+    // This test's current-thread runtime keeps the scoped subscriber active for
+    // both the request and spawned work without affecting concurrent tests.
+    let dispatch = tracing::Dispatch::new(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || Capture(captured.clone()))
+            .finish(),
+    );
+    let _trace = tracing::dispatcher::set_default(&dispatch);
+    tracing::debug!("voice privacy log capture active");
+
+    #[derive(Default)]
+    struct Fixture {
+        status: AtomicU16,
+        seen: Mutex<Vec<String>>,
+    }
     async fn echo_key(
-        State(status): State<Arc<AtomicU16>>,
+        State(fixture): State<Arc<Fixture>>,
         headers: HeaderMap,
     ) -> (StatusCode, String) {
-        let auth = headers
+        let key = headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let key = auth.strip_prefix("Bearer ").unwrap_or(auth);
-        let code = status.load(Ordering::SeqCst);
-        let body = if code == 502 {
-            format!("{}{key}", "x".repeat(585))
-        } else {
-            json!({"error": {"message": format!("Invalid credential: {key}; encoded {}; URL http://localhost/v1?api_key=fixture-query-other&token=fixture-another-query", b64(key.as_bytes()))}}).to_string()
-        };
-        (StatusCode::from_u16(code).unwrap(), body)
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .unwrap_or_default();
+        fixture.seen.lock().unwrap().push(key.to_owned());
+        let status = StatusCode::from_u16(fixture.status.load(Ordering::SeqCst)).unwrap();
+        let body = json!({"error": {"message": format!(
+            "{WORDS}; key {key}; encoded {}; URL http://{USER}:{PASSWORD}@localhost/v1?token={QUERY}",
+            b64(key.as_bytes())
+        )}});
+        (status, body.to_string())
     }
+    let fixture = Arc::new(Fixture::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let fixture_status = status.clone();
-    let server = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            Router::new()
-                .route("/v1/audio/transcriptions", post(echo_key))
-                .route("/v1/audio/speech", post(echo_key))
-                .with_state(fixture_status),
-        )
-        .await
-        .unwrap();
-    });
+    let app = Router::new()
+        .route("/v1/audio/transcriptions", post(echo_key))
+        .route("/v1/audio/speech", post(echo_key))
+        .with_state(fixture.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let h = harness(vec![], 100_000).await;
-    let service = "fixture-service-credential-echo";
     let mut config = get(&h).await;
     config.engine = "service".into();
     config.enabled = true;
@@ -546,117 +632,74 @@ async fn speech_errors_scrub_echoed_service_and_openai_keys_and_transport_userin
         .handle(
             Request::SaveVoice {
                 config,
-                api_key: Some(service.into()),
+                api_key: Some(SERVICE_KEY.into()),
             },
             None,
         )
         .await
         .unwrap();
-    let e = transcribe(&h, &speech_wav(1.0), None, false)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Provider);
-    for value in [service.to_string(), b64(service.as_bytes())] {
-        assert!(!e.message.contains(&value), "{e:?}");
-    }
-    assert!(
-        !e.message.contains("fixture-query-other") && !e.message.contains("fixture-another-query")
-    );
-    assert!(e.message.contains("[REDACTED]"));
-    status.store(502, Ordering::SeqCst);
-    let error = transcribe(&h, &speech_wav(1.0), None, false)
-        .await
-        .unwrap_err();
-    assert!(!error.message.contains("fixture-"), "{error:?}");
-    assert!(error.message.contains("[REDACTED]"));
-    for code in [401, 403] {
-        status.store(code, Ordering::SeqCst);
-        let error = transcribe(&h, &speech_wav(1.0), None, false)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.message,
-            "Speech authentication failed. Check the saved API key."
-        );
-    }
-    status.store(500, Ordering::SeqCst);
-    let key = "fixture-openai-credential-echo";
     let provider = |url: String| {
-        serde_json::from_value(json!({"method": "save_provider", "params": {"spec": {"id": "openai", "name": "OpenAI fixture", "kind": "openai_chat", "base_url": url, "api_key": key, "discover": false, "models": []}}})).unwrap()
+        serde_json::from_value(json!({"method": "save_provider", "params": {"spec": {"id": "openai", "name": "OpenAI fixture", "kind": "openai_chat", "base_url": url, "api_key": OPENAI_KEY, "discover": false, "models": []}}})).unwrap()
     };
     h.engine
         .handle(provider(format!("http://{addr}/v1")), None)
         .await
         .unwrap();
-    save(&h, |c| c.engine = "openai".into()).await.unwrap();
-    for request in [
-        Request::Transcribe {
-            audio: b64(&speech_wav(1.0)),
-            mime: "audio/wav".into(),
-            engine: None,
-            language: None,
-            operation: None,
-            partial: false,
-        },
-        Request::Speak {
-            text: "test".into(),
-            engine: None,
-            operation: None,
-        },
-    ] {
-        let e = h.engine.handle(request, None).await.unwrap_err();
-        assert_eq!(e.code, ErrorCode::Provider);
-        for value in [key.to_string(), b64(key.as_bytes())] {
-            assert!(!e.message.contains(&value), "{e:?}");
+    let wav = speech_wav(1.0);
+    for (engine, key, expected_requests) in [("service", SERVICE_KEY, 4), ("openai", OPENAI_KEY, 8)]
+    {
+        save(&h, |c| c.engine = engine.into()).await.unwrap();
+        for code in [500, 502, 401, 403] {
+            fixture.status.store(code, Ordering::SeqCst);
+            let expected = match code {
+                401 | 403 => "Speech authentication failed. Check the saved API key.".to_owned(),
+                _ => format!("The speech service returned an error (HTTP {code})."),
+            };
+            let e = failed_speech(&h, transcribe(&h, &wav, None, false)).await;
+            assert_eq!(e.code, ErrorCode::Provider);
+            assert_eq!(e.message, expected);
+            if engine == "openai" {
+                let e = failed_speech(&h, speak(&h, WORDS, None)).await;
+                assert_eq!(e.code, ErrorCode::Provider);
+                assert_eq!(e.message, expected);
+            }
         }
-        assert!(
-            !e.message.contains("fixture-query-other")
-                && !e.message.contains("fixture-another-query")
-        );
-        assert!(e.message.contains("[REDACTED]"));
-    }
-    status.store(502, Ordering::SeqCst);
-    for error in [
-        transcribe(&h, &speech_wav(1.0), None, false)
-            .await
-            .unwrap_err(),
-        speak(&h, "test", None).await.unwrap_err(),
-    ] {
-        assert!(!error.message.contains("fixture-"), "{error:?}");
-        assert!(error.message.contains("[REDACTED]"));
-    }
-    for code in [401, 403] {
-        status.store(code, Ordering::SeqCst);
-        for error in [
-            transcribe(&h, &speech_wav(1.0), None, false)
-                .await
-                .unwrap_err(),
-            speak(&h, "test", None).await.unwrap_err(),
-        ] {
-            assert_eq!(
-                error.message,
-                "Speech authentication failed. Check the saved API key."
-            );
-        }
+        let mut seen = fixture.seen.lock().unwrap();
+        assert!(seen.len() == expected_requests && seen.iter().all(|s| s == key));
+        seen.clear();
     }
     server.abort();
-    // A refused connection includes its URL in reqwest's error string.
+
+    // Saved model endpoints can have userinfo. Speech rejects these before
+    // transport. Separately force a real transport error on an admitted URL.
     let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
     h.engine
         .handle(
             provider(format!(
-                "http://user:fixture-password@{dead_addr}/v1?token={key}"
+                "http://{USER}:{PASSWORD}@{dead_addr}/v1?token={QUERY}"
             )),
             None,
         )
         .await
         .unwrap();
-    let e = speak(&h, "test", None).await.unwrap_err();
-    for value in [key, "fixture-password"] {
-        assert!(!e.message.contains(value), "{e:?}");
-    }
+    let e = failed_speech(&h, speak(&h, WORDS, None)).await;
+    assert_eq!(e.code, ErrorCode::BadRequest);
+    assert!(e.message.contains("address without credentials"));
+    h.engine
+        .handle(provider(format!("http://{dead_addr}/v1")), None)
+        .await
+        .unwrap();
+    let closed = tokio::spawn(async move { drop(dead.accept().await.unwrap()) });
+    let e = failed_speech(&h, speak(&h, WORDS, None)).await;
+    closed.await.unwrap();
+    assert_eq!(e.code, ErrorCode::Provider);
+    assert!(e.message.starts_with("speech request failed:"));
+
+    let logs = logs.lock().unwrap();
+    let logs = std::str::from_utf8(&logs).unwrap();
+    assert!(logs.contains("voice privacy log capture active"));
+    assert_private(logs, "captured log");
 }
 
 #[tokio::test]
@@ -900,7 +943,7 @@ async fn speech_redirects_never_forward_audio_text_or_credentials() {
 }
 
 #[tokio::test]
-async fn oversized_speech_success_and_errors_are_capped_even_when_chunked() {
+async fn oversized_speech_successes_are_capped_and_error_bodies_are_not_read() {
     use axum::{
         Router,
         body::{Body, Bytes},
@@ -911,23 +954,30 @@ async fn oversized_speech_success_and_errors_are_capped_even_when_chunked() {
     use std::sync::{Arc, Mutex};
     type Fixture = Arc<Mutex<(StatusCode, &'static str, Bytes, bool)>>;
     async fn response(State(fixture): State<Fixture>) -> Response<Body> {
+        use futures::{StreamExt as _, stream};
+
         let (status, kind, bytes, chunked) = fixture.lock().unwrap().clone();
-        let body = if chunked {
-            let chunks: Vec<_> = (0..bytes.len())
-                .step_by(4096)
-                .map(|start| {
-                    Ok::<_, std::io::Error>(bytes.slice(start..(start + 4096).min(bytes.len())))
-                })
-                .collect();
-            Body::from_stream(futures::stream::iter(chunks))
+        let len = bytes.len();
+        let body = if !status.is_success() {
+            // Flush the headers and a prefix, but hold back the rest of the
+            // oversized body. A client waiting on the body can't finish.
+            Body::from_stream(
+                stream::iter([Ok::<_, std::io::Error>(bytes.slice(..1))]).chain(stream::pending()),
+            )
+        } else if chunked {
+            Body::from_stream(stream::iter((0..len).step_by(4096).map(move |start| {
+                Ok::<_, std::io::Error>(bytes.slice(start..(start + 4096).min(len)))
+            })))
         } else {
             Body::from(bytes)
         };
-        Response::builder()
+        let mut response = Response::builder()
             .status(status)
-            .header(header::CONTENT_TYPE, kind)
-            .body(body)
-            .unwrap()
+            .header(header::CONTENT_TYPE, kind);
+        if !chunked {
+            response = response.header(header::CONTENT_LENGTH, len);
+        }
+        response.body(body).unwrap()
     }
     let fixture: Fixture = Arc::new(Mutex::new((
         StatusCode::OK,
@@ -951,32 +1001,40 @@ async fn oversized_speech_success_and_errors_are_capped_even_when_chunked() {
     for chunked in [false, true] {
         for success in [false, true] {
             for tts in [false, true] {
-                let (status, kind, body) = if !success {
-                    (StatusCode::BAD_GATEWAY, "application/json", json!({"error":{"message":format!("fixture-response-key{}", "x".repeat(16 * 1024))}}).to_string())
-                } else if tts {
-                    (
-                        StatusCode::OK,
-                        "audio/mpeg",
-                        format!("ID3{}", "x".repeat(16 * 1024 * 1024)),
-                    )
+                let (kind, body) = if tts {
+                    ("audio/mpeg", format!("ID3{}", "x".repeat(16 * 1024 * 1024)))
                 } else {
                     (
-                        StatusCode::OK,
                         "application/json",
                         json!({"text":"x".repeat(64 * 1024)}).to_string(),
                     )
                 };
-                *fixture.lock().unwrap() = (status, kind, Bytes::from(body), chunked);
-                let error = if tts {
-                    speak(&h, "test", None).await.unwrap_err()
+                let (status, expected) = if success {
+                    (
+                        StatusCode::OK,
+                        "Speech service returned a response larger than allowed.",
+                    )
                 } else {
-                    transcribe(&h, &speech_wav(1.0), None, false)
-                        .await
-                        .unwrap_err()
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        "The speech service returned an error (HTTP 502).",
+                    )
                 };
+                *fixture.lock().unwrap() = (status, kind, Bytes::from(body), chunked);
+                let error = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    if tts {
+                        speak(&h, "test", None).await.unwrap_err()
+                    } else {
+                        transcribe(&h, &speech_wav(1.0), None, false)
+                            .await
+                            .unwrap_err()
+                    }
+                })
+                .await
+                .expect("must not wait for an error body or an oversized success");
                 assert_eq!(error.code, ErrorCode::Provider);
                 assert_eq!(
-                    error.message, "Speech service returned a response larger than allowed.",
+                    error.message, expected,
                     "chunked={chunked} success={success} tts={tts}"
                 );
             }

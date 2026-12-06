@@ -317,7 +317,7 @@ async fn a_finished_run_is_logged_without_a_bell_entry_or_alert() {
 
 #[tokio::test]
 async fn a_run_that_pauses_alerts_and_one_the_user_stops_is_only_listed() {
-    let script: Vec<Reply> = (0..12)
+    let script: Vec<Reply> = (0..32)
         .map(|_| Reply::Tools(vec![("read".into(), json!({"path": "missing.txt"}))]))
         .collect();
     let h = harness_agent(script, 100_000, "max_steps = 4").await;
@@ -548,7 +548,7 @@ async fn the_schedule_tool_gives_temporary_checks_an_end() {
 #[tokio::test]
 async fn continuing_a_paused_run_clears_its_end_and_does_not_start_a_new_run() {
     let h = harness_agent(
-        (0..4)
+        (0..32)
             .map(|_| Reply::Tools(vec![("read".into(), json!({"path": "missing.txt"}))]))
             .collect(),
         100_000,
@@ -666,7 +666,7 @@ async fn scheduled_notify_calls_share_one_source_across_fresh_run_chats() {
             Reply::Text("Checked again.".into()),
             Reply::Tools(vec![(
                 "notify".into(),
-                json!({"title":"Monitor", "body":"A new failure needs you", "urgent":true}),
+                json!({"title":"Monitor", "body":"A real security incident needs you", "urgent":true, "reason":"security"}),
             )]),
             Reply::Text("Waiting for you.".into()),
         ],
@@ -711,7 +711,7 @@ async fn scheduled_notify_calls_share_one_source_across_fresh_run_chats() {
     assert_eq!(
         events.len(),
         1,
-        "a real urgent failure bypasses the ordinary source limit"
+        "an explicit security incident can alert from scheduled work"
     );
     assert!(events[0].urgent);
 }
@@ -816,6 +816,7 @@ async fn notification_policy_rpc_source_controls_quiet_hours_and_test_receipts()
         &e,
         Request::SetNotificationSource {
             key: first.source_key.clone(),
+            kind: None,
             level: Some(NotificationLevel::Digest),
         },
         Some(&a),
@@ -838,6 +839,7 @@ async fn notification_policy_rpc_source_controls_quiet_hours_and_test_receipts()
         &e,
         Request::SetNotificationSource {
             key: first.source_key,
+            kind: None,
             level: None,
         },
         Some(&a),

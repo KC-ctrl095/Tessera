@@ -423,47 +423,78 @@ pub async fn list_models(
     base_url: &str,
     headers: &[(String, String)],
 ) -> Result<Vec<ListedModel>, LlmError> {
-    let url = format!(
-        "{}/v1/models?limit=100",
+    let base = format!(
+        "{}/v1/models",
         base_url.trim_end_matches('/').trim_end_matches("/v1")
     );
-    let mut rb = http
-        .get(url)
-        .header("anthropic-version", "2023-06-01")
-        .timeout(std::time::Duration::from_secs(10));
-    for (k, v) in headers {
-        rb = rb.header(k, v);
-    }
-    let resp = rb.send().await.map_err(LlmError::network)?;
-    super::check_redirect(&resp)?;
-    let status = resp.status().as_u16();
-    let text = resp.text().await.map_err(LlmError::network)?;
-    if !(200..300).contains(&status) {
-        return Err(LlmError::from_http(status, &text, None));
-    }
-    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    Ok(v.get("data")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|m| {
-                    Some(ListedModel {
-                        id: m.get("id")?.as_str()?.to_string(),
-                        name: m
-                            .get("display_name")
-                            .and_then(Value::as_str)
-                            .filter(|n| !n.is_empty())
-                            .map(str::to_string),
-                        context: m.get("max_input_tokens").and_then(Value::as_u64),
-                        max_output: m.get("max_tokens").and_then(Value::as_u64),
-                        vision: m
-                            .pointer("/capabilities/image_input/supported")
-                            .and_then(Value::as_bool),
+    let mut after: Option<String> = None;
+    let mut out = Vec::new();
+    let mut remaining = super::model_list::MAX_BYTES;
+    for _ in 0..20 {
+        let mut rb = http
+            .get(&base)
+            .query(&[("limit", "100")])
+            .header("anthropic-version", "2023-06-01")
+            .header("cache-control", "no-cache")
+            .timeout(std::time::Duration::from_secs(10));
+        if let Some(cursor) = &after {
+            rb = rb.query(&[("after_id", cursor)]);
+        }
+        for (k, v) in headers {
+            rb = rb.header(k, v);
+        }
+        let resp = rb.send().await.map_err(LlmError::network)?;
+        super::check_redirect(&resp)?;
+        let status = resp.status().as_u16();
+        let text = super::model_list::text(resp, &mut remaining).await?;
+        if !(200..300).contains(&status) {
+            return Err(LlmError::from_http(status, &text, None));
+        }
+        let v: Value = serde_json::from_str(&text)
+            .map_err(|e| LlmError::new(super::ErrorKind::Fatal, e.to_string()))?;
+        if v.get("data").and_then(Value::as_array).is_none() {
+            return Err(LlmError::new(
+                super::ErrorKind::Fatal,
+                "Claude did not return a model list.",
+            ));
+        }
+        let page: Vec<ListedModel> = v
+            .get("data")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|m| {
+                        Some(ListedModel {
+                            id: m.get("id")?.as_str()?.to_string(),
+                            name: m
+                                .get("display_name")
+                                .and_then(Value::as_str)
+                                .filter(|n| !n.is_empty())
+                                .map(str::to_string),
+                            context: m.get("max_input_tokens").and_then(Value::as_u64),
+                            max_output: m.get("max_tokens").and_then(Value::as_u64),
+                            vision: m
+                                .pointer("/capabilities/image_input/supported")
+                                .and_then(Value::as_bool),
+                        })
                     })
-                })
-                .collect()
-        })
-        .unwrap_or_default())
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.extend(page);
+        if v["has_more"].as_bool() != Some(true) {
+            return Ok(out);
+        }
+        let next = v["last_id"].as_str().map(str::to_string);
+        if next.is_none() || next == after {
+            break;
+        }
+        after = next;
+    }
+    Err(LlmError::new(
+        super::ErrorKind::Fatal,
+        "The model list did not finish. Try refreshing it again.",
+    ))
 }
 
 #[cfg(test)]

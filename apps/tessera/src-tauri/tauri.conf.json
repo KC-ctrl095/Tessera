@@ -24,7 +24,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src http://tessera-board.localhost/board/ http://tessera-board.localhost/preview/ http://127.0.0.1:*/board/ http://127.0.0.1:*/preview/; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src http://tessera-board.localhost/board/ http://tessera-board.localhost/preview/ http://127.0.0.1:*/board/ http://127.0.0.1:*/preview/; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
   "bundle": {

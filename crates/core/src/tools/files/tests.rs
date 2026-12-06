@@ -4,6 +4,169 @@ use serde_json::json;
 
 use super::*;
 
+#[tokio::test]
+async fn column_and_ordinary_reads_redact_before_cutting() {
+    let saved = "SYNTHETIC_STORED_VALUE";
+    let shaped = format!("AKIA{}", "0".repeat(16));
+    let (mut ctx, _home) = crate::engine::test_support::read_ctx(Some(saved), true).await;
+    let dir = tempfile::tempdir().unwrap();
+    ctx.cwd = dir.path().to_path_buf();
+    let secrets = ctx.host.secrets();
+    assert!(secrets.iter().any(|s| s == saved));
+    let policy = (&*secrets, true);
+    let line = format!("{saved} {shaped} 雪");
+    let expected = "[REDACTED] [REDACTED] 雪";
+    assert_eq!(clean_line(&line, policy).0, expected);
+    assert_eq!(
+        clean_line(&line, (&secrets, false)).0,
+        format!("[REDACTED] {shaped} 雪")
+    );
+
+    // Check every column in the old raw coordinate space as well as every
+    // split in the new one. Comparing the entire payload to the redacted
+    // suffix proves that neither secret survives even in part.
+    for column in 1..=line.chars().count() {
+        let page = read_columns(&line, 1, column as u64, 4096, policy);
+        match expected.char_indices().nth(column - 1) {
+            Some((start, _)) => assert_eq!(
+                plain_text(&page.content).lines().nth(1),
+                Some(&expected[start..])
+            ),
+            None => assert!(page.is_error),
+        }
+    }
+    for (i, (split, _)) in expected.char_indices().enumerate().skip(1) {
+        let first = read_columns(&line, 1, 1, 160 + split, policy);
+        let first = plain_text(&first.content);
+        assert!(first.contains(&format!("column={}", i + 1)));
+        let second = read_columns(&line, 1, i as u64 + 1, 4096, policy);
+        assert_eq!(
+            format!(
+                "{}{}",
+                first.lines().nth(1).unwrap(),
+                plain_text(&second.content).lines().nth(1).unwrap()
+            ),
+            expected
+        );
+    }
+
+    // Real reads with each credential crossing every interior position of
+    // the normal 2,000 byte boundary. The cursor and output must be based
+    // on the already-redacted line in both read modes.
+    let mut checks = 0;
+    for credential in [saved, shaped.as_str()] {
+        for split in 1..credential.len() {
+            let prefix = format!("{} ", "a".repeat(MAX_LINE - split - 1));
+            let suffix = " 雪".repeat(750);
+            std::fs::write(
+                dir.path().join("sample.txt"),
+                format!("{prefix}{credential}{suffix}"),
+            )
+            .unwrap();
+            let expected = format!("{prefix}[REDACTED]{suffix}");
+            let end = crate::util::floor_char(&expected, MAX_LINE);
+            let first = Read.run(json!({"path":"sample.txt"}), &ctx).await;
+            let first = plain_text(&first.content);
+            let next = expected[..end].chars().count() + 1;
+            assert_eq!(
+                first.lines().nth(1).unwrap(),
+                format!("1:{}… [read offset=1, column={next}]", &expected[..end])
+            );
+            let mut output = expected[..end].to_string();
+            let mut column = next;
+            loop {
+                let page = Read
+                    .run(
+                        json!({"path":"sample.txt", "offset":1, "column":column}),
+                        &ctx,
+                    )
+                    .await;
+                assert!(!page.is_error);
+                let text = plain_text(&page.content);
+                let body = text.lines().nth(1).unwrap();
+                output.push_str(body);
+                assert!(expected.starts_with(&output));
+                if text.lines().nth(2).is_none() {
+                    break;
+                }
+                column += body.chars().count();
+            }
+            assert_eq!(output, expected);
+            checks += 1;
+        }
+    }
+    println!(
+        "all {checks} ordinary clip crossings plus {} column starts and {} page splits reconstructed only redacted text",
+        line.chars().count(),
+        expected.chars().count() - 1
+    );
+}
+
+#[tokio::test]
+async fn column_pages_recover_a_long_line_without_granting_line_edits() {
+    let (mut ctx, home) = crate::engine::test_support::read_only_ctx().await;
+    let dir = tempfile::tempdir().unwrap();
+    ctx.cwd = dir.path().to_path_buf();
+    let path = dir.path().join("sample.txt");
+    let line = format!("{}{} end", "a".repeat(1999), "雪🚲".repeat(900));
+    let text = format!("intro\n{line}\n");
+    std::fs::write(&path, &text).unwrap();
+
+    let mut column = 1;
+    let mut rebuilt = String::new();
+    let mut pages = 0;
+    loop {
+        let out = Read
+            .run(
+                json!({"path":"sample.txt", "offset":2, "column":column}),
+                &ctx,
+            )
+            .await;
+        assert!(!out.is_error, "{}", plain_text(&out.content));
+        let text = plain_text(&out.content);
+        let mut lines = text.lines();
+        assert_eq!(
+            lines.next().unwrap(),
+            format!("Line 2 from column {column}:")
+        );
+        let page = lines.next().unwrap();
+        assert!(page.len() <= MAX_LINE);
+        rebuilt.push_str(page);
+        pages += 1;
+        let Some(hint) = lines.next() else { break };
+        column += page.chars().count();
+        assert!(
+            hint.contains(&format!("offset=2, column={column}")),
+            "{hint}"
+        );
+        assert!(pages < 6, "cursor must make progress");
+    }
+    assert_eq!(rebuilt, line);
+    assert!(
+        ctx.host
+            .file_cache()
+            .unwrap()
+            .latest(&ctx.session_id, &path)
+            .is_none()
+    );
+    let normal = Read
+        .run(json!({"path":"sample.txt", "offset":2}), &ctx)
+        .await;
+    assert!(plain_text(&normal.content).contains("read offset=2, column=2000"));
+    let denied = Read
+        .run(
+            json!({"path":home.path().join("tessera.db"), "column":1}),
+            &ctx,
+        )
+        .await;
+    assert!(denied.is_error && plain_text(&denied.content).contains("Tessera's own"));
+    println!(
+        "long line: {} -> {} text bytes available, {pages} pages at ≤{MAX_LINE} bytes",
+        crate::util::floor_char(&line, MAX_LINE),
+        rebuilt.len()
+    );
+}
+
 #[test]
 fn tag_ignores_trailing_ws() {
     assert_eq!(file_tag("a  \nb\n"), file_tag("a\nb\n"));
@@ -88,18 +251,18 @@ fn a_read_stops_within_its_byte_budget_and_says_where_to_go_on() {
     let text: String = (1..=100)
         .map(|i| format!("{i:03}{}\n", "x".repeat(96)))
         .collect();
-    let v = render_view_within("f.txt", &text, 1, 1000, 1_000);
+    let v = render_view_within("f.txt", &text, 1, 1000, 1_000, Some((&[], true)));
     // Whole lines only, never more than the budget, and where to continue.
     assert_eq!(v.shown, Some((1, 9)));
     assert!(v.text.contains("lines 1-9 of 100"), "{}", v.text);
     assert!(v.text.ends_with("Continue with offset=10]"), "{}", v.text);
     // The next page picks up there; one line always shows, even over budget.
     assert_eq!(
-        render_view_within("f.txt", &text, 10, 1000, 1_000).shown,
+        render_view_within("f.txt", &text, 10, 1000, 1_000, Some((&[], true))).shown,
         Some((10, 18))
     );
     assert_eq!(
-        render_view_within("f.txt", &text, 1, 1000, 10).shown,
+        render_view_within("f.txt", &text, 1, 1000, 10, Some((&[], true))).shown,
         Some((1, 1))
     );
 }

@@ -2,6 +2,8 @@
 The notes library holds markdown documents the user keeps, like artifacts: plans, references, checklists, drafts, meeting notes. The user writes them too, and they appear in the apps' notes list and as tiles. Use the `note` tool.
 
 - **Notes or whiteboards?** A note is something to keep and come back to; a whiteboard shows something now (a diagram, a page, a running app). Write a note when the user asks for one or the result is clearly worth keeping; don't turn every answer into a note.
+- First list notes and update the right one. Keep one evolving reference per topic rather than a new note for each run, status report, check or answer. Do not keep routine progress. A create should be something the owner requested or a durable document that is clearly worth returning to.
+- The library groups agent notes and archives unused ones after 60 days. An agent reading or updating a note does not count as the owner opening it. Archived notes remain readable, linked and available as bot knowledge. Do not recreate a note just because it is archived. Only the owner confirms tidy proposals or restores a note.
 - `{"action":"list"}`: id, title, who wrote it, when, and a preview. `{"action":"read","id":...}` returns the text and its `version` (`offset` pages through long ones).
 - `{"action":"create","title":...,"content":...}` makes one. Each note you write shows in the chat as a card the user can open. `show: true` (with any action) also opens its tile beside this chat: only when they ask to see it.
 - `{"action":"edit","id":...,"find":...,"replace":...}` changes one passage: `find` is exact text from the note that appears once. Prefer it for changes to part of a note: the user may be writing elsewhere in it, and a small change is easy for them to look over.

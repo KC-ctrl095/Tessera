@@ -54,6 +54,74 @@ impl Rate {
 }
 
 impl Inner {
+    pub(super) fn watch_subscription_plans(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        self.auth.on_plan(Arc::new(move |id, plan| {
+            if let Some(inner) = weak.upgrade()
+                && inner.follow_subscription(id, ProviderKind::OpenaiCodex, plan)
+                && let Ok(rt) = tokio::runtime::Handle::try_current()
+            {
+                // Another plan offers other models: list them now, not hours
+                // later (spawned: this runs inside the token refresh).
+                let id = id.to_string();
+                rt.spawn(async move {
+                    inner.providers.discover(Some(&id)).await;
+                });
+            }
+        }));
+        // Bootstrap older configs from claims without a request. A saved
+        // account check may be newer than this still-valid token.
+        for cfg in self
+            .providers
+            .configs()
+            .into_iter()
+            .filter(|c| c.kind == ProviderKind::OpenaiCodex)
+        {
+            if self
+                .config
+                .read()
+                .pricing
+                .subscriptions
+                .get(&cfg.id)
+                .is_some_and(|s| s.detected_plan.is_some())
+            {
+                continue;
+            }
+            if let Some(Credential::Oauth { access, .. }) = self.auth.get(&cfg.id)
+                && let Some(plan) = crate::auth::chatgpt_plan(&access)
+            {
+                self.follow_subscription(&cfg.id, cfg.kind, &plan);
+            }
+        }
+    }
+
+    /// Follow the account's plan (and its list price, `follow_plan`). `true`
+    /// when the plan itself changed.
+    pub(super) fn follow_subscription(&self, id: &str, kind: ProviderKind, plan: &str) -> bool {
+        if self.providers.kind_of(id) != Some(kind) || pricing::standard_plan(kind, plan).is_none()
+        {
+            return false;
+        }
+        let mut c = self.config.write();
+        let set = c.pricing.subscriptions.entry(id.into()).or_default();
+        let before = set.detected_plan.clone();
+        if !pricing::follow_plan(set, kind, plan, now_ms()) {
+            return false;
+        }
+        let changed = before.is_some() && set.detected_plan != before;
+        if let Err(e) = c.save(&self.paths) {
+            tracing::warn!("saving subscription plan: {e}");
+        }
+        let _ = self.events.send(Event::ProvidersChanged);
+        changed
+    }
+    pub(super) async fn refresh_subscription_plans(&self) {
+        futures::join!(
+            self.providers.recheck_chatgpt_plans(),
+            self.claude_code_refresh_known()
+        );
+    }
+
     /// What a session's own turns count as.
     pub(super) fn usage_kind(info: &SessionInfo) -> &'static str {
         match info.kind {
@@ -206,6 +274,7 @@ impl Inner {
                 utc_offsets,
             } => {
                 check_offsets(&utc_offsets)?;
+                self.refresh_subscription_plans().await;
                 let report = self.usage_report(from, to, &utc_offsets)?;
                 let (enabled, url) = {
                     let c = self.config.read();
@@ -258,12 +327,13 @@ impl Inner {
                     return Err(bad("the monthly fee is US dollars, from 0 to 100000"));
                 }
                 let mut c = self.config.write();
-                if plan.is_none() && monthly_usd.is_none() {
+                let set = c.pricing.subscriptions.entry(provider.clone()).or_default();
+                // Explicit fees are overrides, even when equal to a list price.
+                set.auto_monthly_usd = None;
+                set.plan = plan.or_else(|| set.detected_plan.clone());
+                set.monthly_usd = monthly_usd;
+                if set.plan.is_none() && monthly_usd.is_none() {
                     c.pricing.subscriptions.remove(&provider);
-                } else {
-                    c.pricing
-                        .subscriptions
-                        .insert(provider, SubscriptionConfig { plan, monthly_usd });
                 }
                 c.save(&self.paths).map_err(internal)?;
                 Ok(Value::Null)
@@ -457,6 +527,7 @@ impl Inner {
                 &used,
                 period_ms,
                 limits,
+                self.subscription_note(cfg, set, ready),
             ));
         }
         // Claude Code's usage is kept when it isn't set up any more.
@@ -476,10 +547,52 @@ impl Inner {
                     &used,
                     period_ms,
                     limits,
+                    Some("Not signed in. Showing the last saved plan.".into()),
                 ));
             }
         }
         out
+    }
+
+    fn subscription_note(
+        &self,
+        cfg: &ProviderConfig,
+        set: Option<&SubscriptionConfig>,
+        ready: bool,
+    ) -> Option<String> {
+        if !ready {
+            return Some("Not signed in. Showing the last saved plan.".into());
+        }
+        let source = match cfg.kind {
+            ProviderKind::OpenaiCodex if set.is_some_and(|s| s.detected_plan.is_some()) => {
+                "Follows your ChatGPT account. Checked at most every 10 minutes when Usage opens, and periodically."
+            }
+            ProviderKind::OpenaiCodex => {
+                "ChatGPT did not report a supported plan. Your manual choice is kept."
+            }
+            ProviderKind::ClaudeCode => {
+                let raw = self
+                    .providers
+                    .claude_code(&self.providers.claude_account(cfg).key())
+                    .and_then(|d| d.plan);
+                match raw.as_deref() {
+                    Some(raw) if pricing::standard_plan(cfg.kind, raw).is_some() => {
+                        "Follows the plan reported by your Claude Code. Checked when Usage opens (at most every 10 minutes) and while you use Claude."
+                    }
+                    _ => "Claude Code did not report a supported plan. Your manual choice is kept.",
+                }
+            }
+            _ => "No automatic plan source is available. Your manual choice is kept.",
+        };
+        let fee = if set.is_some_and(|s| {
+            s.monthly_usd.is_some()
+                && (s.auto_monthly_usd.is_none() || s.monthly_usd != s.auto_monthly_usd)
+        }) {
+            " Your custom monthly price is kept until the plan changes."
+        } else {
+            ""
+        };
+        Some(format!("{source}{fee}"))
     }
 }
 
@@ -510,6 +623,7 @@ fn subscription(
     used: &[&ModelUsage],
     period_ms: u64,
     limits: Vec<PlanLimit>,
+    plan_note: Option<String>,
 ) -> SubscriptionInfo {
     let monthly_usd = set.and_then(|s| s.monthly_usd);
     let api: Vec<f64> = used.iter().filter_map(|m| m.totals.api_cost_usd).collect();
@@ -522,6 +636,8 @@ fn subscription(
         requests: used.iter().map(|m| m.totals.requests).sum(),
         api_cost_usd: (!api.is_empty()).then(|| api.iter().sum()),
         limits,
+        plan_note,
+        plan_changes: set.map(|s| s.plan_changes.clone()).unwrap_or_default(),
     }
 }
 
@@ -572,6 +688,118 @@ mod tests {
     }
 
     const M: u64 = 1_000_000;
+
+    #[tokio::test]
+    async fn subscription_claim_changes_are_per_account_and_survive_logout() {
+        use base64::Engine as _;
+        let (e, dir, _) = super::super::test_support::engine().await;
+        let second =
+            e.0.add_account(ProviderKind::OpenaiCodex, "Work")
+                .await
+                .unwrap();
+        for mut cfg in
+            e.0.providers
+                .configs()
+                .into_iter()
+                .filter(|c| c.kind == ProviderKind::OpenaiCodex)
+        {
+            cfg.discover = false; // Fake JWTs must never reach a real catalog.
+            e.0.providers.upsert(cfg);
+        }
+        let signed_in = |id: &str, plan: &str| {
+            let claims = json!({"https://api.openai.com/auth":{"chatgpt_plan_type":plan}});
+            e.0.auth
+                .set(
+                    id,
+                    Credential::Oauth {
+                        access: format!(
+                            "fixture-jwt-header.{}.s",
+                            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                                .encode(claims.to_string())
+                        ),
+                        refresh: String::new(),
+                        expires: u64::MAX,
+                        account_id: None,
+                        email: None,
+                    },
+                )
+                .unwrap();
+        };
+        signed_in(CODEX_PROVIDER, "pro");
+        signed_in(&second.id, "plus");
+        // Token refresh saves through the same AuthStore::set observer.
+        signed_in(CODEX_PROVIDER, "plus");
+        let report = e.0.usage_report(None, None, &[]).unwrap();
+        let first = report
+            .subscriptions
+            .iter()
+            .find(|s| s.provider == CODEX_PROVIDER)
+            .unwrap();
+        assert_eq!(first.monthly_usd, Some(20.0));
+        assert!(first.plan_changes[0].contains("from Pro 200 to Plus on"));
+        assert!(
+            report
+                .subscriptions
+                .iter()
+                .find(|s| s.provider == second.id)
+                .unwrap()
+                .plan_changes
+                .is_empty()
+        );
+        e.0.usage_request(Request::SetSubscription {
+            provider: CODEX_PROVIDER.into(),
+            plan: Some("Plus".into()),
+            monthly_usd: Some(20.0),
+        })
+        .await
+        .unwrap();
+        signed_in(CODEX_PROVIDER, "pro");
+        assert_eq!(
+            e.config().pricing.subscriptions[CODEX_PROVIDER].monthly_usd,
+            Some(200.0),
+            "a fee chosen for Plus doesn't carry over to another plan"
+        );
+        e.0.usage_request(Request::SetSubscription {
+            provider: CODEX_PROVIDER.into(),
+            plan: Some("Pro 200".into()),
+            monthly_usd: Some(150.0),
+        })
+        .await
+        .unwrap();
+        signed_in(CODEX_PROVIDER, "pro");
+        assert_eq!(
+            e.config().pricing.subscriptions[CODEX_PROVIDER].monthly_usd,
+            Some(150.0),
+            "an explicit fee survives while the plan stays the same"
+        );
+        e.0.auth.remove(CODEX_PROVIDER).unwrap();
+        let report = e.0.usage_report(None, None, &[]).unwrap();
+        let first = report
+            .subscriptions
+            .iter()
+            .find(|s| s.provider == CODEX_PROVIDER)
+            .unwrap();
+        assert!(
+            first
+                .plan_note
+                .as_deref()
+                .unwrap()
+                .starts_with("Not signed in")
+        );
+        assert_eq!(first.plan.as_deref(), Some("Pro 200"));
+        let saved = Config::load(&Paths::at(dir.path())).unwrap();
+        assert_eq!(
+            saved.pricing.subscriptions[CODEX_PROVIDER]
+                .plan_changes
+                .len(),
+            2
+        );
+        assert!(
+            !std::fs::read_to_string(dir.path().join("config.toml"))
+                .unwrap()
+                .contains("fixture-jwt-header.")
+        );
+    }
 
     #[test]
     fn costs_follow_billing_cache_rates_and_reported_figures() {

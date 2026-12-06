@@ -5,7 +5,11 @@ export type ServerInfo = { name: string, version: string, protocol: number,
 /**
  * Cheap paged session metadata is supported. Absent on older servers.
  */
-session_list_pages: boolean, home: string, default_model: ModelRef | null, 
+session_list_pages: boolean,
+/**
+ * Compact board events can be enabled with `negotiate_events`.
+ */
+light_events: boolean, home: string, default_model: ModelRef | null,
 /**
  * Speech-to-text is configured.
  */

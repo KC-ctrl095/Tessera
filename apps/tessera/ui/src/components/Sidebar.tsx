@@ -784,7 +784,7 @@ export function Sidebar(props: { variant: "full" | "drawer" }) {
       <Show when={props.variant === "drawer" && workspace.mode() !== "tile" && usedWorkspaces().length > 1}>
         <div class="sb-ws">
           <span class="sb-ws-label">Mosaics</span>
-          <WorkspaceStrip onPick={closeDrawer} always add={false} />
+          <WorkspaceStrip onPick={closeDrawer} />
           <button
             type="button"
             class="sb-ws-all"

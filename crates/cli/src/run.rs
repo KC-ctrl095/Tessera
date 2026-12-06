@@ -209,6 +209,7 @@ pub async fn run(backend: Backend, opts: RunOptions) -> Result<i32> {
     let mut events = backend.subscribe();
     backend
         .call(Request::Send {
+            voice: None,
             session_id: session_id.clone(),
             content: vec![ContentPart::text(prompt)],
             delivery: Delivery::Auto,

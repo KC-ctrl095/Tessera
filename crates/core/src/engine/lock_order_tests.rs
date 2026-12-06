@@ -273,34 +273,42 @@ fn snapshots_do_not_block_current_thread_timers() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn sqlite_write_waits_do_not_own_the_live_session_map() {
     let (_home, _runtime, engine, parent) = fixture();
     let other = rusqlite::Connection::open(engine.0.paths.db_file()).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    parent.st.lock().internal.system_prompt = Some("synthetic changed prompt".into());
+    let prompt = "changed while another connection was writing";
+    parent.st.lock().internal.system_prompt = Some(prompt.into());
+
+    // The busy callback runs on the saver, exactly when SQLite needs the writer.
+    // Check the map there, then release the competing transaction and let it retry.
+    // No global hook or polling a short-lived watchdog label on another thread.
+    thread_local! { static ON_BUSY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) }; }
+    let map_available = std::rc::Rc::new(std::cell::Cell::new(None));
+    let observed = map_available.clone();
     let me = engine.0.clone();
-    let (writer_tx, writer_rx) = std::sync::mpsc::channel();
-    let writer = std::thread::spawn(move || {
-        let tid = unsafe { libc::syscall(libc::SYS_gettid) as u64 };
-        writer_tx.send(tid).unwrap();
-        me.save(&parent);
+    ON_BUSY.set(Some(Box::new(move || {
+        observed.set(Some(me.sessions.try_lock().is_some()));
+        drop(other); // rollback the other connection's open transaction
+    })));
+    engine.0.store.on_busy_for_test(|_| {
+        if let Some(release) = ON_BUSY.take() {
+            release();
+            true
+        } else {
+            false
+        }
     });
-    let tid = writer_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    let label = format!("  {tid}: active=store:update_session");
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !crate::activity::report().contains(&label) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let reached = crate::activity::report().contains(&label);
-    let map_available = engine.0.sessions.try_lock().is_some();
-    other.execute_batch("ROLLBACK").unwrap();
-    writer.join().unwrap();
-    assert!(reached, "save never reached the held SQLite writer");
-    assert!(
-        map_available,
-        "a SQLite write wait held the live-session map"
+    engine.0.save(&parent);
+    drop(ON_BUSY.take());
+    assert_eq!(
+        map_available.get(),
+        Some(true),
+        "save must wait for the writer with the session map free"
     );
+    let id = &parent.st.lock().info.id;
+    let (_, saved) = engine.0.store.get_session(id).unwrap().unwrap();
+    assert_eq!(saved.system_prompt.as_deref(), Some(prompt));
 }
 
 #[test]

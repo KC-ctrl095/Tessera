@@ -6,7 +6,7 @@ export interface Recorder {
   snapshot(): Recording;
   reset(prerollMs?: number): void;
   stop(): Promise<Recording>;
-  cue?(): Promise<void>;
+  cue?(clearInput?: boolean): Promise<void>;
   cancel(): void;
 }
 
@@ -59,7 +59,7 @@ export function cancellable<T>(work: Promise<T>, signal?: AbortSignal): Promise<
   });
 }
 
-export async function startRecording(signal?: AbortSignal): Promise<Recorder> {
+export async function startRecording(signal?: AbortSignal, failed?: (e: Error) => void): Promise<Recorder> {
   checkAbort(signal);
   if (!voiceSupported()) throw new VoiceError("unsupported", window.isSecureContext ? "This browser can't capture speech. Try the Tessera app or another browser." : "Voice needs HTTPS or the Tessera app.");
   let stream: MediaStream | undefined;
@@ -68,13 +68,14 @@ export async function startRecording(signal?: AbortSignal): Promise<Recorder> {
   let node: ScriptProcessorNode | undefined;
   let mute: GainNode | undefined;
   let chunks: Float32Array[] = [], length = 0, rms = 0, done = false;
+  const ended = () => { release(); failed?.(new Error("The microphone disconnected. Tap voice to start again.")); };
   const release = () => {
     if (done) return;
     done = true;
     signal?.removeEventListener("abort", release);
     if (node) node.onaudioprocess = null;
     source?.disconnect(); node?.disconnect(); mute?.disconnect();
-    stream?.getTracks().forEach((t) => t.stop());
+    stream?.getTracks().forEach((t) => { t.removeEventListener("ended", ended); t.stop(); });
     void ctx?.close().catch(() => {});
     chunks = []; length = 0;
   };
@@ -87,6 +88,7 @@ export async function startRecording(signal?: AbortSignal): Promise<Recorder> {
       return s;
     }), signal);
     checkAbort(signal);
+    opened.getAudioTracks().forEach(track => track.addEventListener("ended", ended, { once: true }));
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     ctx = new AC();
     source = ctx.createMediaStreamSource(opened);
@@ -115,7 +117,7 @@ export async function startRecording(signal?: AbortSignal): Promise<Recorder> {
   return {
     startedAt,
     level: () => Math.min(1, rms * 8),
-    async cue() {
+    async cue(clearInput = true) {
       if (done || !ctx) return;
       // A quiet local tone, never a cloud request. Capture is cleared below
       // before listening begins, so the cue cannot become its own utterance.
@@ -128,12 +130,18 @@ export async function startRecording(signal?: AbortSignal): Promise<Recorder> {
       // Include a short room-echo tail before clearing capture and showing ready.
       await new Promise<void>((resolve) => setTimeout(resolve, 150));
       tone.disconnect(); gain.disconnect();
-      if (!done) { chunks = []; length = 0; }
+      if (!done && clearInput) { chunks = []; length = rms = 0; }
     },
     snapshot,
     reset(prerollMs = 0) {
       const keep = Math.min(length, Math.round(ctx!.sampleRate * prerollMs / 1000));
-      chunks = keep ? [samples().slice(length - keep)] : []; length = keep;
+      if (keep !== length) {
+        const tail: Float32Array[] = [];
+        for (let i = chunks.length - 1, left = keep; i >= 0 && left > 0; i--) {
+          const c = chunks[i]; tail.push(c.subarray(Math.max(0, c.length - left))); left -= c.length;
+        }
+        chunks = tail.reverse(); length = keep;
+      }
     },
     async stop() {
       if (done) throw new Error("Recording already finished");

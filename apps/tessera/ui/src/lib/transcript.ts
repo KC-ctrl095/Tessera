@@ -51,7 +51,17 @@ export type Item =
   /** A note the agent wrote (`note` create; a card, never folded either). */
   | { k: "note"; key: string; call: ToolCallPart; entry: AssistantEntry }
   /** A turn's footer; `check`: a completion check that found nothing left, folded in here. */
-  | { k: "turn"; key: string; entry: AssistantEntry; first: number; check?: UserEntry };
+  | { k: "turn"; key: string; entry: AssistantEntry; first: number; check?: UserEntry }
+  /**
+   * A turn's work as one line (`DeriveOpts.fold`). The list goes on with `shown`, what stays in
+   * view while folded (the answer, or while it runs all the agent says; what it shared, what waits on
+   * the user); opened, `body` (the turn as it was, `shown` included and in its place) takes their place.
+   * `ms`: time the agent was busy; `from`..`to`: the entries it covers, `at`: when the last was written.
+   * `live`: the turn is still running; `partial`: its start isn't loaded (its counts are only what is).
+   */
+  | FoldItem;
+
+export type FoldItem = { k: "fold"; key: string; body: Item[]; shown: Item[]; ms: number; from: number; to: number; at: number; live?: true; partial?: true };
 
 /**
  * An entry's identity for item keys. A rewind frees seqs that new entries
@@ -66,6 +76,8 @@ export function itemSeq(it: Item): number {
       return it.seq;
     case "steps":
       return itemSeq(it.items[0]);
+    case "fold":
+      return it.from;
     case "reports":
       return it.items[0].entry.seq;
     default:
@@ -129,6 +141,13 @@ export interface DeriveOpts {
    * older servers left out who asked a bot when a plain chat's agent did).
    */
   userAuthor?: string;
+  /** Fold each turn's work into one line before its answer; the running turn's line is live (`FoldItem.live`). */
+  fold?: boolean;
+  /**
+   * The history starts mid-turn (older entries aren't loaded yet): what comes before the first message
+   * folds too, as a turn whose start isn't known (`FoldItem.partial`).
+   */
+  headless?: boolean;
 }
 
 /** Finished turns do not change on every new tool call in the current turn. */
@@ -177,7 +196,7 @@ export class TranscriptDeriver {
     this.length = entries.length;
     this.last = entries.at(-1);
     this.tailCache.reuse(this.prefixCache);
-    const tail = deriveItems(from ? entries.slice(from) : entries, this.tailCache, running, opts, this.calls);
+    const tail = deriveItems(from ? entries.slice(from) : entries, this.tailCache, running, from && opts.headless ? { ...opts, headless: false } : opts, this.calls);
     return this.prefix.length ? this.prefix.concat(tail) : tail;
   }
 }
@@ -193,6 +212,15 @@ export function deriveItems(entries: readonly Entry[], cache: ItemCache, running
   if (!knownCalls) for (const e of entries) {
     if (e.kind === "assistant") for (const p of e.content) if (p.type === "tool_call") (calls as Set<string>).add(p.id);
   }
+
+  // Worked time of each turn (by the message that started it), for folded turns: the time from
+  // the message, a tool call or a report to what came next, not idle time between the agent's runs.
+  const worked = new Map<Entry, Worked>();
+  // A history that starts mid-turn: its first part is counted from its first entry.
+  const head: Worked | null = opts.fold && opts.headless ? { ms: 0, last: -1, at: 0 } : null;
+  let seg: Worked | null = head;
+  let busy = !!head;
+  let mark = entries[0]?.ts ?? 0;
 
   const raw: Item[] = [];
   let turnFirst = -1;
@@ -210,6 +238,19 @@ export function deriveItems(entries: readonly Entry[], cache: ItemCache, running
 
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
+    if (opts.fold) {
+      if (startsTurn(e)) {
+        seg = { ms: 0, last: e.seq, at: e.ts };
+        worked.set(e, seg);
+        busy = true;
+      } else if (seg) {
+        if (busy) seg.ms += Math.max(0, e.ts - mark);
+        seg.last = e.seq;
+        seg.at = e.ts;
+        busy = stillBusy(e, busy);
+      }
+      mark = e.ts;
+    }
     switch (e.kind) {
       case "user": {
         // Old native histories may include ledger-only check/reply runs.
@@ -340,8 +381,186 @@ export function deriveItems(entries: readonly Entry[], cache: ItemCache, running
   }
   flush(!running);
   const grouped = groupReports(out, cache);
+  const folded = opts.fold && !opts.collapseAll ? foldTurns(grouped, running, cache, worked, head) : grouped;
   cache.end();
-  return grouped;
+  return folded;
+}
+
+interface Worked {
+  ms: number;
+  /** The turn's last entry, and when it was written. */
+  last: number;
+  at: number;
+}
+
+/** A message that starts a turn (the same ones `TranscriptDeriver` starts its live suffix at). */
+export function startsTurn(e: Entry): boolean {
+  return e.kind === "user" && !isProtocolEntry(e) && !e.author?.startsWith("subagent:") && e.author !== "harness" && e.author !== "goal" && !isCompletionCheck(e);
+}
+
+/** Whether the agent is still at work after `e`: a call runs, a report or a note wakes it; a reply without calls ends its run. */
+function stillBusy(e: Entry, busy: boolean): boolean {
+  switch (e.kind) {
+    case "assistant":
+      return !e.error && e.stop !== "aborted" && e.stop !== "error" && e.content.some((p) => p.type === "tool_call");
+    case "user":
+      return e.author === "goal" ? busy : true;
+    default:
+      return busy;
+  }
+}
+
+/**
+ * Notices about a key or login typed into the chat (read by components/chat/SecretNotice.tsx), and the
+ * same notice once the user deleted that key (engine/security.rs `settle_card`: "Forgot NAME (what): …").
+ */
+const SECRET_NOTICE = /^(Saved to (Passwords & keys|Secrets & logins): |Kept for this chat only: |Save to Passwords & keys\? |Your message held the stored secret|Forgot \S+ \()/;
+
+/** Stays in view in a folded turn wherever it is: what the agent made or shared, a secure entry, the user's own goal. */
+function pinned(it: Item): boolean {
+  switch (it.k) {
+    case "board":
+    case "file":
+    case "note":
+    case "goal":
+    case "speaker":
+      return true;
+    case "tool":
+      return it.call.name === "save_secret" && argsObject(it.call.arguments)?.action !== "list";
+    case "notice":
+      return SECRET_NOTICE.test(it.entry.text);
+    default:
+      return false;
+  }
+}
+
+/** The entry a row of work comes from (a steps group: its first step's). */
+const entryOf = (it: Item): Entry | null => (it.k === "steps" ? it.items[0].entry : "entry" in it ? it.entry : null);
+
+const lastIndex = (items: readonly Item[], test: (it: Item) => boolean) => {
+  for (let i = items.length - 1; i >= 0; i--) if (test(items[i])) return i;
+  return -1;
+};
+
+/**
+ * Each turn (a message and what followed it, up to the next message) keeps its answer, and everything
+ * else it showed folds into one line before it. The turn still running folds the same way into a live
+ * line, so when it ends nothing moves: the line just says it worked instead of working.
+ */
+function foldTurns(items: Item[], running: boolean, cache: ItemCache, worked: Map<Entry, Worked>, head: Worked | null): Item[] {
+  // Built only once something folds.
+  let out: Item[] | null = null;
+  const starts = (it: Item) => it.k === "user" || it.k === "authored";
+  let i = 0;
+  // The rest of a turn whose message isn't loaded yet, named by where the loaded part starts: once an
+  // older page comes in, that line is another turn's, not this one's (keeping a reader's place relies on it).
+  if (head && items.length && !starts(items[0])) {
+    while (i < items.length && !starts(items[i])) i++;
+    out = foldTurn(items[0].key, items.slice(0, i), head, cache, running && i === items.length, true) ?? items.slice(0, i);
+  }
+  while (i < items.length) {
+    const start = items[i];
+    if (!starts(start)) {
+      out?.push(start);
+      i++;
+      continue;
+    }
+    let end = i + 1;
+    while (end < items.length && !starts(items[end])) end++;
+    const info = worked.get((start as Extract<Item, { k: "user" | "authored" }>).entry);
+    const folded = info ? foldTurn(start.key, items.slice(i + 1, end), info, cache, running && end === items.length) : null;
+    if (folded) {
+      out ??= items.slice(0, i);
+      out.push(start, ...folded);
+    } else if (out) for (let j = i; j < end; j++) out.push(items[j]);
+    i = end;
+  }
+  return out ?? items;
+}
+
+/** Work a turn shows as it goes: reasoning, steps, what it said on the way. */
+const isWork = (it: Item) => it.k === "thinking" || it.k === "tool" || it.k === "steps" || it.k === "narr" || it.k === "orphan";
+
+/**
+ * `live`: the turn is still running. Its line is there from the start (drawn once there is something
+ * in it). Everything the agent says stays in view as it says it, and folds in only when the turn ends
+ * (words the reader saw never vanish while it works); while it is at work after its latest words,
+ * notes, reports and compactions fold too: only its words, what it made or shared, and what went wrong
+ * after its work stay out.
+ */
+function foldTurn(startKey: string, body: Item[], info: Worked, cache: ItemCache, live = false, partial = false): Item[] | null {
+  // The answer: the last message's text; with none, the last thing the agent said.
+  let to = lastIndex(body, (it) => it.k === "text");
+  if (to < 0) to = lastIndex(body, (it) => it.k === "narr");
+  let from = to;
+  if (to >= 0) {
+    const of = (body[to] as Extract<Item, { k: "text" | "narr" }>).entry;
+    while (from > 0) {
+      const it = body[from - 1];
+      if ((it.k !== "text" && it.k !== "narr") || it.entry !== of) break;
+      from--;
+    }
+  }
+  // What ended the turn: stopped, cut off, an error, and the notices around it ("Stopping this chat,
+  // including 1 helper…", "… isn't answering, retrying"): those after the work that came before it,
+  // when it ended that way or without anything said. A stopped reply is often recorded after the notice
+  // its Stop wrote, so its own parts aren't that work.
+  const end = lastIndex(body, (it) => it.k === "stop" || (it.k === "notice" && it.entry.level === "error"));
+  const cut = end >= 0 && body[end].k === "stop" ? (body[end] as Extract<Item, { k: "stop" }>).entry : null;
+  const work = lastIndex(body, (it) => (isWork(it) || it.k === "text") && (!cut || entryOf(it) !== cut));
+  const footer = lastIndex(body, (it) => it.k === "turn");
+  // Still at work since it last said something (or before it said anything).
+  const busy = live && (to < 0 || body.some((it, j) => j > to && isWork(it)));
+  const keep = body.map((it, j) => {
+    // What it says (the answer's parts are its last message's text): all of it while it runs.
+    if (pinned(it) || ((it.k === "text" || it.k === "narr") && (live || (j >= from && j <= to)))) return true;
+    if (busy) return j > work && (it.k === "stop" || (it.k === "notice" && it.entry.level === "error"));
+    if (j === footer) return true;
+    // After the answer only more work folds: a note, a report or a stop that came after it is news.
+    if (to >= 0 && j > to) return !(isWork(it) || it.k === "turn");
+    if (j <= work) return false;
+    return it.k === "stop" || (it.k === "notice" && (it.entry.level === "error" || end > work || to < 0));
+  });
+  if (!live && !body.some((it, j) => !keep[j] && it.k !== "turn")) return null;
+  // What belongs to the message rather than the work (who speaks, the user's goal, a key taken out of
+  // the message) stays above the line; what the agent made comes below it, before the answer.
+  let lead = 0;
+  while (lead < body.length && keep[lead] && (to < 0 || lead < from) && (body[lead].k === "speaker" || body[lead].k === "goal" || (body[lead].k === "notice" && SECRET_NOTICE.test((body[lead] as Extract<Item, { k: "notice" }>).entry.text)))) lead++;
+  const rest = body.slice(lead);
+  const shown = rest.filter((_, j) => keep[lead + j]);
+  const key = `fold:${startKey}`;
+  const make = (): FoldItem => {
+    const f: FoldItem = { k: "fold", key, body: rest, shown, ms: info.ms, from: rest.length ? itemSeq(rest[0]) : info.last + 1, to: info.last, at: info.at };
+    if (live) f.live = true;
+    if (partial) f.partial = true;
+    return f;
+  };
+  return [...body.slice(0, lead), cache.get(key, make), ...shown];
+}
+
+/** The rows to show: each opened fold's turn in place of what it keeps in view, after its line. */
+export function openFolds(items: readonly Item[], open: (key: string) => boolean): Item[] {
+  if (!items.some((it) => it.k === "fold" && open(it.key))) return items as Item[];
+  const out: Item[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    out.push(it);
+    if (it.k !== "fold" || !open(it.key)) continue;
+    out.push(...it.body);
+    // Its shown rows come right after it (a page may start among them, never before the line).
+    let j = 0;
+    while (j < it.shown.length && items[i + 1] === it.shown[j]) {
+      i++;
+      j++;
+    }
+  }
+  return out;
+}
+
+/** The folded turn that covers entry `seq`, if any. */
+export function foldAt(items: readonly Item[], seq: number): FoldItem | null {
+  for (const it of items) if (it.k === "fold" && it.from <= seq && seq <= it.to) return it;
+  return null;
 }
 
 type Parts = readonly (AssistantPart | null | undefined)[];
@@ -539,7 +758,19 @@ export interface LiveRow {
   setItem: Setter<Item | null>;
 }
 
-export type Row = Item | LiveRow;
+/**
+ * A turn's line as a row: one row (and one DOM node) for as long as the turn lasts, showing its latest
+ * fold. Every step of a running turn makes a new fold item; the row stays and only its words change, and
+ * when the turn ends the same row becomes the finished line.
+ */
+export interface FoldRow {
+  k: "foldrow";
+  key: string;
+  fold: Accessor<FoldItem>;
+  setFold: Setter<FoldItem>;
+}
+
+export type Row = Item | LiveRow | FoldRow;
 
 /** What is streaming now: its identity, who speaks (when shown) and its parts. */
 export interface LiveParts {
@@ -561,6 +792,8 @@ export class LiveRows {
   private shown = new Map<string, LiveRow>();
   /** Item keys present last time: only new items can take over a row. */
   private seen = new Set<string>();
+  /** Each turn's line, by its fold key. */
+  private folds = new Map<string, FoldRow>();
 
   merge(items: readonly Item[], now: LiveParts): Row[] {
     if (now.stream !== this.stream) {
@@ -572,6 +805,16 @@ export class LiveRows {
     const keys = new Set<string>();
     for (const it of items) {
       keys.add(it.key);
+      if (it.k === "fold") {
+        let row = this.folds.get(it.key);
+        if (!row) {
+          const [fold, setFold] = createSignal<FoldItem>(it);
+          row = { k: "foldrow", key: it.key, fold, setFold };
+          this.folds.set(it.key, row);
+        } else if (row.fold() !== it) row.setFold(it);
+        out.push(row);
+        continue;
+      }
       let row = this.shown.get(it.key);
       if (!row && this.waiting.length && !this.seen.has(it.key)) {
         const i = this.waiting.findIndex((r) => takes(r, it));
@@ -586,11 +829,12 @@ export class LiveRows {
       } else out.push(it);
     }
     for (const k of this.shown.keys()) if (!keys.has(k)) this.shown.delete(k);
+    for (const k of this.folds.keys()) if (!keys.has(k)) this.folds.delete(k);
     this.seen = keys;
     this.waiting = [];
     if (!now.stream) return out;
     const next = new Map<string, LiveRow>();
-    const add = (part: LiveRow["part"], index: number, callId?: string) => {
+    const add = (part: LiveRow["part"], index: number, callId?: string, at = out.length) => {
       const id = `${part}:${index}`;
       let row = this.live.get(id);
       if (!row) {
@@ -599,13 +843,43 @@ export class LiveRows {
       }
       if (callId) row.callId = callId;
       next.set(id, row);
-      out.push(row);
+      out.splice(at, 0, row);
     };
-    if (now.speaker) add("speaker", -1);
+    // Who speaks first in a running turn goes above its line, where the committed speaker will be.
+    if (now.speaker) {
+      let line = out.length;
+      for (let i = out.length - 1; i >= 0; i--) {
+        const r = out[i];
+        if (r.k === "user" || r.k === "authored") break;
+        if (r.k === "foldrow" && r.fold().live && !r.fold().body.length) line = i;
+      }
+      add("speaker", -1, undefined, line);
+    }
     for (const p of now.parts) add(p.type === "tool_call" ? "tool" : p.type, p.index, p.id || undefined);
     this.live = next;
     return out;
   }
+}
+
+/**
+ * How to get from the rows drawn to the next ones without moving a row that stays. Solid's list
+ * diff takes a staying row out of the page and puts it back when rows are added on both sides of
+ * it, or added before it while rows after it go (a finished turn folding into its line does that),
+ * and a row taken out loses what lives in it: a visual's frame loads its page again, inner scroll
+ * positions reset. So: first the rows that go, then each run of new rows, every step adding or
+ * taking away in one place only. One step (`[next]`) when that is all there is.
+ */
+export function drawSteps<T>(prev: readonly T[], next: readonly T[]): T[][] {
+  const was = new Set(prev);
+  const run = new Map<T, number>();
+  let runs = 0;
+  for (let i = 0; i < next.length; i++) if (!was.has(next[i])) run.set(next[i], i > 0 && run.has(next[i - 1]) ? runs - 1 : runs++);
+  const stays = next.length - run.size;
+  const removes = stays < prev.length;
+  if (runs + (removes ? 1 : 0) <= 1) return [next as T[]];
+  const steps: T[][] = removes ? [next.filter((r) => was.has(r))] : [];
+  for (let k = 0; k < runs; k++) steps.push(next.filter((r) => was.has(r) || run.get(r)! <= k));
+  return steps;
 }
 
 /** Whether committed item `it` is what live row `r` was showing. */

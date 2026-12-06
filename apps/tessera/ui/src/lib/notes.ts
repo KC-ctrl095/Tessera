@@ -30,6 +30,8 @@ export const infoOf = (n: Note): NoteInfo => ({
   updated_at: n.updated_at,
   ...(n.session_id ? { session_id: n.session_id } : {}),
   by_user: n.by_user,
+  archived: n.archived,
+  owner_opened_at: n.owner_opened_at,
   ...(n.all_bots !== undefined ? { all_bots: n.all_bots } : {}),
   ...(n.keep_from_agents !== undefined ? { keep_from_agents: n.keep_from_agents } : {}),
 });

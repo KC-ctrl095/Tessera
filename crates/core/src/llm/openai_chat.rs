@@ -109,17 +109,26 @@ pub fn apply_wire(body: &mut Value, w: &Wire) {
     }
 }
 
+pub(crate) fn request_body(ep: &Endpoint<'_>, req: &LlmRequest) -> Value {
+    let mut body = build_body(req, ep.style, ep.vision, ep.replay);
+    apply_wire(&mut body, ep.wire);
+    if super::openrouter::is_openrouter(ep.base_url) {
+        super::openrouter::add_caching(&mut body, &req.model, &req.cache_key);
+    } else if ep.base_url.trim_end_matches('/') == "https://api.openai.com/v1" {
+        // Route this chat to its cached prefix, as on the Responses API.
+        // Compatible servers may reject fields they do not implement.
+        body["prompt_cache_key"] = json!(req.cache_key);
+    }
+    body
+}
+
 pub async fn stream(
     ep: &Endpoint<'_>,
     req: &LlmRequest,
     tx: &EventTx,
     cancel: &CancellationToken,
 ) -> Result<LlmResponse, LlmError> {
-    let mut body = build_body(req, ep.style, ep.vision, ep.replay);
-    apply_wire(&mut body, ep.wire);
-    if super::openrouter::is_openrouter(ep.base_url) {
-        super::openrouter::add_caching(&mut body, &req.model, &req.cache_key);
-    }
+    let body = request_body(ep, req);
     let url = format!("{}/chat/completions", ep.base_url.trim_end_matches('/'));
     let mut rb = ep.http.post(&url).json(&body);
     for (k, v) in ep.headers {
@@ -513,6 +522,8 @@ pub struct Listed {
     pub loaded: bool,
     /// llama.cpp serves it (its `/props` holds the chat template).
     pub llama: bool,
+    pub router: bool,
+    pub router_unloaded: bool,
     /// Served by a server made for many requests at once (vLLM, SGLang).
     pub batching: bool,
     /// What the server says owns it (`llamacpp`, `vllm`, `library` for
@@ -564,6 +575,7 @@ pub async fn list_entries(
 ) -> Result<Vec<Listed>, LlmError> {
     let mut rb = http
         .get(format!("{}/models", base_url.trim_end_matches('/')))
+        .header("cache-control", "no-cache")
         .timeout(std::time::Duration::from_secs(8));
     for (k, v) in headers {
         rb = rb.header(k, v);
@@ -578,12 +590,23 @@ pub async fn list_entries(
     })?;
     super::check_redirect(&resp)?;
     let status = resp.status().as_u16();
-    let text = resp.text().await.map_err(LlmError::network)?;
+    let mut remaining = super::model_list::MAX_BYTES;
+    let text = super::model_list::text(resp, &mut remaining).await?;
     if !(200..300).contains(&status) {
         return Err(LlmError::from_http(status, &text, None));
     }
     let v: Value =
         serde_json::from_str(&text).map_err(|e| LlmError::new(ErrorKind::Fatal, e.to_string()))?;
+    if v.get("data")
+        .or_else(|| v.get("models"))
+        .and_then(Value::as_array)
+        .is_none()
+    {
+        return Err(LlmError::new(
+            ErrorKind::Fatal,
+            "The server did not return a model list.",
+        ));
+    }
     let list = v
         .get("data")
         .or_else(|| v.get("models"))
@@ -635,6 +658,10 @@ pub async fn list_entries(
                 launch_ctx,
                 loaded,
                 llama: owner == Some("llamacpp"),
+                router: owner == Some("llamacpp") && status.is_some(),
+                router_unloaded: owner == Some("llamacpp")
+                    && status.and_then(|s| s.get("value")).and_then(Value::as_str)
+                        == Some("unloaded"),
                 batching: matches!(owner, Some("vllm" | "sglang")),
                 owner: owner.unwrap_or_default().to_string(),
                 args,

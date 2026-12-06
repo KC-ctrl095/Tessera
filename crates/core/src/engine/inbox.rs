@@ -478,6 +478,19 @@ impl Inner {
             source_key: self.job_notification_source(session),
             urgent: true,
             quiet: !alert,
+            alert_reason: if alert
+                && self
+                    .store
+                    .kv_get(&format!("job_manual:{session}"))
+                    .ok()
+                    .flatten()
+                    .is_some()
+            {
+                "owner_failure"
+            } else {
+                ""
+            }
+            .into(),
             replace: Replace::Same,
             ..Default::default()
         }) {

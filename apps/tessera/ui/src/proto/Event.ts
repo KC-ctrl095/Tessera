@@ -23,21 +23,21 @@ import type { Whiteboard } from "./Whiteboard";
 /**
  * Server → client push.
  */
-export type Event = { "type": "session_updated", session: SessionInfo, } | { "type": "session_removed", session_id: string, } | { "type": "session_rewound", session_id: string, to_seq: number, } | { "type": "mosaics_changed", layout: MosaicLayout, } | { "type": "board_updated", board: Whiteboard, } | { "type": "board_removed", id: string, session_id: string, } | { "type": "board_snapshot_request", request_id: string, board_id: string, } | { "type": "note_updated", note: NoteInfo, } | { "type": "note_removed", id: string, } | { "type": "setup_progress", task: string, step: string, done: boolean, error?: string, } | { "type": "entry_added", session_id: string, entry: Entry, } | { "type": "entries_changed", session_id: string, entries: Array<Entry>, } | { "type": "stream_started", session_id: string, model: ModelRef, author?: string, } | { "type": "stream_delta", session_id: string, delta: StreamDelta, } | { "type": "stream_ended", session_id: string, } | { "type": "tool_started", session_id: string, call_id: string, name: string, } | { "type": "tool_output", session_id: string, call_id: string, chunk: string, } | { "type": "approval_requested", session_id: string, request: ApprovalRequest, } | { "type": "approval_resolved", session_id: string, request_id: string, decision: ApprovalDecision, } | { "type": "queue_changed", session_id: string, queued: Array<QueuedMessage>, } | { "type": "job_updated", job: Job, } | { "type": "job_removed", id: string, } | { "type": "bot_updated", bot: Bot, } | { "type": "bot_removed", id: string, } | { "type": "providers_changed" } | { "type": "resync" } | { "type": "server_route_changed" } | { "type": "notice", session_id: string | null, level: NoticeLevel, message: string, } | { "type": "browser_frame", board_id: string, frame: number, 
+export type Event = { "type": "session_updated", session: SessionInfo, } | { "type": "session_removed", session_id: string, } | { "type": "session_rewound", session_id: string, to_seq: number, } | { "type": "mosaics_changed", layout: MosaicLayout, } | { "type": "board_updated", board: Whiteboard, } | { "type": "board_removed", id: string, session_id: string, } | { "type": "board_snapshot_request", request_id: string, board_id: string, } | { "type": "note_updated", note: NoteInfo, } | { "type": "note_removed", id: string, } | { "type": "setup_progress", task: string, step: string, done: boolean, error?: string, } | { "type": "entry_added", session_id: string, entry: Entry, } | { "type": "entries_changed", session_id: string, entries: Array<Entry>, } | { "type": "stream_started", session_id: string, model: ModelRef, author?: string, } | { "type": "stream_delta", session_id: string, delta: StreamDelta, } | { "type": "stream_ended", session_id: string, } | { "type": "tool_started", session_id: string, call_id: string, name: string, } | { "type": "tool_output", session_id: string, call_id: string, chunk: string, } | { "type": "approval_requested", session_id: string, request: ApprovalRequest, } | { "type": "approval_resolved", session_id: string, request_id: string, decision: ApprovalDecision, } | { "type": "queue_changed", session_id: string, queued: Array<QueuedMessage>, } | { "type": "job_updated", job: Job, } | { "type": "job_removed", id: string, } | { "type": "bot_updated", bot: Bot, } | { "type": "bot_removed", id: string, } | { "type": "providers_changed" } | { "type": "voice_changed", engine: string, voice: boolean, route_changed: boolean, } | { "type": "resync" } | { "type": "server_route_changed" } | { "type": "notice", session_id: string | null, level: NoticeLevel, message: string, } | { "type": "browser_frame", board_id: string, frame: number,
 /**
  * `image/jpeg`, or `image/webp` (a sharp still picture) for
  * connections that attached with that format.
  */
-mime: string, 
+mime: string,
 /**
  * Base64.
  */
-data: string, 
+data: string,
 /**
  * The viewport the picture shows, in CSS pixels: map pointer
  * positions onto this (the image itself may be larger, × dpr).
  */
-width: number, height: number, 
+width: number, height: number,
 /**
  * The page's scroll position in the picture (CSS pixels), so a
  * scroll can be drawn before the next frame shows it.

@@ -1,9 +1,18 @@
 import { Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { unwrap } from "solid-js/store";
 import { watchLiveness } from "../../lib/liveness";
 import { botById, isBusy, type SessionState } from "../../lib/store";
-import { toolActivity, toolMeta } from "../../lib/tools";
+import { onDemand } from "../../lib/onDemand";
 import { fmtDuration } from "../../lib/util";
 import { Icon, Tessellate } from "../icons";
+
+const toolLabels = onDemand(() => import("../../lib/liveToolLabel"));
+function label(name: string, args: unknown, preparing = false) {
+  const loaded = toolLabels.get();
+  if (loaded) return loaded.liveToolLabel(name, args, preparing);
+  void toolLabels.load();
+  return preparing ? "Preparing a step" : "Running a step";
+}
 
 export type ActivityKind = "compacting" | "approval" | "tool" | "preparing" | "thinking" | "writing" | "ready" | "channel" | "working";
 
@@ -18,8 +27,10 @@ export interface Activity {
 /** Find a tool call's arguments in the stream or the persisted history. */
 function callArgs(s: SessionState, id: string): unknown {
   for (const p of s.streaming?.content ?? []) if (p && p.type === "tool_call" && p.id === id) return p.arguments;
-  for (let i = s.entries.length - 1; i >= 0 && i >= s.entries.length - 40; i--) {
-    const e = s.entries[i];
+  const n = s.entries.length;
+  const entries = unwrap(s.entries);
+  for (let i = n - 1; i >= 0 && i >= n - 40; i--) {
+    const e = entries[i];
     if (e.kind !== "assistant") continue;
     for (const p of e.content) if (p.type === "tool_call" && p.id === id) return p.arguments;
   }
@@ -41,9 +52,7 @@ export function currentActivity(s: SessionState): Activity | null {
   }
   const running = Object.values(s.running).sort((a, b) => b.startedAt - a.startedAt)[0];
   if (running) {
-    const { verb, detail } = toolActivity(running.name, callArgs(s, running.call_id));
-    const waitingOnBot = /^(message_bot|message|ask_bot|dm)/i.test(running.name);
-    return { kind: "tool", verb: waitingOnBot ? "Waiting for" : verb, detail, since: running.startedAt };
+    return { kind: "tool", verb: label(running.name, callArgs(s, running.call_id)), since: running.startedAt };
   }
   if (st) {
     const who = st.author && s.info.kind === "channel" ? botById(st.author) : undefined;
@@ -52,9 +61,7 @@ export function currentActivity(s: SessionState): Activity | null {
     if (!last) return { kind: "ready", verb: who ? `@${who.handle} is working` : "Working", since: st.startedAt };
     if (last.type === "thinking" && !st.thinkEnd) return { kind: "thinking", verb: who ? `@${who.handle} is thinking` : "Thinking", since: st.thinkStart ?? st.startedAt };
     if (last.type === "tool_call") {
-      const m = toolMeta(last.name);
-      const { detail } = toolActivity(last.name, last.arguments);
-      return { kind: "preparing", verb: `Preparing ${m.noun[0] === "command" ? "a command" : m.doing.toLowerCase()}`, detail, since: st.startedAt };
+      return { kind: "preparing", verb: label(last.name, undefined, true), since: st.startedAt };
     }
     return { kind: "writing", verb: who ? `@${who.handle} is replying` : "Writing", since: st.startedAt };
   }
@@ -78,24 +85,26 @@ function useClock(on: () => boolean) {
 }
 
 /**
- * Kinds that need no line of their own: the transcript's live tail already
- * shows them (a thinking row, streaming text, a tool row, an approval card),
- * and the moment before the first word has nothing to say.
+ * Kinds that need no line of their own: the transcript already shows them (the running turn's line
+ * says what it is doing, streaming text, an approval card), and the moment before the first word has
+ * nothing to say.
  */
 const SHOWN_IN_TAIL = new Set<ActivityKind>(["ready", "thinking", "writing", "preparing", "tool", "approval"]);
+/** What the running turn's line says: repeated here only when that line is out of view. */
+const SHOWN_IN_LINE = new Set<ActivityKind>(["thinking", "preparing", "tool"]);
 
 /**
  * The live status: a slim line at the top of the composer ("Running cargo
- * test · 12s"). Hidden when it would repeat the last thing in the transcript,
- * unless the reader has scrolled away from the live tail (then it doubles as
- * the way back).
+ * test · 12s"). Hidden when it would repeat what the transcript shows (the
+ * running turn's line, in view), unless the reader has scrolled away from the
+ * live tail (then it doubles as the way back).
  */
-export function ActivityLine(props: { session: SessionState; detached?: boolean; onJump?: () => void }) {
+export function ActivityLine(props: { session: SessionState; detached?: boolean; lineSeen?: boolean; onJump?: () => void }) {
   watchLiveness();
   const act = createMemo(() => currentActivity(props.session));
   const shown = () => {
     const a = act();
-    return !!a && (!!props.detached || !SHOWN_IN_TAIL.has(a.kind));
+    return !!a && (!!props.detached || !SHOWN_IN_TAIL.has(a.kind) || (props.lineSeen === false && SHOWN_IN_LINE.has(a.kind)));
   };
   const now = useClock(shown);
   const elapsed = () => {

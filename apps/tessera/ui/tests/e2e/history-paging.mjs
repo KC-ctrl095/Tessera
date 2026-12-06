@@ -106,7 +106,9 @@ run(async () => {
         await sleep(200);
         check(await p.eval(`!window.__pageStarted`), `${label} ${theme} does not preload older pages on mount or resize`);
         for (let i=0;i<8 && !await p.eval('window.__pageStarted');i++) {
-          await p.eval(`(() => { const t=document.querySelector('.pane.focused .transcript'); t.dispatchEvent(new WheelEvent('wheel',{deltaY:-500,bubbles:true})); t.scrollTop=0; if (t.scrollHeight<=t.clientHeight+1) t.querySelector('.load-more button')?.click(); })()`);
+          // Folded turns make short pages: a reader already at the top (no scroll to make) or with all of it
+          // on screen asks with Show earlier.
+          await p.eval(`(() => { const t=document.querySelector('.pane.focused .transcript'); const top=t.scrollTop<=0; t.dispatchEvent(new WheelEvent('wheel',{deltaY:-500,bubbles:true})); t.scrollTop=0; if (top || t.scrollHeight<=t.clientHeight+1) t.querySelector('.load-more button')?.click(); })()`);
           await sleep(150);
         }
         await p.waitFor('window.__pageStarted');

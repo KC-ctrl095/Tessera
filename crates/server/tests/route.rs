@@ -298,7 +298,8 @@ async fn network_pairing_cannot_fill_the_local_owners_pending_slots() {
         let (_, msg) = tessera_secure::pairing::DevicePake::start("00000000");
         let response = http
             .post(format!("{url}/api/pair/start"))
-            .header("x-forwarded-for", "192.0.2.123")
+            // One address each: a single address has its own smaller budget.
+            .header("x-forwarded-for", format!("192.0.2.{}", i + 1))
             .json(&e2e::PairStart {
                 pake: tessera_secure::b64(&msg),
             })

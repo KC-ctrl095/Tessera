@@ -27,7 +27,7 @@
   border-radius: var(--r-sm);
   color: var(--accent-text);
   background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.28);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.28);
 }
 .board-sub {
   gap: 5px;
@@ -65,7 +65,7 @@
   letter-spacing: 0.02em;
   color: var(--accent-text);
   background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.45);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.45);
   white-space: nowrap;
 }
 .needs-you i {
@@ -121,7 +121,7 @@
   place-items: center;
   touch-action: none;
   background: var(--stone);
-  box-shadow: 0 -1px 0 var(--hairline);
+  box-shadow: 0 calc(-1 * var(--hair)) 0 var(--hairline);
 }
 .board-grip i {
   width: 36px;
@@ -166,7 +166,7 @@
   gap: 8px;
   padding: 7px 6px 7px 12px;
   background: var(--sunken);
-  box-shadow: 0 -1px 0 var(--hairline);
+  box-shadow: 0 calc(-1 * var(--hair)) 0 var(--hairline);
 }
 .board-foot-icon {
   flex: none;
@@ -231,7 +231,7 @@
   border-radius: var(--r);
   color: var(--muted);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .board-note h3 {
   margin: 0;
@@ -298,7 +298,7 @@
   padding: 3px;
   border-radius: var(--r-sm);
   background: var(--overlay);
-  box-shadow: 0 0 0 1px var(--hairline-strong), var(--shadow-pop);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
   opacity: 0;
   transform: translateY(4px);
   transition:
@@ -336,7 +336,7 @@
   padding: 8px 12px;
   border-radius: var(--r);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   font-size: 0.82rem;
   color: var(--muted);
   min-width: 0;
@@ -372,14 +372,14 @@
   padding: 10px 10px 10px 10px;
   border-radius: var(--r);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   text-align: left;
   transition:
     box-shadow var(--t-fast),
     background var(--t-fast);
 }
 .board-card:hover {
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.5);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.5);
 }
 .board-card-art {
   position: relative;
@@ -393,7 +393,7 @@
   background:
     linear-gradient(135deg, rgba(var(--accent-rgb), 0.22), rgba(var(--accent-rgb), 0.06)),
     var(--sunken);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.3);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.3);
   overflow: hidden;
 }
 .board-card-art::after {
@@ -570,7 +570,7 @@
   background: var(--raised);
   box-shadow:
     inset 2px 0 0 var(--accent),
-    inset 0 0 0 1px var(--hairline);
+    inset 0 0 0 var(--hair) var(--hairline);
   font-size: 0.84rem;
   min-width: 0;
   animation: settle 200ms var(--ease-out) both;

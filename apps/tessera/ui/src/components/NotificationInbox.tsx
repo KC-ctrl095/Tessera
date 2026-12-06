@@ -2,6 +2,7 @@
 // its chat. Loaded on demand.
 import { For, Show, createSignal } from "solid-js";
 import type { UserNotification } from "../proto/UserNotification";
+import type { NotificationPolicy } from "../proto/NotificationPolicy";
 import {
   clearNotifications,
   inboxEpoch,
@@ -20,6 +21,7 @@ import { relTime } from "../lib/util";
 import { Icon, type IconName } from "./icons";
 import { Modal } from "./primitives";
 import "../styles/notification-inbox.css";
+import "../styles/clutter.css";
 
 const KIND_ICON: Record<string, IconName> = {
   finished: "circleCheck",
@@ -37,6 +39,7 @@ export default function NotificationInbox() {
   const [filter, setFilter] = createSignal<"all" | "unread">("all");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const [undo, setUndo] = createSignal<{ key: string; kind: string; level: "page" | "digest" | "silent" | null } | null>(null);
   const items = () => inboxItems().filter((n) => filter() === "all" || unread(n));
   const readIds = () => inboxItems().filter((n) => n.sent && n.seen).map((n) => n.id);
   const act = async (f: () => Promise<void>, failed: string) => {
@@ -50,8 +53,19 @@ export default function NotificationInbox() {
       setBusy(false);
     }
   };
-  const turnDown = async (n: UserNotification, mute: boolean) => {
-    await call({ method: "set_notification_source", params: { key: n.source_key!, level: mute || (n.level ?? (n.quiet ? "silent" : "page")) !== "page" ? "silent" : "digest" } });
+  const turnDown = async (n: UserNotification) => {
+    const policy = await call<NotificationPolicy>({ method: "get_notification_policy" });
+    const kind = n.kind ?? "";
+    const old = policy.sources.find((r) => r.key === n.source_key && r.kind === kind);
+    await call({ method: "set_notification_source", params: { key: n.source_key!, kind, level: "silent" } });
+    setUndo({ key: n.source_key!, kind, level: old?.level ?? null });
+    await refreshInbox();
+  };
+  const restore = async () => {
+    const choice = undo();
+    if (!choice) return;
+    await call({ method: "set_notification_source", params: choice });
+    setUndo(null);
     await refreshInbox();
   };
   const open = async (n: UserNotification) => {
@@ -109,6 +123,7 @@ export default function NotificationInbox() {
           </button>
         </div>
       </div>
+      <Show when={undo()}><div class="inbox-undo" role="status">This kind from this source is muted.<button type="button" disabled={busy()} onClick={() => void act(restore, "Couldn't undo this choice.")}>Undo</button></div></Show>
       <div class="inbox-content">
         <Show when={inboxStatus() === "loading"}>
           <p class="inbox-empty" role="status">
@@ -167,7 +182,7 @@ export default function NotificationInbox() {
                         <Show when={n.body}>
                           <span class="inbox-message">{n.body}</span>
                         </Show>
-                        <span class="inbox-meta">{n.level ? n.level[0].toUpperCase() + n.level.slice(1) : n.quiet ? "Silent" : "Page"} · {n.source || "chat"} · {n.reason || "a message for you"}</span>
+                        <span class="inbox-meta">{n.level ? n.level[0].toUpperCase() + n.level.slice(1) : n.quiet ? "Silent" : "Page"} · {n.source || "chat"}</span>
                         <Show when={!n.sent}>
                           <span class="inbox-meta">Reminder, still to come</span>
                         </Show>
@@ -183,10 +198,10 @@ export default function NotificationInbox() {
                         <Icon name="x" size={15} />
                       </button>
                     </Show>
-                    <Show when={n.source_key && !n.private && n.kind !== "test" && n.kind !== "digest"}>
+                    <details class="inbox-why"><summary>Why you got this</summary><p>{n.reason || "This was sent before delivery reasons were recorded."}</p></details>
+                    <Show when={n.source_key && !n.private && n.kind !== "test"}>
                       <div class="inbox-source-actions">
-                        <button type="button" disabled={busy()} onClick={() => void act(() => turnDown(n, true), "Could not mute this source.")}>Mute this source</button>
-                        <button type="button" disabled={busy() || n.level === "silent"} onClick={() => void act(() => turnDown(n, false), "Could not turn down this source.")}>Less like this</button>
+                        <button type="button" disabled={busy()} onClick={() => void act(() => turnDown(n), "Could not mute this kind of update.")}>Fewer like this</button>
                       </div>
                     </Show>
                   </li>

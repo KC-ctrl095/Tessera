@@ -4,7 +4,8 @@ import { SHOTS, check, device, finish, mock, run, signIn, sleep } from "./cdp.mj
 const sizes = [["desktop", 1440, 900, false], ["phone", 390, 844, true], ["cover", 344, 882, true], ["fold", 884, 1104, true]];
 const click = async (p, selector, text) => {
   const target = `(() => [...document.querySelectorAll(${JSON.stringify(selector)})].find(e => (e.textContent || '').includes(${JSON.stringify(text)})))()`;
-  await p.eval(`${target}?.scrollIntoView({block:'nearest',inline:'nearest'})`);
+  // Into the middle of the screen: at an edge, a toast from an earlier step can cover it.
+  await p.eval(`${target}?.scrollIntoView({block:'center',inline:'nearest'})`);
   await sleep(100);
   const point = await p.eval(`(() => { const r = ${target}?.getBoundingClientRect(); return r ? {x:r.x+r.width/2,y:r.y+r.height/2} : null; })()`);
   if (!point) throw new Error(`No ${selector} with ${text}`);

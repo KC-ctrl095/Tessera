@@ -306,6 +306,16 @@ run(async () => {
   check((await editing(a)) && (await head(a)) === 0, "Enter in the title goes on into the text, at its start");
   await ws(p, `m.closePane('${a.pane}')`);
 
+  const self = await show("First name", "See [[First name#Setup|steps]].");
+  await p.click(`${self.sel} .note-title`);
+  await p.eval(`document.querySelector('${self.sel} .note-title').select()`);
+  await p.type("Second name");
+  const rewritten = "See [[Second name#Setup|steps]].";
+  await saved(self.id, n => n.title === "Second name" && n.content === rewritten);
+  await until(async () => (await doc(self)) === rewritten && (await status(self)) === "Saved");
+  check((await doc(self)) === rewritten && (await server(self.id)).content === rewritten, "a renamed self-link stays updated in the editor and on the server");
+  await ws(p, `m.closePane('${self.pane}')`);
+
   // ── typing: it formats itself ─────────────────────────────────────────
   console.log("— typing formats by itself");
   const w = await show("Writing", "");

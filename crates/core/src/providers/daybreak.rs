@@ -256,6 +256,7 @@ mod tests {
         {
             let mut state = providers.state.write();
             state[0].discovered = vec![info];
+            state[0].listed_once = true;
             state[0].catalog_scope = providers.credential_scope(&cfg);
         }
         assert!(providers.daybreak_available(&model));

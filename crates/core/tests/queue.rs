@@ -71,6 +71,7 @@ async fn send_as(h: &Harness, sid: &str, text: &str, delivery: Delivery) {
     h.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: sid.into(),
                 content: vec![ContentPart::text(text)],
                 delivery,
@@ -129,6 +130,7 @@ async fn a_queued_message_comes_whole_for_editing_and_keeps_its_attachments() {
     h.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text(&long)],
                 delivery: Delivery::Auto,

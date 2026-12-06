@@ -429,6 +429,57 @@ impl crate::browser::Host for Inner {
         self.config.read().browser.clone()
     }
 
+    fn approve_private_site(
+        &self,
+        session: &str,
+        call: &str,
+        site: &str,
+    ) -> BoxFuture<'static, Result<(), String>> {
+        let me = self.me.upgrade();
+        let session = session.to_string();
+        let call = call.to_string();
+        let site = site.to_string();
+        Box::pin(async move {
+            let me = me.ok_or("Tessera is shutting down")?;
+            let rt = me.rt(&session).map_err(|_| "this chat is closed")?;
+            let (cancel, stops) = {
+                let st = rt.st.lock();
+                (
+                    st.cancel.clone().ok_or("this chat's turn has ended")?,
+                    st.turn_stops.clone(),
+                )
+            };
+            if cancel.is_cancelled() || !me.running_here_since(&stops) {
+                return Err("Stopped.".into());
+            }
+            let listed = me
+                .config
+                .read()
+                .browser
+                .private_sites
+                .iter()
+                .any(|s| crate::browser::network::site(s).as_deref() == Some(&site));
+            if !listed {
+                me.clone().approve_now(crate::tools::Approve {
+                    session_id: session,
+                    call_id: call,
+                    tool: "browser".into(),
+                    summary: format!("Open {site}"),
+                    reason: format!("This address can reach a private network or this computer. Allow this site for this chat to stop asking here ({site})."),
+                    key: format!("browser:private:{site}"),
+                    always: false,
+                    cancel: cancel.clone(),
+                    arguments: json!({"site":site}),
+                    once: false,
+                }).await?;
+            }
+            if cancel.is_cancelled() || !me.running_here_since(&stops) {
+                return Err("Stopped.".into());
+            }
+            Ok(())
+        })
+    }
+
     fn board_target(&self, board_id: &str) -> Result<BoardTarget, String> {
         let b = self
             .store

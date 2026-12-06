@@ -48,7 +48,7 @@ pub(super) async fn upload(tab: &Arc<Tab>, args: &Value, ctx: &ToolCtx) -> Resul
     // An always-ask machine also confirms the preparatory read. Its bytes
     // are not model output, but must not leave that machine unconfirmed.
     if tab.machine().is_some() && machine_rule == tessera_proto::MachineAsk::Always {
-        ctx.host.approve_reason(Approve {
+        approve_page(ctx, tab, Approve {
             session_id:ctx.session_id.clone(), call_id:ctx.call_id.clone(), tool:"browser".into(),
             summary:format!("Read {} on the tab's machine to prepare upload to {destination}", paths.join(", ")),
             reason:"This machine asks before every action. Read bounded copies for secret checks and a separate upload confirmation; nothing is sent to the website yet.".into(),
@@ -77,7 +77,7 @@ pub(super) async fn upload(tab: &Arc<Tab>, args: &Value, ctx: &ToolCtx) -> Resul
     // server's saved secrets too, including secrets not available to this bot.
     sources.validate(&ctx.host.secrets())?;
     let manifest = sources.manifest();
-    ctx.host.approve_reason(Approve {
+    approve_page(ctx, tab, Approve {
         session_id: ctx.session_id.clone(), call_id: ctx.call_id.clone(), tool: "browser".into(),
         summary: format!("Upload {manifest} to {destination}"),
         reason: format!("Sends these files to the page at {destination}. The page can read and forward them immediately, before any Submit button is pressed."),

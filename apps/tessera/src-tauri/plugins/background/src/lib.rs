@@ -149,11 +149,6 @@ impl<R: Runtime> Background<R> {
         self.call("requestNotifications", ()).await
     }
 
-    /// The system dialog that exempts the app from battery optimisation.
-    pub async fn request_battery_exemption(&self) -> Result<Status, String> {
-        self.call("requestBatteryExemption", ()).await
-    }
-
     pub async fn open_settings(&self) -> Result<(), String> {
         self.call("openSettings", ()).await
     }
@@ -222,8 +217,14 @@ impl<R: Runtime> Background<R> {
     }
 
     /// Wake up at `at` (unix ms) to fetch a scheduled message.
-    pub async fn wake_at(&self, at: u64) -> Result<(), String> {
-        self.call("wakeAt", serde_json::json!({ "at": at })).await
+    pub async fn wake_at(&self, at: u64, test: bool) -> Result<(), String> {
+        self.call("wakeAt", serde_json::json!({ "at": at, "test": test }))
+            .await
+    }
+
+    pub async fn test_complete(&self, at: u64) -> Result<(), String> {
+        self.call("testComplete", serde_json::json!({ "at": at }))
+            .await
     }
 
     /// Move a finished download (`path`, in the app's cache) into the
@@ -271,9 +272,6 @@ impl<R: Runtime> Background<R> {
     pub async fn request_permission(&self) -> Result<Status, String> {
         self.status().await
     }
-    pub async fn request_battery_exemption(&self) -> Result<Status, String> {
-        self.status().await
-    }
     pub async fn open_settings(&self) -> Result<(), String> {
         Ok(())
     }
@@ -296,7 +294,10 @@ impl<R: Runtime> Background<R> {
     pub async fn configure_pull(&self, _dir: &str, _enabled: bool) -> Result<(), String> {
         Ok(())
     }
-    pub async fn wake_at(&self, _at: u64) -> Result<(), String> {
+    pub async fn wake_at(&self, _at: u64, _test: bool) -> Result<(), String> {
+        Ok(())
+    }
+    pub async fn test_complete(&self, _at: u64) -> Result<(), String> {
         Ok(())
     }
     pub async fn save_download(

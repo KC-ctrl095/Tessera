@@ -13,6 +13,10 @@ export type Whiteboard = { id: string,
  */
 session_id: string, title: string, content: BoardContent, 
 /**
+ * Content is omitted from this metadata copy. Fetch `get_board` on demand.
+ */
+content_ref?: boolean,
+/**
  * Bumped on every change (clients reload the tile).
  */
 version: number, created_at: number, updated_at: number, 

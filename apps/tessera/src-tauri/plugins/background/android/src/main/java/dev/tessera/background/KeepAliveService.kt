@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 
@@ -47,9 +48,24 @@ class KeepAliveService : Service() {
     }
   }
 
+  private var expired = false
+  private val expiry by lazy { ElapsedDeadline(this) {
+    expired = true
+    BackgroundPlugin.instance?.disconnectRequested()
+    PullJob.runSoon(this)
+    halt()
+  } }
+
+  override fun onCreate() {
+    super.onCreate()
+    expiry.arm(SystemClock.elapsedRealtime() + BackgroundBudget.BUSY_MS)
+  }
+
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    expiry.check()
+    if (expired) return START_NOT_STICKY
     if (intent?.action == ACTION_DISCONNECT) {
       BackgroundPlugin.instance?.disconnectRequested()
       halt()
@@ -88,6 +104,7 @@ class KeepAliveService : Service() {
   }
 
   override fun onDestroy() {
+    expiry.cancel()
     running = false
     super.onDestroy()
   }

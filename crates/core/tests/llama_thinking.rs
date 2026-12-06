@@ -35,6 +35,7 @@ fn qwen_props() -> Value {
 /// evicting the loaded one.
 #[derive(Default)]
 struct Router1 {
+    stop: tokio_util::sync::CancellationToken,
     status: Mutex<HashMap<String, &'static str>>,
     /// `/props` requests: (model, autoload flag, loaded at the time).
     props: Mutex<Vec<(String, Option<String>, bool)>>,
@@ -75,6 +76,7 @@ impl Router1 {
 }
 
 async fn start_router(r: Arc<Router1>) -> String {
+    let stop = r.stop.clone();
     let app = Router::new()
         .route(
             "/v1/models",
@@ -153,7 +155,12 @@ async fn start_router(r: Arc<Router1>) -> String {
         .with_state(r);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(stop.cancelled_owned())
+            .await
+            .unwrap()
+    });
     format!("http://{addr}/v1")
 }
 
@@ -173,6 +180,8 @@ async fn call(e: &Engine, req: Request) -> Value {
 
 /// The llama.cpp models' modes, after a fresh look at the router.
 async fn modes(e: &Engine) -> HashMap<String, ModelInfo> {
+    // Explicit refreshes respect the local server's five-second cooldown.
+    tokio::time::sleep(Duration::from_secs(5)).await;
     let v = call(e, Request::ListProviders { refresh: true }).await;
     let providers: Vec<ProviderInfo> = serde_json::from_value(v).unwrap();
     providers
@@ -310,6 +319,7 @@ async fn first_use_reads_the_template_and_requests_send_what_it_takes() {
             call(
                 e,
                 Request::Send {
+                    voice: None,
                     session_id: s.id.clone(),
                     content: vec![ContentPart::text(text)],
                     delivery: Delivery::Auto,
@@ -489,8 +499,9 @@ async fn the_models_stay_listed_while_the_server_is_off() {
         let e = engine(dir.path(), &url).await;
         assert_eq!(modes(&e).await.len(), 2);
     }
-    // Off: it lists nothing now.
-    r.status.lock().clear();
+    // No HTTP answer, rather than a successful empty model list.
+    r.stop.cancel();
+    tokio::time::sleep(Duration::from_millis(50)).await;
     let e = engine(dir.path(), &url).await;
     let m = modes(&e).await;
     assert!(
@@ -498,6 +509,9 @@ async fn the_models_stay_listed_while_the_server_is_off() {
         "{:?}",
         m.keys()
     );
+    let providers: Vec<ProviderInfo> =
+        serde_json::from_value(call(&e, Request::ListProviders { refresh: false }).await).unwrap();
+    assert!(providers.iter().find(|p| p.id == "llama").unwrap().offline);
     // Another server under that name: what the old one listed is moot.
     let other = start_router(Arc::new(Router1::default())).await;
     drop(e);

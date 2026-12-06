@@ -1,5 +1,5 @@
 // Whiteboard isolation: a board that tries to escape must fail at every step,
-// and the app must ignore anything a frame posts to it.
+// and the app accepts only a valid height from a registered inline frame.
 import { MOCK, SHOTS, check, device, finish, mock, run, signIn, sleep } from "./cdp.mjs";
 import { createServer } from "node:http";
 
@@ -35,6 +35,9 @@ run(async () => {
     await p.conn.send("Log.enable", {}, sid).catch(() => {});
     await p.conn.send("Runtime.runIfWaitingForDebugger", {}, sid).catch(() => {});
   });
+  const scripts = new Map();
+  const offScripts = p.on("Debugger.scriptParsed", ({ scriptId, url }) => scripts.set(scriptId, url));
+  await p.send("Debugger.enable");
   await p.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
   await signIn(p, "Security");
   await p.theme("dark");
@@ -55,11 +58,14 @@ run(async () => {
 
   // Read what the board saw, from inside its frame (its own process).
   // (attached before it navigated, so its URL is read from inside)
-  let bf = null;
-  for (const e of oopifs.filter((x) => x.targetInfo.type === "iframe")) {
-    const r = await p.conn.send("Runtime.evaluate", { expression: "location.href", returnByValue: true }, e.sessionId).catch(() => null);
-    if (/\/board\//.test(r?.result?.value ?? "")) bf = e;
-  }
+  const frameAt = async (src) => {
+    for (const e of oopifs.filter((x) => x.targetInfo.type === "iframe")) {
+      const r = await p.conn.send("Runtime.evaluate", { expression: "location.href", returnByValue: true }, e.sessionId).catch(() => null);
+      if (r?.result?.value === src) return e;
+    }
+    return null;
+  };
+  const bf = await frameAt(iframe.src);
   check(!!bf, "board frame found (out of process)", oopifs.map((e) => e.targetInfo.url));
   let lines = [];
   let frameOrigin = null;
@@ -95,10 +101,63 @@ run(async () => {
   const listeners = await (async () => {
     const { result } = await p.send("Runtime.evaluate", { expression: "window" });
     const l = await p.send("DOMDebugger.getEventListeners", { objectId: result.objectId });
-    return l.listeners.filter((x) => x.type === "message").map((x) => x.lineNumber + ":" + x.scriptId);
+    return l.listeners.filter((x) => x.type === "message").map(({ lineNumber, scriptId }) => ({ lineNumber, scriptId, url: scripts.get(scriptId) }));
   })();
   console.log("   window 'message' listeners in the app page:", listeners.length, listeners);
-  check(listeners.length === 0, "the app has no window message listener at all");
+  check(listeners.length <= 1 && listeners.every((l) => /\/src\/lib\/visualFrame\.ts(?:\?|$)/.test(l.url ?? "")), "the only window message listener, if present, belongs to the visual frame module", listeners);
+  offScripts();
+  await p.send("Debugger.disable");
+
+  const inline = '.ivis[data-board="wb_seed7home"] iframe';
+  const frame = `document.querySelector(${JSON.stringify(inline)})`;
+  await p.waitFor(frame);
+  const registered = await frameAt(await p.eval(`${frame}.src`));
+  check(!!registered, "the chat visual has a registered size sender");
+  const height = `parseFloat(${frame}.parentElement.style.height)`;
+  const post = async (sender, body) => {
+    const r = await p.conn.send("Runtime.evaluate", { expression: `parent.postMessage(${body}, '*')` }, sender.sessionId);
+    if (r.exceptionDetails) throw new Error("the frame could not send a height sample");
+  };
+  if (registered && bf) {
+    // Give the real reporter a fixed, short body. Otherwise the responsive diagram
+    // reports its own height as soon as our test height changes the viewport.
+    const sized = await p.conn.send("Runtime.evaluate", { returnByValue: true, expression: `(() => {
+      const { documentElement: root, body } = document;
+      const before = [root, body].map(el => el.getAttribute('style'));
+      root.style.overflow = 'hidden';
+      body.style.cssText = 'height:64px;margin:0;overflow:hidden;content-visibility:hidden';
+      return before;
+    })()` }, registered.sessionId);
+    if (sized.exceptionDetails) throw new Error("the size fixture could not set its fixed content height");
+    await p.waitFor(`${height} === 64`);
+    await post(registered, `{ tessera: 'size', height: 98 }`);
+    const resized = await p.waitFor(`${height} === 98`, 3000).catch(() => false);
+    check(resized, "a valid size from the registered opaque frame resizes its visual");
+    const observed = [];
+    for (const body of [
+      `{ tessera: 'answer', height: 155 }`,
+      `{ tessera: 'size', height: '155' }`,
+      `{ tessera: 'size', height: NaN }`,
+      `{ tessera: 'size', height: Infinity }`,
+    ]) {
+      await post(registered, body);
+      await sleep(120);
+      observed.push(await p.eval(height));
+    }
+    check(observed.every((h) => h === 98), "other message types and invalid heights do not resize the visual", observed);
+    await post(bf, `{ tessera: 'size', height: 155 }`);
+    await sleep(120);
+    check(await p.eval(`${height} === 98`), "a valid size from the unregistered tile frame does not resize the visual");
+    // Keep the matching window, but give its message a non-opaque origin.
+    await p.eval(`window.dispatchEvent(new MessageEvent('message', { source: ${frame}.contentWindow, origin: location.origin, data: { tessera: 'size', height: 155 } }))`);
+    await sleep(120);
+    check(await p.eval(`${height} === 98`), "a message with the wrong origin does not resize the visual");
+    await p.conn.send("Runtime.evaluate", { expression: `[document.documentElement, document.body].forEach((el, i) => {
+      const style = ${JSON.stringify(sized.result.value)}[i];
+      if (style === null) el.removeAttribute('style');
+      else el.setAttribute('style', style);
+    })` }, registered.sessionId);
+  }
   const csp = consoleMsgs.filter((m) => /Content Security Policy|sandbox|Blocked/i.test(m));
   console.log("   console reports:", csp.length);
   for (const m of csp.slice(0, 12)) console.log("     -", m.slice(0, 170));

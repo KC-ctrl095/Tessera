@@ -147,6 +147,7 @@ async fn a_private_chat_is_only_ever_on_the_device_that_made_it() {
         assert!(not_found(
             other
                 .call(Request::Send {
+                    voice: None,
                     session_id: private.id.clone(),
                     content: vec![ContentPart::text("let me in")],
                     delivery: Delivery::Auto,
@@ -202,6 +203,7 @@ async fn a_private_chat_is_only_ever_on_the_device_that_made_it() {
     // The phone uses it: it hears of every step, the other devices of none.
     phone
         .call(Request::Send {
+            voice: None,
             session_id: private.id.clone(),
             content: vec![ContentPart::text("A secret question")],
             delivery: Delivery::Auto,

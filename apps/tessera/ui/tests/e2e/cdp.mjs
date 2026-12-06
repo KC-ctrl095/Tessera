@@ -328,6 +328,33 @@ export async function readEarlier(p, selector = ".pane.focused .transcript") {
   await p.eval(`(() => { const t = document.querySelector(${JSON.stringify(selector)}); t.dispatchEvent(new WheelEvent('wheel', { deltaY: -1000, bubbles: true })); t.scrollTop = 0; })()`);
   await sleep(250);
 }
+/**
+ * Open every folded finished turn in `scope` (their steps, notes and interim messages, as before batch 31)
+ * and wait two frames for the rows to mount. Returns how many it opened.
+ */
+export async function unfold(p, scope = ".pane.focused") {
+  return p.eval(`(async () => {
+    const heads = [...document.querySelectorAll(${JSON.stringify(`${scope} .turn-fold-head[aria-expanded="false"]`)})];
+    for (const h of heads) h.click();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return heads.length;
+  })()`);
+}
+/**
+ * Opens the running turn's live line (its work is folded into it while it runs: tests/e2e/live-fold.mjs),
+ * once it shows; true when it was opened (or already open).
+ */
+export async function openLive(p, scope = ".pane.focused", timeout = 15000) {
+  const sel = `${scope} .item-fold:not([hidden]) .turn-fold.live .turn-fold-head`;
+  const shown = await p.waitFor(`document.querySelector(${JSON.stringify(sel)})`, timeout).then(() => true, () => false);
+  if (!shown) return false;
+  return p.eval(`(async () => {
+    const h = document.querySelector(${JSON.stringify(sel)});
+    if (h.getAttribute('aria-expanded') !== 'true') h.click();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return true;
+  })()`);
+}
 let failures = 0;
 export function check(cond, msg, extra) {
   if (cond) console.log("  ok  ", msg);

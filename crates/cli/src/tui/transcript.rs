@@ -2756,8 +2756,18 @@ fn tool_card(
                     }
                 }
                 ("whiteboard", false, _) => {
-                    if details.and_then(|d| d.get("board")).is_some() {
-                        meta.push(span("shown beside", t.faint()));
+                    match details.and_then(|d| d.get("board")) {
+                        // Drawn in the apps' chat: its one line says what and where.
+                        Some(b) if b.get("inline").and_then(Value::as_bool) == Some(true) => {
+                            let what = match b.get("kind").and_then(Value::as_str) {
+                                Some("markdown") => "notes",
+                                Some("image") => "a picture",
+                                _ => "a visual",
+                            };
+                            meta.push(span(format!("{what} in the app"), t.faint()));
+                        }
+                        Some(_) => meta.push(span("shown beside", t.faint())),
+                        None => {}
                     }
                     body.extend(output_lines(&text_s, full, false, t.dim(), env));
                 }
@@ -3493,6 +3503,49 @@ mod tests {
         assert_eq!(text[1], "  │  1   fn a() {");
         assert_eq!(text[2], "  │  2 -     old();");
         assert_eq!(text[3], "  │  2 +     new();");
+    }
+
+    #[test]
+    fn a_visual_drawn_in_the_apps_is_one_plain_line_here() {
+        let theme = Theme::test();
+        let running = HashMap::new();
+        let e = env(&theme, &running);
+        let content = vec![ContentPart::text(
+            "Made whiteboard wb_1 (\"Latency\"); it is drawn in the chat here, where the user sees it.",
+        )];
+        let card = |inline: bool| {
+            let details = json!({"board": {"id": "wb_1", "title": "Latency", "kind": "html", "inline": inline}});
+            tool_card(
+                "whiteboard",
+                &json!({"action": "show", "title": "Latency", "html": "<div></div>"}),
+                CallState::Done {
+                    content: &content,
+                    is_error: false,
+                    details: Some(&details),
+                    seq: 1,
+                },
+                0,
+                None,
+                &HashMap::new(),
+                &e,
+            )
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+        };
+        let text = card(true);
+        assert!(
+            text[0].starts_with("■ whiteboard  show · Latency"),
+            "{text:?}"
+        );
+        assert!(text[0].ends_with("a visual in the app"), "{text:?}");
+        assert_eq!(text.len(), 1, "one line: {text:?}");
+        // Shown beside the chat (an older server, or a tile): as before.
+        let text = card(false);
+        assert!(
+            text[0].contains("shown beside") && text.len() == 1,
+            "{text:?}"
+        );
     }
 
     #[test]

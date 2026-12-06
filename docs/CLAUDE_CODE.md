@@ -232,7 +232,7 @@ snapshots run inside the same ordered callback, only after policy/approval
 succeeds and before the CLI is released; separate CLI hooks can run concurrently,
 so they cannot do pre-approval file copies. Denying a card refuses that action,
 not the query: it carries on with other allowed work, without retrying the denied
-action. Unanswered cards expire after 15 minutes; cancelled cards say no answer.
+action. Unanswered cards expire after an hour; cancelled cards say no answer.
 Denial responses always include a message and `interrupt: false`. Only a real
 Stop cancels the turn and sends the CLI an interrupt.
 
@@ -244,7 +244,7 @@ asking at the moment it answers (its permission mode then, with Claude Code's
 own policy for a helper running on Claude Code, or you allowed that action there
 for the session); otherwise only you can approve it, though the chat may decline
 it. Each wait has a short id the chat names when it answers. Unanswered, it
-expires after 15 minutes and the helper is told plainly that nothing ran. A
+expires after an hour and the helper is told plainly that nothing ran. A
 helper's kept Claude Code never starts work by itself (it works only through its
 helper run), and Stop on an idle chat closes the Claude Code kept for it.
 
@@ -416,17 +416,34 @@ permission hooks keep working; user/project hooks and memory stay out.
 
 Settings → Usage lists Claude chats under **Claude (your subscription)**
 with the tokens used and what they would have cost at API prices (as Claude
-Code reports it). Enter your plan and its monthly fee there to see what it
-saved. The same page shows how much of the plan's 5-hour and weekly limits
-(and a model's own weekly limit, when Claude reports one) is used and when
-each resets, as Claude Code last reported them with a reply; Tessera never
-asks Claude just to find out.
+Code reports it). The plan and its default monthly fee follow Claude Code's
+`auth status` output, checked when Usage opens at most once every 10 minutes
+and every 15 minutes while you use Claude (never on a timer of its own). A
+custom fee you entered is kept.
+Pro is $20 per month, Max $100 and Ultra $200. The old Max 5x and Max 20x
+identifiers remain supported as Max and Ultra.
+
+The same page shows only the usage windows Claude Code last reported with
+a reply. When a report lists the plan's windows, a 5-hour window missing from
+it is gone. A report naming one window changes only that one. An expired window
+disappears until reported again. Verified Ultra accounts no longer have the 5-hour
+window. New Ultra accounts may keep it until automatic verification, while
+Pro and Max retain it. Weekly limits remain. Tessera never infers verification
+from the plan name, and never sends a Claude chat just to learn limits.
+See Anthropic's [Ultra plan guide](https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan).
 
 When your plan's 5-hour or weekly limit is nearly used up, the chat says so.
 When reached, a watched chat stops cleanly; eligible unattended work can wait
 within one bounded budget. See [Plan limits](#when-your-claude-plan-reaches-its-limit)
 for reset times, attendance and Stop behavior. If another `claude` is renewing
 your sign-in at the same moment, the chat tries again 30 seconds later.
+
+After 15 quiet minutes on an active turn, Tessera asks Claude Code whether it
+is still responding. An answer keeps the turn open. If the CLI does not answer
+within ten seconds, Tessera keeps what it received and marks the turn
+unfinished. It does not time out a running tool or background task this way,
+or count time waiting for a Tessera approval or answer. Check any unfinished
+work before sending another message.
 
 ## More than one Claude account
 
@@ -577,7 +594,9 @@ rather use another one.
 ## Fast mode
 
 The lightning bolt (fast mode) works in Claude chats on models that offer
-it (Claude Code lists them: Opus 5.5, Opus 5 and Opus 4.8 today). Claude
+it. On Claude Code 2.1.332 this includes Opus 5.5, Opus 5 and Fable 5.2
+when available on the account. Claude Code might still list fast mode for
+Opus 4.8, but the service retired it. Claude
 Code's fast mode answers up to 2.5 times faster with the same model, at a
 higher price per token, and **it is paid from your Claude account's usage
 credits, not your plan's limits**; usage credits must be turned on for your
@@ -686,15 +705,19 @@ are injected only when their content version changes; cleared goals count as
 changes. Completion nudges remain bounded by the existing acknowledged state.
 No extra model request is needed for an MCP handshake or tool inventory.
 
-The public MCP tool-search metadata requests that note, whiteboard, memory and
-notify load upfront. Other tools, including native file writes/edits/glob and
-the reader, are eligible for on-demand loading when CLI tool search is enabled
-(its documented default). A user's disabled search or an incompatible backend
-can still load all tools upfront; Tessera does not override their CLI settings.
-Per-tool `alwaysLoad:false` requires CLI 2.1.285 or later (checked here with
-2.1.286). These are supported requests, not a claim that the CLI's private
-prompt or exact token bill is visible to Tessera. Persona, memory, project guidance and environment context
-are still included; byte measurements exclude those variable user blocks.
+The bridge asks Claude Code to load `bash`, `read`, `edit`, `write`, `grep` and
+`glob` upfront. Other tools can be discovered using Claude Code's ToolSearch.
+This uses the documented MCP tool metadata `anthropic/alwaysLoad` (per-tool
+`false` requires Claude Code 2.1.285 or later). In a free 2.1.332 probe, Claude
+Code reported the marked test reader loaded and the test note tool deferred.
+It can still load all tools if tool search is off or unavailable. Tessera
+leaves that setting alone.
+
+Tessera appends its own memory, persona, skill index and project guidance.
+Claude Code reads `CLAUDE.md` and supplies its own date and model, so these
+are not repeated in the appended prompt. An unchanged chat reuses its frozen
+prompt. The first turn after this update replaces an older frozen copy once.
+Claude Code's automatic memory is off in Tessera chats.
 
 The native bridge uses the same tool schemas and actor-scoped dispatch as other
 Tessera engines. Tools disabled by a bot preset or Read-only are not offered;

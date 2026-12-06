@@ -18,9 +18,11 @@
         var t = p.theme || "dark";
         if (t === "system") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
         document.documentElement.dataset.theme = t;
+        if (t === "light") document.querySelector('meta[name="theme-color"]').setAttribute("content", "#e7e0d4");
       } catch (e) {}
     </script>
     <style>
+      /* The grout of styles/tokens.css, until the styles load. */
       html { background: #0e0d0c; }
       html[data-theme="light"] { background: #e7e0d4; }
     </style>

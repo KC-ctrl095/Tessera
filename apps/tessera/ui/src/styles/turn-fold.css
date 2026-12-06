@@ -1,0 +1,176 @@
+/* A turn's work, folded into a quiet line above its notes or answer. */
+.turn-fold-head {
+  position: relative;
+  width: calc(100% + 16px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 0 8px;
+  margin-left: -8px;
+  border-radius: var(--r-xs);
+  color: var(--muted);
+  font-size: 0.86rem;
+  text-align: left;
+  overflow: hidden;
+  transition:
+    background var(--t-fast),
+    color var(--t-fast);
+}
+.turn-fold-head:active,
+.turn-fold-head:focus-visible {
+  background: var(--hover);
+  color: var(--text-2);
+}
+@media (hover: hover) {
+  .turn-fold-head:hover { background: var(--hover); color: var(--text-2); }
+  .turn-fold-head:hover .chev { opacity: 1; }
+}
+.turn-fold-sum {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.turn-fold-head .steps-strip { flex: none; }
+@container pane (max-width: 520px) {
+  .turn-fold-head { gap: 7px; font-size: 0.8rem; }
+  .turn-fold-head .steps-strip .sq:nth-last-child(n + 4) { display: none; }
+  .turn-fold:not(.live) .turn-fold-head .chev { position: absolute; right: 3px; top: 2px; }
+  .turn-fold-failed { font-size: 0.72rem; }
+}
+/* The failed count is the badge at the end, as on a run of steps; its separator is only there for
+   reading the line as text. */
+.turn-fold-sep {
+  display: none;
+}
+.turn-fold-failed {
+  flex: none;
+  margin-left: auto;
+}
+.turn-fold-head .chev {
+  flex: none;
+  margin-left: auto;
+  opacity: 0;
+}
+.turn-fold-failed + .chev {
+  margin-left: 0;
+}
+.turn-fold-head:active .chev,
+.turn-fold-head:focus-visible .chev,
+.turn-fold.open .turn-fold-head .chev {
+  opacity: 1;
+}
+/* A finger gets a full-height target without the line growing. */
+@media (pointer: coarse) {
+  .turn-fold-head {
+    overflow: visible;
+  }
+  .turn-fold-head::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: min(0px, calc((100% - 44px) / 2)) 0;
+  }
+}
+
+/* Narration stays in the transcript flow. The hairline runs only through adjacent notes. */
+.note-line .turn-fold-head::before {
+  content: "";
+  position: absolute;
+  inset: calc(50% + 3px) auto 0 11px;
+  width: var(--hair);
+  background: var(--hairline-strong);
+}
+[data-note-rail], .earlier-notes {
+  position: relative;
+  padding-inline-start: 15px;
+}
+[data-note-rail] {
+  --note-join: min(8px, var(--gap));
+  font-size: 0.92rem;
+}
+[data-note-rail~="joined"] {
+  margin-top: calc(var(--note-join) - var(--gap));
+}
+[data-note-rail] .md { color: var(--muted); }
+[data-note-rail~="bright"] .md { color: var(--text); }
+[data-note-rail]::before, .earlier-notes::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--gap)) auto auto 3px;
+  width: var(--hair);
+  bottom: calc(100% - 10px);
+  background: var(--hairline-strong);
+}
+[data-note-rail~="joined"]::before {
+  top: calc(-1 * var(--note-join));
+}
+[data-note-rail~="next"]::before { bottom: 0; }
+[data-note-rail]::after {
+  content: "";
+  position: absolute;
+  top: 7px;
+  left: 1px;
+  width: 5px;
+  height: 5px;
+  background: var(--faint);
+}
+[data-note-rail~="current"]::after { background: var(--accent); }
+[data-note-rail~="current"][data-note-rail~="bright"] .md:not(.streaming) > p:last-child::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-inline-start: 5px;
+  vertical-align: 0.08em;
+  background: var(--accent);
+}
+/* The last mark starts its own rail if no note leads into it. */
+[data-note-rail~="status"]:not([data-note-rail~="joined"])::before { top: 0; }
+.turn-fold-now {
+  display: block;
+  line-height: 1.62;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--faint);
+}
+@keyframes live-breathe { to { opacity: 0.4; } }
+@media (prefers-reduced-motion: no-preference) {
+  [data-note-rail~="status"].breathing::after { animation: live-breathe 2.8s steps(6) infinite alternate; }
+}
+.live-note:empty { display: none; }
+.live-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--faint);
+  font-size: 0.76rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.earlier-notes {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 10px;
+  min-height: 30px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+:is(.chat.is-bot, .chat.is-channel) [data-note-rail] > :is(.msg-assistant, .live-note, .turn-fold-now) { margin-inline-start: 15px; }
+:is(.chat.is-bot, .chat.is-channel) [data-note-rail]::before { left: 38px; }
+:is(.chat.is-bot, .chat.is-channel) [data-note-rail]::after { left: 36px; }
+.earlier-notes::before { inset-block: -10px 0; }
+.earlier-notes[aria-expanded="true"] svg { transform: rotate(180deg); }
+.earlier-notes:hover { color: var(--text-2); }
+.earlier-notes::after {
+  content: "";
+  position: absolute;
+  inset: -7px 0;
+}

@@ -187,29 +187,29 @@
   font-size: 0.72rem;
   font-weight: 540;
   background: transparent;
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   color: var(--muted);
   white-space: nowrap;
   vertical-align: middle;
 }
 .badge-accent {
   background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.3);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.3);
   color: var(--accent-text);
 }
 .badge-ok {
   background: rgba(var(--ok-rgb), 0.1);
-  box-shadow: inset 0 0 0 1px rgba(var(--ok-rgb), 0.3);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--ok-rgb), 0.3);
   color: var(--ok);
 }
 .badge-warn {
   background: rgba(var(--warn-rgb), 0.1);
-  box-shadow: inset 0 0 0 1px rgba(var(--warn-rgb), 0.32);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--warn-rgb), 0.32);
   color: var(--warn);
 }
 .badge-err {
   background: rgba(var(--err-rgb), 0.1);
-  box-shadow: inset 0 0 0 1px rgba(var(--err-rgb), 0.32);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--err-rgb), 0.32);
   color: var(--err);
 }
 .ctx-badge {
@@ -402,7 +402,7 @@ select.input {
   flex: none;
   border-radius: var(--r-sm);
   background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   transition: background var(--t) var(--ease);
 }
 .toggle-knob {
@@ -443,7 +443,7 @@ select.input {
   gap: 2px;
   border-radius: var(--r-sm);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   flex-wrap: wrap;
 }
 .segmented button {
@@ -469,7 +469,7 @@ select.input {
 .segmented button.active {
   background: var(--hover);
   color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 [data-theme="light"] .segmented button.active {
   background: #fff;
@@ -480,7 +480,7 @@ select.input {
 .segmented button.warn.active {
   background: rgba(var(--yolo-rgb), 0.14);
   color: var(--yolo);
-  box-shadow: inset 0 0 0 1px rgba(var(--yolo-rgb), 0.5);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--yolo-rgb), 0.5);
 }
 
 .range {
@@ -494,7 +494,7 @@ select.input {
   z-index: 80;
   background: var(--overlay);
   border-radius: var(--r);
-  box-shadow: 0 0 0 1px var(--hairline-strong), var(--shadow-pop);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
   overflow: auto;
   overscroll-behavior: contain;
   animation: pop-in var(--t) var(--ease-out);
@@ -517,7 +517,7 @@ select.input {
   min-width: 0 !important;
   max-height: min(86dvh, 720px) !important;
   border-radius: var(--r-lg) var(--r-lg) 0 0;
-  box-shadow: 0 -1px 0 var(--hairline-strong);
+  box-shadow: 0 calc(-1 * var(--hair)) 0 var(--hairline-strong);
   padding-bottom: var(--safe-b);
   animation: sheet-in 320ms var(--spring);
 }
@@ -608,7 +608,7 @@ select.input {
   color: var(--muted);
 }
 .menu-sep {
-  height: 1px;
+  height: var(--hair);
   margin: 4px 6px;
   background: var(--hairline);
 }
@@ -635,7 +635,7 @@ select.input {
   height: 34px;
   border-radius: var(--r-xs);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   color: var(--muted);
 }
 .menu-search input {
@@ -759,16 +759,21 @@ select.input {
 .model-item.offline .menu-label {
   color: var(--text-2);
 }
+/* Why it can't be picked wraps rather than being cut off on a narrow menu. */
 .menu-desc.model-offline {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .menu-desc.model-offline::before {
   content: "";
   flex: none;
   width: 6px;
   height: 6px;
+  /* Centred on the first line (line height 1.4). */
+  margin-top: calc(0.7em - 3px);
   border-radius: 50%;
   box-shadow: inset 0 0 0 1.5px var(--warn);
 }
@@ -815,7 +820,7 @@ select.input {
   flex-direction: column;
   background: var(--stone);
   border-radius: var(--r-lg);
-  box-shadow: 0 0 0 1px var(--hairline-strong), var(--shadow-pop);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
   overflow: hidden;
   animation: rise-spring 340ms var(--spring) both;
 }
@@ -973,7 +978,7 @@ select.input {
   border-radius: var(--r);
   background: var(--overlay);
   border-left: 2px solid var(--accent);
-  box-shadow: 0 0 0 1px var(--hairline-strong), var(--shadow-pop);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
   font-size: 0.86rem;
   touch-action: none;
   animation: rise-spring 320ms var(--spring) both;
@@ -1057,7 +1062,7 @@ select.input {
   place-items: center;
   border-radius: var(--r-xs);
   background: var(--hairline-soft);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   color: var(--text-2);
   font-size: 0.76rem;
   font-weight: 600;
@@ -1233,7 +1238,7 @@ select.input {
   border-radius: var(--r);
   padding: 4px;
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .dirb-item {
   width: 100%;
@@ -1341,7 +1346,7 @@ select.input {
   place-items: center;
   border-radius: var(--r);
   background: var(--raised);
-  box-shadow: 0 0 0 1px var(--hairline);
+  box-shadow: 0 0 0 var(--hair) var(--hairline);
   color: var(--muted);
 }
 .empty-state strong {

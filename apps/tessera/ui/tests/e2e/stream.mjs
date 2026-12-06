@@ -5,7 +5,7 @@
 // selection survives the stream and the commit; the transcript follows the
 // tail until the reader scrolls up, and then nothing moves under them; a
 // running tool's output grows in place. Desktop and phone, light and dark.
-import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
+import { SHOTS, check, device, finish, mock, openLive, run, signIn, sleep, wsClient } from "./cdp.mjs";
 
 const T = ".pane.focused .transcript";
 const until = (p, expr, ms = 8000) => p.waitFor(expr, ms).then(() => true, () => false);
@@ -224,7 +224,8 @@ async function streamRun(p, ws, label, mobile, throttle) {
   const started = (await ws.rpc("mock_stream", { session_id: info.id, size: 30000, chunk: [4, 16], delay: [3, 6], thinking: 3000 })).result;
   const text = started.text;
 
-  // The reasoning streams first: open it while it does.
+  // The reasoning streams first, into the running turn's line: open the line, then the reasoning.
+  check(await openLive(p), `${label}: the running turn's line shows, and opens`);
   await until(p, `document.querySelector('${T} .thinking.live .thinking-head')`, 15000);
   await p.eval(`document.querySelector('${T} .thinking.live .thinking-head').click()`);
   await until(p, `document.querySelector('${T} .thinking.live .thinking-body .md')`, 4000);
@@ -342,6 +343,7 @@ async function toolRun(p, ws, label) {
   await open(p, info.id);
   await sleep(1000);
   await ws.rpc("mock_stream", { session_id: info.id, size: 400, tool_lines: 1600, chunk: [6, 20], delay: [3, 6] });
+  await openLive(p);
   const tailShown = await until(p, `document.querySelector('${T} .tool-live.tail')?.textContent.includes('case_')`, 15000);
   check(tailShown, `${label}: the running tool's card shows its output as it comes`);
   const lines = await p.eval(`document.querySelector('${T} .tool-live.tail').textContent.split('\\n').length`);

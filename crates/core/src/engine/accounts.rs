@@ -113,7 +113,13 @@ impl Inner {
                 .hint));
             }
         }
-        self.providers.upsert(cfg);
+        self.providers.upsert(cfg.clone());
+        if kind == ProviderKind::ClaudeCode {
+            let account = self.providers.claude_account(&cfg);
+            if let Some(d) = self.providers.claude_code(&account.key()) {
+                self.claude_code_known(&account.key(), d);
+            }
+        }
         self.persist_providers().map_err(internal)?;
         let _ = self.events.send(Event::ProvidersChanged);
         self.providers
@@ -351,7 +357,7 @@ mod tests {
                 resets_at: Some(now_ms() + 3_600_000),
                 updated_at: now_ms(),
             }],
-            true,
+            crate::limits::Report::All,
         );
         assert_eq!(inner.next_account(&model, &[]).unwrap().provider, home.id);
         // Tried already (this turn moved away from it): none left.

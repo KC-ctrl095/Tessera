@@ -157,6 +157,7 @@ async fn a_file_attached_on_one_device_downloads_on_another() {
     let data: Vec<u8> = (0..(1 << 20) + 300).map(|i| (i % 241) as u8).collect();
     phone
         .call(Request::Send {
+            voice: None,
             session_id: s.id.clone(),
             content: vec![ContentPart::text("my scan")],
             delivery: Delivery::Auto,

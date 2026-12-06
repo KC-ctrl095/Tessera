@@ -19,4 +19,10 @@ criteria: Array<CriterionState>,
 /**
  * Older/pruned items are losslessly stored as session-owned recall artifacts.
  */
-archived?: { [key in string]?: LedgerArchive }, };
+archived?: { [key in string]?: LedgerArchive }, 
+/**
+ * When the goal, the plan or anything else in it last changed (ms);
+ * 0: not known (saved by an older server). Not part of what the
+ * agent sees.
+ */
+updated_at?: number, };

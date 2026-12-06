@@ -110,10 +110,14 @@
   }
 
   function shown(el) {
-    try {
-      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
-    } catch (e) {}
     if (el.getAttribute('aria-hidden') === 'true') return false;
+    try {
+      // checkVisibility is false for display:contents because the wrapper has
+      // no box. Its visible children still belong in snapshots and selectors.
+      if (el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return true;
+      const css = el.ownerDocument.defaultView.getComputedStyle(el);
+      return css.display === 'contents' && css.visibility === 'visible' && css.opacity !== '0' && css.contentVisibility !== 'hidden';
+    } catch (e) {}
     return true;
   }
   function boxed(el) {
@@ -184,7 +188,8 @@
     let el = node && node.nodeType === 1 ? node : node && node.parentElement;
     for (let e = el; e; e = e.parentElement || (e.getRootNode && e.getRootNode().host)) {
       const r = role(e);
-      if (ACTIVE.has(r) || e.tagName === 'LABEL') return e;
+      if (e.tagName === 'LABEL') return e.control || e;
+      if (ACTIVE.has(r)) return e;
     }
     return el;
   }
@@ -278,7 +283,7 @@
     const pick = (list) => list.find(([el]) => inView(el)) || list[0];
     let hit = pick(named.filter(([, n]) => n === want));
     if (!hit) hit = pick(named.filter(([, n]) => n.includes(want)));
-    if (hit) return hit[0];
+    if (hit) return hit[0].tagName === 'LABEL' ? hit[0].control || hit[0] : hit[0];
     // Plain text on the page (e.g. a div that acts as a button).
     const tw = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
     for (let n = tw.nextNode(); n; n = tw.nextNode()) {

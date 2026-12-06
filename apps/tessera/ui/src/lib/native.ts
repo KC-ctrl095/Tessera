@@ -30,6 +30,15 @@ export const isDesktopApp = isTauri && !isTauriMobile;
 /** Native Android app, not an Android browser or the iOS app. */
 export const isAndroidApp = isTauri && /Android/i.test(navigator.userAgent);
 
+/** Native capability and this device's saved background choice. Linux blur
+ * is supplied by the compositor, not by capturing other applications. */
+export interface WindowEffects {
+  seeThrough: boolean;
+  on: boolean;
+}
+export const windowEffects = () => native<WindowEffects>("window_effects");
+export const setSeeThrough = (on: boolean) => native<WindowEffects>("set_see_through", { on });
+
 export interface LocalServerInfo {
   /** The `tessera` CLI is installed. */
   available: boolean;
@@ -129,7 +138,6 @@ export const notificationsGet = () => native<NotificationsState>("notifications_
 export const notificationsSet = (settings: NotificationSettings) => native<NotificationsState>("notifications_set", { settings });
 export const notificationsRequestPermission = () => native<NotificationsState>("notifications_request_permission");
 export const notificationsTest = () => native<NotificationsState>("notifications_test");
-export const batteryOptimizationRequest = () => native<NotificationsState>("battery_optimization_request");
 export const notificationsOpenSettings = () => native<null>("notifications_open_settings");
 /** The UI shows this session: its notification is no longer news. */
 export function notificationsSeen(sessionId: string) {

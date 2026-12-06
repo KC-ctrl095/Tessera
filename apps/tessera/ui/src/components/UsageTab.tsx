@@ -10,7 +10,7 @@ import type { ModelUsage } from "../proto/ModelUsage";
 import type { SubscriptionInfo } from "../proto/SubscriptionInfo";
 import type { UsageReport } from "../proto/UsageReport";
 import type { UsageTotals } from "../proto/UsageTotals";
-import { call, modelLabel } from "../lib/store";
+import { call, modelLabel, providersTick } from "../lib/store";
 import { RpcError } from "../lib/transport";
 import { errorMessage } from "../lib/ui";
 import { fmtCost, fmtTokens, lsGet, lsSet, plural, utcOffsets } from "../lib/util";
@@ -145,6 +145,8 @@ export function UsageTab() {
     setLoading(true);
     try {
       // Days are this device's (its time zone, summer time included), not the server's.
+      // Opening Usage also rechecks account plans on the server, shared
+      // across devices and throttled to one attempt per account per 10 minutes.
       const from = periodFrom(period());
       const r = await call<UsageReport>({ method: "get_usage", params: { from, utc_offsets: utcOffsets(from) } });
       if (g !== gen) return;
@@ -158,7 +160,7 @@ export function UsageTab() {
       if (g === gen) setLoading(false);
     }
   };
-  createEffect(on(period, () => void load()));
+  createEffect(on(() => [period(), providersTick()], () => void load()));
 
   const r = () => report();
   const plans = () => twoWays() && pricing() === "plans";

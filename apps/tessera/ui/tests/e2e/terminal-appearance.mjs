@@ -1,5 +1,16 @@
 // Matched terminal previews at desktop, cover-phone and Fold density.
 import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from './cdp.mjs';
+import { readFileSync } from 'node:fs';
+
+// In the apps, Tauri adds a nonce to style-src for each <style> in index.html, and with a nonce the
+// browser ignores 'unsafe-inline': xterm's own <style> elements (its colours and cell sizes) were
+// then blocked, so the app's terminal showed no colours at all while this suite (no CSP) passed.
+const indexHtml = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
+const tauri = JSON.parse(readFileSync(new URL('../../../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+const kept = tauri.app.security.dangerousDisableAssetCspModification;
+check(!/<style/i.test(indexHtml) || (Array.isArray(kept) && kept.includes('style-src')) || kept === true, "the apps keep style-src 'unsafe-inline' (no Tauri nonce), so the terminal's colours load", kept);
+check(/style-src[^;]*'unsafe-inline'/.test(tauri.app.security.csp), "the apps' CSP allows the terminal's inline styles");
+
 run(async () => {
   await mock('/__mock/reset'); await mock('/__mock/mosaics/reset');
   const probe = await wsClient('appearance probe');

@@ -6,59 +6,59 @@ import type { VoiceServer } from "./VoiceServer";
  * back; `enabled`…`has_key` describe "another transcription service"
  * (any OpenAI-compatible `/audio/transcriptions`), used by `service`.
  */
-export type VoiceConfig = { 
+export type VoiceConfig = {
 /**
  * The other transcription service is set up.
  */
-enabled: boolean, 
+enabled: boolean,
 /**
  * `groq`, `openai`, `local` or `custom` (presets for the UI).
  */
-provider: string, base_url: string, model: string, 
+provider: string, base_url: string, model: string,
 /**
  * ISO-639-1 hint, e.g. "en" (empty = auto-detect).
  */
-language: string, 
+language: string,
 /**
  * Whether an API key is stored (the key itself is write-only).
  */
-has_key: boolean, 
+has_key: boolean,
 /**
  * `auto` (the device's own private engine, else the server's),
  * `device`, `server`, `openai` or `openrouter` (the user's own key),
  * `service` (the one above) or `off`. Empty from older servers means
  * `service` when `enabled`, otherwise off.
  */
-engine: string, 
+engine: string,
 /**
  * Recordings sent to the server are kept in its data folder.
  */
-keep_audio: boolean, 
+keep_audio: boolean,
 /**
  * The server's speech model: `auto` (by the processor), `tiny`, `base`.
  */
-server_model: string, 
+server_model: string,
 /**
  * The server's voice (`VoiceChoice::id`); empty = by `language`.
  */
-server_voice: string, 
+server_voice: string,
 /**
  * The server's own engines (read-only; ignored by `save_voice`).
  */
-server?: VoiceServer, 
+server?: VoiceServer,
 /**
  * An OpenAI API key is saved (Passwords & keys `OPENAI_API_KEY`, or
  * the OpenAI model service's). Read-only.
  */
-openai_key: boolean, 
+openai_key: boolean,
 /**
  * An OpenRouter key is saved for the exact OpenRouter service. Read-only.
  */
 openrouter_key: boolean,
 /**
- * ElevenLabs voice through OpenRouter. Empty uses `sarah`.
+ * ElevenLabs voice through OpenRouter. Omit to keep the saved voice on a write.
  */
-openrouter_voice: string,
+openrouter_voice?: string,
 /**
  * Recordings kept (`keep_audio`), and their total size. Read-only.
  */

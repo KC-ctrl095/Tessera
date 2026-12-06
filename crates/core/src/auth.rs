@@ -588,11 +588,17 @@ pub fn valid_secret_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+type PlanObserver = std::sync::Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 pub struct AuthStore {
     path: PathBuf,
     data: parking_lot::Mutex<AuthFile>,
     /// Serialises token refreshes (refresh tokens are single-use).
     refresh_lock: tokio::sync::Mutex<()>,
+    /// Receives a whitelisted plan only, outside the credential lock.
+    plan_observer: parking_lot::RwLock<Option<PlanObserver>>,
+    /// Where ChatGPT refreshes tokens (a local fake in tests).
+    token_base: String,
 }
 
 impl AuthStore {
@@ -622,7 +628,15 @@ impl AuthStore {
             path,
             data: parking_lot::Mutex::new(data),
             refresh_lock: tokio::sync::Mutex::new(()),
+            plan_observer: Default::default(),
+            token_base: AUTH_BASE.into(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_token_base(mut self, base: &str) -> Self {
+        self.token_base = base.into();
+        self
     }
 
     fn save(&self, data: &AuthFile) -> Result<()> {
@@ -638,9 +652,30 @@ impl AuthStore {
     }
 
     pub fn set(&self, provider: &str, cred: Credential) -> Result<()> {
-        let mut d = self.data.lock();
-        d.providers.insert(provider.to_string(), cred);
-        self.save(&d)
+        let plan = match &cred {
+            Credential::Oauth { access, .. } => chatgpt_plan(access),
+            _ => None,
+        };
+        {
+            let mut d = self.data.lock();
+            d.providers.insert(provider.to_string(), cred);
+            self.save(&d)?;
+        }
+        if let Some(plan) = plan {
+            self.observe_plan(provider, &plan);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn on_plan(&self, observer: PlanObserver) {
+        *self.plan_observer.write() = Some(observer);
+    }
+
+    pub(crate) fn observe_plan(&self, provider: &str, plan: &str) {
+        let observer = self.plan_observer.read().clone();
+        if let Some(observer) = observer {
+            observer(provider, plan);
+        }
     }
 
     pub fn remove(&self, provider: &str) -> Result<()> {
@@ -1246,10 +1281,9 @@ impl AuthStore {
         let _guard = self.refresh_lock.lock().await;
         let Some(Credential::Oauth {
             access,
-            refresh,
             expires,
             account_id,
-            email,
+            ..
         }) = self.get(provider)
         else {
             bail!("not signed in to `{provider}`");
@@ -1257,9 +1291,59 @@ impl AuthStore {
         if expires > now_ms() + 120_000 {
             return Ok((access, account_id));
         }
+        self.refresh_locked(http, provider).await
+    }
+
+    /// ChatGPT revokes an access token before it expires when the account
+    /// changes plan (or password) and then answers 401 ("Your authentication
+    /// token has expired"). Refresh once: the new token carries the new plan.
+    /// When another request already replaced `rejected`, that token is used.
+    pub async fn oauth_renew(
+        &self,
+        http: &reqwest::Client,
+        provider: &str,
+        rejected: &str,
+    ) -> Result<(String, Option<String>)> {
+        let _guard = self.refresh_lock.lock().await;
+        match self.get(provider) {
+            Some(Credential::Oauth {
+                access, account_id, ..
+            }) if access != rejected => Ok((access, account_id)),
+            Some(Credential::Oauth { .. }) => self.refresh_locked(http, provider).await,
+            _ => bail!("not signed in to `{provider}`"),
+        }
+    }
+
+    /// Refresh with `refresh_lock` held. A refresh token the sign-in server
+    /// refuses is spent or revoked: only a new sign-in helps, so the login is
+    /// forgotten and the apps offer "Sign in" instead of showing it signed in.
+    async fn refresh_locked(
+        &self,
+        http: &reqwest::Client,
+        provider: &str,
+    ) -> Result<(String, Option<String>)> {
+        let Some(Credential::Oauth {
+            refresh,
+            account_id,
+            email,
+            ..
+        }) = self.get(provider)
+        else {
+            bail!("not signed in to `{provider}`");
+        };
         // ChatGPT's is the only browser sign-in Tessera does: every OAuth
         // login here is a ChatGPT account (the usual one or another).
-        let tokens = codex_refresh(http, &refresh).await?;
+        let tokens = match codex_refresh(http, &self.token_base, &refresh).await {
+            Ok(tokens) => tokens,
+            Err(e)
+                if e.downcast_ref::<TokenRejected>()
+                    .is_some_and(TokenRejected::sign_in_expired) =>
+            {
+                self.remove(provider)?;
+                return Err(e.context(SignInExpired));
+            }
+            Err(e) => return Err(e),
+        };
         let account_id = tokens.account_id.clone().or(account_id);
         self.set(
             provider,
@@ -1271,6 +1355,9 @@ impl AuthStore {
                 email: tokens.email.or(email),
             },
         )?;
+        if let Some(plan) = tokens.plan {
+            self.observe_plan(provider, &plan);
+        }
         Ok((tokens.access, account_id))
     }
 }
@@ -1292,6 +1379,7 @@ pub struct Tokens {
     pub expires: u64,
     pub account_id: Option<String>,
     pub email: Option<String>,
+    pub plan: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1377,24 +1465,70 @@ pub async fn codex_device_finish(http: &reqwest::Client, dc: &DeviceCode) -> Res
             ("client_id", CODEX_CLIENT_ID),
             ("code_verifier", verifier),
         ];
-        return token_request(http, &form).await;
+        return token_request(http, AUTH_BASE, &form).await;
     }
 }
 
-async fn codex_refresh(http: &reqwest::Client, refresh: &str) -> Result<Tokens> {
+async fn codex_refresh(http: &reqwest::Client, base: &str, refresh: &str) -> Result<Tokens> {
     let form = [
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh),
         ("client_id", CODEX_CLIENT_ID),
     ];
-    token_request(http, &form)
+    token_request(http, base, &form)
         .await
-        .context("refreshing ChatGPT sign-in (sign in again if this persists)")
+        .context("refreshing ChatGPT sign-in")
 }
 
-async fn token_request(http: &reqwest::Client, form: &[(&str, &str)]) -> Result<Tokens> {
+/// The sign-in server refused a token request (its words, never a token).
+#[derive(Debug)]
+pub struct TokenRejected {
+    pub status: u16,
+    pub code: Option<String>,
+    pub message: String,
+}
+
+impl TokenRejected {
+    /// The refresh token is expired, reused or revoked (401, or OAuth's
+    /// `invalid_grant`): retrying can't help, only a new sign-in.
+    fn sign_in_expired(&self) -> bool {
+        self.status == 401 || self.code.as_deref() == Some("invalid_grant")
+    }
+}
+
+impl std::fmt::Display for TokenRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "token endpoint returned {}: {}",
+            self.status, self.message
+        )?;
+        if let Some(code) = self.code.as_deref().filter(|c| !self.message.contains(c)) {
+            write!(f, " ({code})")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for TokenRejected {}
+
+/// A ChatGPT login that only a new sign-in can bring back; it was removed.
+#[derive(Debug)]
+pub struct SignInExpired;
+
+impl std::fmt::Display for SignInExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the ChatGPT sign-in expired; sign in again in Settings → Models")
+    }
+}
+
+async fn token_request(
+    http: &reqwest::Client,
+    base: &str,
+    form: &[(&str, &str)],
+) -> Result<Tokens> {
     let resp = http
-        .post(format!("{AUTH_BASE}/oauth/token"))
+        .post(format!("{}/oauth/token", base.trim_end_matches('/')))
         .header("accept", "application/json")
         .header("user-agent", user_agent())
         .form(form)
@@ -1403,12 +1537,25 @@ async fn token_request(http: &reqwest::Client, form: &[(&str, &str)]) -> Result<
     let status = resp.status();
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
-        let msg = v["error_description"]
-            .as_str()
-            .or(v["error"].as_str())
-            .unwrap_or("unknown error");
-        bail!("token endpoint returned {status}: {msg}");
+        // OAuth's `{"error": "invalid_grant", "error_description": …}` or
+        // OpenAI's `{"error": {"code": …, "message": …}}`.
+        let text = |v: &Value| v.as_str().map(|s| crate::util::truncate(s, 300));
+        let code = text(&v["error"]).or_else(|| text(&v["error"]["code"]));
+        let message = text(&v["error_description"])
+            .or_else(|| text(&v["error"]["message"]))
+            .or_else(|| code.clone())
+            .unwrap_or_else(|| "unknown error".into());
+        return Err(TokenRejected {
+            status: status.as_u16(),
+            code,
+            message,
+        }
+        .into());
     }
+    tokens_from_response(&v)
+}
+
+fn tokens_from_response(v: &Value) -> Result<Tokens> {
     let access = v["access_token"]
         .as_str()
         .ok_or_else(|| anyhow!("no access_token"))?
@@ -1440,6 +1587,9 @@ async fn token_request(http: &reqwest::Client, form: &[(&str, &str)]) -> Result<
         expires,
         account_id,
         email,
+        plan: [&claims, &id_claims]
+            .iter()
+            .find_map(|c| chatgpt_plan_claims(c)),
     })
 }
 
@@ -1449,6 +1599,19 @@ pub fn jwt_claims(token: &str) -> Option<Value> {
         .decode(payload.trim_end_matches('='))
         .ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+/// Decode only in memory. Unrecognized claims never enter config, logs or the UI.
+pub(crate) fn chatgpt_plan(token: &str) -> Option<String> {
+    chatgpt_plan_claims(&jwt_claims(token)?)
+}
+
+fn chatgpt_plan_claims(claims: &Value) -> Option<String> {
+    let raw = claims["https://api.openai.com/auth"]["chatgpt_plan_type"]
+        .as_str()
+        .or_else(|| claims["chatgpt_plan_type"].as_str())?;
+    crate::pricing::standard_plan(tessera_proto::ProviderKind::OpenaiCodex, raw)
+        .map(|(name, _)| name.to_string())
 }
 
 /// Import tokens from an existing Codex CLI login (`~/.codex/auth.json`).
@@ -2606,6 +2769,30 @@ mod tests {
     }
 
     #[test]
+    fn fake_token_responses_report_only_known_plans() {
+        let jwt = |claims: Value| {
+            format!(
+                "h.{}.s",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+            )
+        };
+        let tokens = tokens_from_response(&serde_json::json!({
+            "access_token": jwt(serde_json::json!({"https://api.openai.com/auth":{"chatgpt_plan_type":"pro"}})),
+            "id_token": jwt(serde_json::json!({"chatgpt_plan_type":"plus"})),
+            "refresh_token":"fixture"
+        })).unwrap();
+        assert_eq!(tokens.plan.as_deref(), Some("Pro 200"), "access claim wins");
+        let tokens = tokens_from_response(&serde_json::json!({"access_token":"opaque", "id_token":jwt(serde_json::json!({"chatgpt_plan_type":"plus"}))})).unwrap();
+        assert_eq!(tokens.plan.as_deref(), Some("Plus"), "ID claim fallback");
+        assert_eq!(chatgpt_plan("not a JWT"), None);
+        assert_eq!(
+            chatgpt_plan(&jwt(serde_json::json!({"chatgpt_plan_type":"unlisted"}))),
+            None
+        );
+        assert!(tokens_from_response(&serde_json::json!({})).is_err());
+    }
+
+    #[test]
     fn jwt_and_store() {
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
             br#"{"exp":4102444800,"https://api.openai.com/auth":{"chatgpt_account_id":"acct"}}"#,
@@ -2638,5 +2825,130 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    /// A fake ChatGPT token endpoint: `good` renews (to a Plus token),
+    /// `busy` is a server hiccup, anything else is a spent refresh token.
+    async fn fake_token_server() -> (
+        String,
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::{Json, Router, routing::post};
+        use base64::Engine as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let claims = serde_json::json!({
+            "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"},
+            "exp": 4_000_000_000u64,
+        });
+        let renewed = format!(
+            "h.{}.s",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let app = Router::new().route(
+            "/oauth/token",
+            post({
+                let (calls, renewed) = (calls.clone(), renewed.clone());
+                move |body: String| {
+                    let (calls, renewed) = (calls.clone(), renewed.clone());
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        if body.contains("refresh_token=good") {
+                            (
+                                axum::http::StatusCode::OK,
+                                Json(serde_json::json!({"access_token": renewed, "refresh_token": "good-2"})),
+                            )
+                        } else if body.contains("refresh_token=busy") {
+                            (
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                Json(serde_json::json!({})),
+                            )
+                        } else {
+                            (
+                                axum::http::StatusCode::UNAUTHORIZED,
+                                Json(serde_json::json!({"error": {
+                                    "code": "refresh_token_expired",
+                                    "message": "Your refresh token has expired."
+                                }})),
+                            )
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (base, renewed, calls, server)
+    }
+
+    #[tokio::test]
+    async fn a_refused_token_is_renewed_once_and_a_spent_login_is_forgotten() {
+        use std::sync::atomic::Ordering;
+        let (base, renewed, calls, server) = fake_token_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::load(dir.path().join("auth.json"))
+            .unwrap()
+            .with_token_base(&base);
+        let plans = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        store.on_plan(std::sync::Arc::new({
+            let plans = plans.clone();
+            move |_: &str, plan: &str| plans.lock().push(plan.to_string())
+        }));
+        let login = |access: &str, refresh: &str| Credential::Oauth {
+            access: access.into(),
+            refresh: refresh.into(),
+            expires: u64::MAX,
+            account_id: None,
+            email: None,
+        };
+        let http = reqwest::Client::new();
+        store.set("openai-codex", login("revoked", "good")).unwrap();
+        // Not expired by its own clock: used as is, nothing asked.
+        let (token, _) = store.oauth_access(&http, "openai-codex").await.unwrap();
+        assert_eq!(token, "revoked");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        // Refused by ChatGPT (a plan change): renewed, with the new plan.
+        let (token, _) = store
+            .oauth_renew(&http, "openai-codex", "revoked")
+            .await
+            .unwrap();
+        assert_eq!(token, renewed);
+        assert!(!plans.lock().is_empty() && plans.lock().iter().all(|p| p == "Plus"));
+        // Another request that carried the same old token takes the new one.
+        let (token, _) = store
+            .oauth_renew(&http, "openai-codex", "revoked")
+            .await
+            .unwrap();
+        assert_eq!(token, renewed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "renewed once");
+        assert!(
+            matches!(store.get("openai-codex"), Some(Credential::Oauth { refresh, .. }) if refresh == "good-2")
+        );
+        // A server hiccup keeps the login for the next try.
+        store.set("openai-codex", login("old", "busy")).unwrap();
+        let e = store
+            .oauth_renew(&http, "openai-codex", "old")
+            .await
+            .unwrap_err();
+        assert!(e.downcast_ref::<SignInExpired>().is_none());
+        assert!(store.get("openai-codex").is_some());
+        // A spent refresh token: forgotten, so the apps offer Sign in, and
+        // the server's reason reaches the log.
+        store.set("openai-codex", login("old", "spent")).unwrap();
+        let e = store
+            .oauth_renew(&http, "openai-codex", "old")
+            .await
+            .unwrap_err();
+        assert!(e.downcast_ref::<SignInExpired>().is_some());
+        let text = format!("{e:#}");
+        assert!(
+            text.contains("401") && text.contains("refresh_token_expired"),
+            "{text}"
+        );
+        assert!(store.get("openai-codex").is_none());
+        server.abort();
     }
 }

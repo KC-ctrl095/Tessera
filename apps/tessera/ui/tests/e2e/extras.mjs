@@ -1,5 +1,5 @@
 // Engine additions: search API keys, usage cost, done-when criteria, harness notes, model fallback notice.
-import { MOCK, SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
+import { MOCK, SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient, unfold } from "./cdp.mjs";
 
 run(async () => {
   for (const [label, w, h, mobile] of [["desktop", 1440, 900, false], ["phone", 375, 812, true]]) {
@@ -13,6 +13,8 @@ run(async () => {
       // SQLite chat: fallback notice, completion check, criteria, cost
       await p.eval(`__mod('lib/workspace.ts').then(m => m.openSession('ses_8c1f2a9d4e70', { pane: m.workspace.focused() }))`);
       await sleep(1300);
+      // The notices live in the finished turn's work, folded since batch 31.
+      await unfold(p);
       await p.eval(`document.querySelector('.pane.focused .harness')?.scrollIntoView({ block: 'center' })`);
       await sleep(300);
       const sw = await p.eval(`document.querySelector('.pane.focused .notice-switch')?.textContent`);
@@ -36,6 +38,8 @@ run(async () => {
       // cost in the options popover
       await p.click(".pane.focused .opts-btn, .pane.focused .title-menu");
       await sleep(400);
+      // The options load on demand: give a busy machine time for them.
+      await p.waitFor(`document.querySelector('.opt-cost')`, 6000).catch(() => {});
       // Chat length and cost are directly reachable.
       const cost = await p.eval(`document.querySelector('.opt-cost')?.textContent ?? null`);
       if (theme === "dark") check(/\$\d/.test(cost ?? ""), `${label}: session cost shows on the chat length line (${cost})`);

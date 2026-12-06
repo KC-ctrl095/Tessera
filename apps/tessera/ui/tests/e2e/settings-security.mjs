@@ -373,7 +373,7 @@ run(async () => {
     await p.waitFor(`document.querySelector('.usage .kpi')`, 8000);
     await sleep(500);
     const claude = await p.eval(`(() => { const c = [...document.querySelectorAll('.usage-sub')].find(c => /Claude/.test(c.querySelector('.setting-title').textContent)); return c && [...c.querySelectorAll('.usage-plan')].map(b => b.textContent); })()`);
-    check(!!claude && claude.some((x) => /Max 5×/.test(x)) && claude.some((x) => /Max 20×/.test(x)), "a Claude plan through Claude Code: Pro and Max to pick from", claude);
+    check(!!claude && claude.some((x) => /^Max/.test(x)) && claude.some((x) => /^Ultra/.test(x)), "a Claude plan through Claude Code: Pro, Max and Ultra to pick from", claude);
     await p.shot(`${SHOTS}/as-usage-sub-claude-desk-dark.png`);
     await fetch(MOCK + "/__mock/claude-code?state=missing", { method: "POST" });
   }

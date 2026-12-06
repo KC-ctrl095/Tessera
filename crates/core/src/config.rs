@@ -203,8 +203,12 @@ impl Default for ServerConfig {
 #[serde(default)]
 pub struct AgentConfig {
     pub permission: PermissionMode,
-    /// Upper bound on model calls in one turn (a runaway guard, not a budget).
+    /// Steps between progress checks. Explicit helper budgets are separate.
     pub max_steps: u32,
+    /// Outer chat-turn ceiling in progress-check rounds. At least one.
+    pub chat_max_rounds: u32,
+    /// Outer chat-turn time ceiling. Helpers retain their own budgets.
+    pub chat_max_hours: u32,
     /// Seconds before a foreground shell command is moved to the background.
     pub bash_timeout: u64,
     /// Extra server environment names inherited by agent commands and Claude Code.
@@ -252,7 +256,7 @@ pub struct AgentConfig {
     pub repetition_cut: bool,
     /// One note when a final reply says it is about to act but calls nothing.
     pub action_nudge: bool,
-    /// The same failing call is refused after this many tries (min 2).
+    /// Identical-result repeat threshold (min 2). A note comes before refusal.
     pub loop_block_after: u32,
     /// One code file changed this many times with nothing run in between
     /// gets a note (0 = never).
@@ -328,6 +332,8 @@ impl Default for AgentConfig {
         Self {
             permission: PermissionMode::Default,
             max_steps: 250,
+            chat_max_rounds: 25,
+            chat_max_hours: 12,
             bash_timeout: 120,
             pass_env: Vec::new(),
             instructions: None,
@@ -919,6 +925,14 @@ pub struct SubscriptionConfig {
     pub plan: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly_usd: Option<f64>,
+    /// Last plan reported by the account, never a token or account identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_plan: Option<String>,
+    /// Last automatic fee. A different fee in config is a user override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_monthly_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan_changes: Vec<String>,
 }
 
 /// List prices of pay-per-token models when this was written (cache writes
@@ -1633,6 +1647,7 @@ price = { input = 1.0, output = 2.0 }
             SubscriptionConfig {
                 plan: Some("ChatGPT Pro".into()),
                 monthly_usd: Some(200.0),
+                ..Default::default()
             },
         );
         let text = toml::to_string_pretty(&c).unwrap();

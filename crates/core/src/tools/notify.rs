@@ -13,6 +13,7 @@ pub struct Outgoing {
     pub title: String,
     pub body: String,
     pub urgent: bool,
+    pub reason: String,
     /// Unix ms; `None` = now.
     pub at: Option<u64>,
 }
@@ -36,7 +37,7 @@ impl Tool for Notify {
     }
 
     fn description(&self) -> String {
-        "Notify the user, even with Tessera closed. Updates go in a digest. Use urgent only for security incidents, outages lasting minutes, or results the user asked for. No routine progress. `at` sends a reminder later (it always alerts).".into()
+        "Updates stay in the digest. Phone alerts need `reason`: `requested` only if the owner asked to be alerted, or `security` for a real incident. No routine progress or check results. `at` is an owner-requested reminder.".into()
     }
 
     fn schema(&self) -> Value {
@@ -47,6 +48,7 @@ impl Tool for Notify {
                 "body": {"type": "string", "description": "Plain text"},
                 "at": {"type": "string", "description": "e.g. `in 20m`, `15:30`, `tomorrow 9:00`"},
                 "urgent": {"type": "boolean"},
+                "reason": {"type": "string", "enum": ["requested", "security"]},
                 "cancel": {"type": "integer", "description": "Scheduled id to cancel"}
             }
         })
@@ -97,6 +99,7 @@ impl Tool for Notify {
                 title,
                 body,
                 urgent: args["urgent"].as_bool().unwrap_or(false),
+                reason: text("reason"),
                 at,
             };
             match ctx.host.notify(&ctx.session_id, out) {

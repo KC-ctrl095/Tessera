@@ -8,7 +8,7 @@
 //   · tile headers: their buttons, title and address field don't overlap and stay in the header.
 // The chat with long runs of browser steps comes from POST /__mock/steps-chat.
 import path from "node:path";
-import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
+import { SHOTS, check, device, finish, mock, run, signIn, sleep, unfold, wsClient } from "./cdp.mjs";
 
 const OUT = path.join(SHOTS, "visual");
 const SQLITE = "ses_8c1f2a9d4e70"; // "Refactor session store to SQLite": tool cards, diffs, a plan
@@ -193,6 +193,8 @@ run(async () => {
       const S = await ws(p, `return m.openSession('${steps.id}', { pane: m.workspace.focused() })`);
       if (want === "dual") await ws(p, `m.openSession('${SQLITE}', { newPane: true }); m.focusPane('${S}')`); // two tiles side by side
       await sleep(1400);
+      // Its finished turns are folded (batch 31): open them to look at the runs of steps.
+      await unfold(p, `[data-pane-id="${S}"]`);
       await p.waitFor(`document.querySelectorAll('[data-pane-id="${S}"] .steps-row').length >= 2`, 8000).catch(() => {});
       await scrollTo(p, S, ".steps-row");
       await sleep(300);
@@ -298,6 +300,7 @@ run(async () => {
         await shot(p, `tiles-${tag}`);
         await ws(p, `m.openSession('${steps.id}', { pane: m.paneShowing('${HEALTHZ}') })`);
         await sleep(1000);
+        await unfold(p, `[data-pane-id="${await ws(p, `return m.paneShowing('${steps.id}')`)}"]`);
         await scrollTo(p, await ws(p, `return m.paneShowing('${steps.id}')`), ".steps-row");
         await sleep(300);
         await look(p, `${tag} three tiles, steps`, { steps: 1 });

@@ -1,3 +1,4 @@
+import { Dynamic } from "solid-js/web";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
 import type { ContentPart } from "../../proto/ContentPart";
 import type { Delivery } from "../../proto/Delivery";
@@ -356,13 +357,14 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
       }
       case "goal": {
         if (!sid) return needSession();
-        // The goal bar at the top of the chat shows it once set.
+        // The goal bar above the composer shows it once set; alone, /goal opens its view.
         if (args) {
           await setSessionGoal(sid, /^(clear|none|off|-)$/i.test(args) ? "" : args);
           return true;
         }
-        const g = props.session?.info.task?.goal?.trim();
-        toast(g ? { level: "info", title: "Goal", message: g, timeout: 6000 } : { level: "info", message: "No goal yet. Type /goal and what this chat should achieve.", timeout: 4000 });
+        const t = props.session?.info.task;
+        if (t?.goal?.trim() || t?.plan?.length || t?.done_criteria?.length) paneAction(props.paneId, "goal");
+        else toast({ level: "info", message: "No goal yet. Type /goal and what this chat should achieve.", timeout: 4000 });
         return true;
       }
       case "compact":
@@ -457,7 +459,7 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
     }
   };
 
-  const submit = async (forced?: "steer" | "follow_up" | "interrupt", fromVoice = false) => {
+  const submit = async (forced?: "steer" | "follow_up" | "interrupt", fromVoice = false, listening?: boolean) => {
     if (!fromVoice && voice() !== "idle") {
       if (voice() === "listening") voiceHost.finish(false);
       else voiceHost.stop();
@@ -467,7 +469,7 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
     const session = props.session;
     const raw = text();
     const trimmed = raw.trim();
-    if (trimmed.startsWith("/") && !atts().length && !/^\/\S*\//.test(trimmed)) {
+    if (!listening && trimmed.startsWith("/") && !atts().length && !/^\/\S*\//.test(trimmed)) {
       if (await runSlash(trimmed)) {
         setDraft(props.paneId, "", identity);
         return;
@@ -487,9 +489,9 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
     try {
       if (!session) {
         setSending(true);
-        await startChat(props.paneId, content, attachments);
+        await startChat(props.paneId, content, attachments, listening);
       } else {
-        await sendMessage(session.info.id, content, delivery, attachments);
+        await sendMessage(session.info.id, content, delivery, attachments, listening);
       }
     } catch (e) {
       if (!fromVoice) toastError(e, "Message not sent");
@@ -499,10 +501,10 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
     } finally {
       setSending(false);
       // The hero composer is replaced by the docked one after the first send.
-      focusComposer(props.paneId);
+      if (!voiceHost.view().conversation) focusComposer(props.paneId);
     }
   };
-  onCleanup(voiceHost.bindSend(async (words) => { setText(words); await submit("interrupt", true); }));
+  onCleanup(voiceHost.bindSend(async (words, conversation) => { setText(words); await submit("interrupt", true, conversation || undefined); }));
 
   const completeSlash = (c: SlashCommand) => {
     setText(`/${c.name}${c.args ? " " : ""}`);
@@ -795,14 +797,12 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
           )}
         </Show>
         <Show when={voice() !== "idle"}>
-          <div class="voice-status" role="status" aria-live="polite" data-phase={voice()}>
-            <Show when={voiceHost.view().conversation} fallback={<span class="rec-dot" classList={{ quiet: voice() === "sending" }} aria-hidden="true" />}>
-              <Icon name="waveform" size={18} class="voice-mark" />
-            </Show>
-            <span class="voice-label">{voiceHost.view().note || ({ listening: "Listening…", sending: "Sending…", waiting: "Waiting for the answer…", speaking: "Speaking · talk to interrupt", starting: "Starting…", idle: "" })[voice()]}</span>
-            <span class="voice-level" aria-hidden="true"><i style={{ transform: `scaleX(${Math.max(0.04, voiceHost.view().level)})` }} /></span>
-            <button type="button" class="btn btn-sm btn-ghost" aria-label={voiceHost.view().conversation ? "End voice conversation" : "Cancel dictation"} onClick={() => voiceHost.stop()}>{voiceHost.view().conversation ? "End" : "Cancel"}</button>
-          </div>
+          <Show when={voiceHost.status} fallback={<div class="voice-status" data-phase={voice()}>
+            <span class="voice-label" role="status">{voiceHost.view().note}</span>
+            <button type="button" class="btn btn-sm btn-ghost" onClick={voiceHost.stop}>{voiceHost.view().conversation ? "End" : "Cancel"}</button>
+          </div>}>
+            {(Status) => <Dynamic component={Status()} view={voiceHost.view()} stop={voiceHost.stop} interrupt={voiceHost.interrupt} />}
+          </Show>
         </Show>
         <div class="comp-row">
           <Show when={voice() === "idle" && !props.hero}>{attachButton()}</Show>

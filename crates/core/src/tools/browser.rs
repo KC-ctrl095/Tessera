@@ -135,9 +135,12 @@ impl Tool for BrowserTool {
     fn assess(&self, args: &Value, ctx: &ToolCtx) -> Risk {
         let action = opt_str(args, "action").unwrap_or("");
         let mode = ctx.host.permission(&ctx.session_id);
+        // All hosted tabs also guard every request (`browser/network.rs`).
+        // This preflight asks before opening an explicitly private navigation.
         if matches!(action, "open" | "navigate" | "needs_user")
             && let Some(url) = opt_str(args, "url")
             && let Ok(url) = crate::browser::normalize_address(url)
+            && on_a_machine(action, args, ctx)
         {
             let risk = super::web::fetch_risk(&url);
             if risk != Risk::None {
@@ -189,6 +192,7 @@ impl Tool for BrowserTool {
                             Ok(t) => t,
                             Err(e) => return ToolOutput::error(cap(&e)),
                         };
+                    base.network_as_agent(&ctx.session_id, &ctx.call_id);
                     touch(&base);
                     // Its turn's count of Stops on the tab's machine, taken
                     // now: this work stays its turn's whatever starts later.
@@ -231,15 +235,30 @@ impl Tool for BrowserTool {
                         base.ensure_live_on(admitted).await?;
                         // A popup open on the tab is where the action goes.
                         let tab = base.top();
+                        tab.network_as_agent(&ctx.session_id, &ctx.call_id);
                         let _acting = tab.acting().await;
                         // Waited for another action: only under what it was
                         // let through with.
                         if allowed_under.is_none() || policy(ctx) != allowed_under {
                             return Err(POLICY_CHANGED.into());
                         }
-                        let out = act(&action, &tab, &base, &args, ctx).await;
+                        // Approval is tied to the page that was shown, including
+                        // a final recheck under the action lock.
+                        if let Some(expected) = opt_str(&args, "__approved_page_state")
+                            && loop_state(&tab).await.as_deref() != Some(expected)
+                        {
+                            return Err(
+                                "The page changed after approval. Ask again before acting.".into(),
+                            );
+                        }
+                        let out = match act(&action, &tab, &base, &args, ctx).await {
+                            Ok(out) => out,
+                            Err(e) => {
+                                ToolOutput::error(cap(&e)).with_details(details(&tab, &action))
+                            }
+                        };
                         still_on_run(&[&base, &tab])?;
-                        out
+                        Ok(out)
                     })
                     .await;
                     touch(&base);
@@ -259,6 +278,56 @@ impl Tool for BrowserTool {
     }
 }
 
+/// Read only an existing live page. This never brings a suspended browser back
+/// or asks for machine admission, and returns no page text to the caller.
+pub(crate) async fn page_state(args: &Value, ctx: &ToolCtx) -> Option<String> {
+    let browsers = ctx.host.browser()?;
+    let base = browsers
+        .agent_tab(&ctx.session_id, opt_str(args, "tab"), &web_boards(ctx))
+        .ok()?;
+    let tab = base.top();
+    let _acting = tab.acting().await;
+    loop_state(&tab).await
+}
+
+/// A bounded page outline plus scroll/focus state, never the thumbnail or
+/// timing. Only its hash is added to tool metadata. The outline already masks
+/// password and autocomplete-secret values. Extra input state is limited to
+/// length and selection, never its value.
+async fn loop_state(tab: &Tab) -> Option<String> {
+    const STATE: &str = r#"(() => {
+        const nodes = [], walk = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT);
+        for (let e = walk.currentNode; e && nodes.length < 2000; e = walk.nextNode()) nodes.push(e);
+        const visible = nodes.filter(e => {
+            const r = e.getBoundingClientRect();
+            return r.width && r.height && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+        });
+        return JSON.stringify([
+            location.href, document.title, __tsr.snapshot({max:12000}), Math.round(scrollX),
+            nodes.filter(e => e.scrollTop || e.scrollLeft)
+                .map(e => [Math.round(e.scrollLeft), Math.round(e.scrollTop)]),
+            visible.slice(0,500).map(e => [e.tagName, e.getAttribute('aria-selected'), e.getAttribute('aria-current'),
+                Array.prototype.slice.call(e.childNodes,0,64).filter(n => n.nodeType === 3).map(n => (n.textContent || '').slice(0,200)).join('').slice(0,200)]),
+            document.activeElement ? [document.activeElement.tagName, document.activeElement.id,
+                document.activeElement.selectionStart, document.activeElement.selectionEnd,
+                typeof document.activeElement.value === 'string' ? document.activeElement.value.length : null] : null
+        ]);
+    })()"#;
+    let link = tab.link().ok()?;
+    let state = tokio::time::timeout(Duration::from_millis(1500), tab.eval_in(&link, STATE, true))
+        .await
+        .ok()?
+        .ok()?;
+    // The hash is metadata, not a durable digest of page contents. A private
+    // per-process salt also keeps low-entropy form contents out of dictionaries.
+    static SALT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let salted = format!(
+        "{}:{}",
+        SALT.get_or_init(|| crate::util::random_token(32)),
+        state.as_str()?
+    );
+    Some(crate::util::sha256_hex(salted.as_bytes()))
+}
 /// What a browser action is let through under: the chat's mode and its
 /// bot's settings (its access among them). `None` when its bot's settings
 /// can't be read (then nothing is let through on them).
@@ -343,6 +412,23 @@ fn cap(s: &str) -> String {
 }
 
 /// The web view boards (`Url`/`Local`) this agent can see.
+/// Whether this call's page loads in a machine's browser rather than the
+/// server's. Unknown (no browser, no such tab or machine) counts as a machine:
+/// the call fails later anyway, and asking first is the safe side.
+fn on_a_machine(action: &str, args: &Value, ctx: &ToolCtx) -> bool {
+    let Some(browsers) = ctx.host.browser() else {
+        return true;
+    };
+    if action == "open" || (action == "needs_user" && opt_str(args, "tab").is_none()) {
+        return browsers
+            .place(&ctx.session_id, opt_str(args, "on"))
+            .map_or(true, |machine| machine.is_some());
+    }
+    browsers
+        .agent_tab(&ctx.session_id, opt_str(args, "tab"), &web_boards(ctx))
+        .map_or(true, |tab| tab.machine().is_some())
+}
+
 fn web_boards(ctx: &ToolCtx) -> Vec<String> {
     ctx.host
         .board_list(&ctx.session_id)
@@ -446,6 +532,7 @@ async fn open_tab(
         browsers.new_agent_tab(&ctx.session_id, "", host.as_deref())
     })
     .await?;
+    tab.network_as_agent(&ctx.session_id, &ctx.call_id);
     touch(&tab);
     let gone = crate::browser::on_run(admitted, async {
         tab.ensure_live_on(admitted).await?;
@@ -594,6 +681,7 @@ async fn needs_user(
     // What the page is now (the tab is the tile's), as the agent's work: the
     // machine is asked again before its page is brought back.
     let tab = browsers.agent_tab(&ctx.session_id, Some(&board), &web_boards(ctx))?;
+    tab.network_as_agent(&ctx.session_id, &ctx.call_id);
     touch(&tab);
     if ctx.cancel.is_cancelled() {
         return Err("Stopped.".into());
@@ -708,6 +796,28 @@ fn host_of(url: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Mid-action confirmations (forms, passwords and uploads) already hold the
+/// tab action lock. Bind these one-time decisions to the live page too.
+async fn approve_page(ctx: &ToolCtx, tab: &Tab, mut request: Approve) -> Result<(), String> {
+    request.once = true;
+    if ctx.host.permission(&ctx.session_id) == PermissionMode::Auto && !request.always {
+        return ctx.host.approve_reason(request).await;
+    }
+    loop {
+        let state = loop_state(tab)
+            .await
+            .ok_or("The page could not be checked before approval.")?;
+        ctx.host.approve_reason(request.clone()).await?;
+        if let Some(browsers) = ctx.host.browser() {
+            browsers.still_usable(tab, &ctx.session_id)?;
+        }
+        if loop_state(tab).await.as_deref() == Some(&state) {
+            return Ok(());
+        }
+        request.reason = "The page changed while the last approval was open. Please check it again before allowing this action.".into();
+    }
+}
+
 async fn ask(
     ctx: &ToolCtx,
     tab: &Tab,
@@ -716,9 +826,10 @@ async fn ask(
     key: String,
     always: bool,
 ) -> Result<(), String> {
-    let allowed = ctx
-        .host
-        .approve_reason(Approve {
+    approve_page(
+        ctx,
+        tab,
+        Approve {
             session_id: ctx.session_id.clone(),
             call_id: ctx.call_id.clone(),
             tool: "browser".into(),
@@ -729,15 +840,9 @@ async fn ask(
             cancel: ctx.cancel.clone(),
             arguments: serde_json::json!({}),
             once: false,
-        })
-        .await;
-    // A page on a machine: that machine must still allow this chat there
-    // (paused, web views off, a bot's access narrowed while it waited).
-    allowed?;
-    if let Some(b) = ctx.host.browser() {
-        b.still_usable(tab, &ctx.session_id)?;
-    }
-    Ok(())
+        },
+    )
+    .await
 }
 
 const DECLINED: &str =
@@ -1280,6 +1385,9 @@ async fn page_result(
     if !head.is_empty() {
         out.push_str(head);
         out.push('\n');
+    }
+    if tab.state().check {
+        out.push_str("[This page is asking for a human check. Do not click or solve it. Use `needs_user` with this tab and a clear reason so the owner can complete it on the live page, then take a fresh snapshot.]\n");
     }
     let out = match snap {
         Ok(s) => render(tab, s, out, action),

@@ -19,10 +19,11 @@ run(async () => {
       await p.waitFor(`document.querySelector('.sidebar .notes-list').textContent.includes('No notes yet')`);
       await sleep(300);
       check(!requests.some(url => /\/NotesListViews\.tsx/.test(url)), 'empty persisted Notes tab never requests deferred views');
-      check(!await p.eval(`!!document.querySelector('.sidebar .nl-filter')`), 'empty state is rendered cheaply without row/filter controls');
+      // The library's tools (find, Archive, Tidy up; filter chips before batch 31) come with the deferred views.
+      check(!await p.eval(`!!document.querySelector('.sidebar .note-library-tools')`), 'empty state is rendered cheaply without row/filter controls');
       await probe.rpc('save_note', { title: 'Arriving startup note', content: 'Arrives after startup' });
     }
-    await p.waitFor(`document.querySelector('.sidebar .nrow .srow-main') && document.querySelector('.sidebar .nl-filter')`);
+    await p.waitFor(`document.querySelector('.sidebar .nrow .srow-main') && document.querySelector('.sidebar .note-library-tools')`);
     check(requests.some(url => /\/NotesListViews\.tsx/.test(url)), `${initial}: notes present trigger views module request`);
     check(await p.eval(`document.querySelector('.sidebar .nrow').textContent.includes(${JSON.stringify(initial ? 'Initial startup note' : 'Arriving startup note')})`), `${initial}: note rows actually render`);
     check(!p.errors.length, `${initial}: no Notes startup errors`, p.errors);

@@ -9,13 +9,10 @@
         <intent><action android:name="android.speech.RecognitionService" /></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
     </queries>
-    <!-- Keep-alive: a foreground service holds the server connection while
-         work is in progress. remoteMessaging has no daily time limit
-         (dataSync is capped at 6 h a day from Android 15). -->
+    <!-- A bounded foreground connection while a user chat is in progress.
+         remoteMessaging keeps Android 12+ foreground-service rules intact. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
-    <!-- Only for "Stay connected: always"; the user confirms a system dialog. -->
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- The background check for agents' messages survives a restart of
          the phone (a persisted job). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -35,7 +32,7 @@
             android:name="dev.tessera.background.PullJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
-        <!-- The alarm for a scheduled message; not reachable by other apps. -->
+        <!-- Legacy alarm receiver retained only to cancel pre-upgrade alarms. -->
         <receiver
             android:name="dev.tessera.background.WakeReceiver"
             android:exported="false" />

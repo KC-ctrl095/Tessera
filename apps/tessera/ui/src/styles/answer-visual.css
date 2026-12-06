@@ -1,0 +1,48 @@
+.answer-visual {
+  --answer-c1: var(--accent-text);
+  --answer-c2: var(--ok);
+  --answer-c3: var(--warn);
+  --answer-c4: var(--err);
+  --answer-c5: var(--info);
+  --answer-c6: var(--muted);
+}
+.answer-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  align-items: start;
+  gap: 10px;
+}
+.answer-stat {
+  --tone: var(--accent-text);
+  padding: 14px 16px;
+  border: var(--hair) solid var(--hairline);
+  border-radius: var(--r-xl);
+  background: var(--raised);
+  min-width: 0;
+  line-height: 1.45;
+}
+.answer-stat.good { --tone: var(--ok); }
+.answer-stat.warn { --tone: var(--warn); }
+.answer-stat.bad { --tone: var(--err); }
+.answer-label, .answer-captions { color: var(--muted); font-size: .88em; }
+.answer-value { color: var(--tone); font-size: 1.65em; font-weight: 600; font-variant-numeric: tabular-nums; }
+.answer-stat.neutral .answer-value { color: var(--text); }
+.answer-value small { font-size: .55em; color: var(--muted); font-weight: 500; }
+.answer-meter { position: relative; height: 9px; overflow: hidden; border-radius: var(--r-pill); background: var(--sunken); margin-top: 7px; }
+.answer-meter div { height: 100%; border-radius: inherit; background: var(--tone); }
+.answer-meter i { position: absolute; inset-block: 0; width: var(--hair); background: var(--text); }
+.answer-captions, .answer-chart-title { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.answer-captions, .answer-note { margin-top: 6px; }
+.answer-captions span:last-child { color: var(--tone); text-align: right; }
+.answer-chart-title span { color: var(--muted); font-size: .88em; }
+.answer-plot { max-height: 280px; overflow: auto; touch-action: pan-x pan-y; }
+.answer-axis-layout { display: flex; }
+.answer-axis-layout > svg { display: block; flex: none; }
+.answer-axis-layout > .answer-drawing { flex: 1; min-width: 0; overflow: visible; }
+.answer-plot text { fill: var(--muted); font-size: 13px; }
+.answer-plot line { stroke: var(--hairline); stroke-width: var(--hair); vector-effect: non-scaling-stroke; }
+.answer-donut { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
+.answer-donut svg { width: min(160px, 100%); display: block; }
+.answer-parts, .answer-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); font-size: .85em; }
+.answer-parts { flex: 1 1 130px; }
+.answer-parts i, .answer-legend i { display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: var(--r-xs); }

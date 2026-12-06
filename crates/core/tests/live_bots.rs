@@ -62,6 +62,7 @@ async fn bot(
 async fn run(e: &Engine, sid: &str, text: &str) -> Vec<Entry> {
     e.handle(
         Request::Send {
+            voice: None,
             session_id: sid.into(),
             content: vec![ContentPart::text(text)],
             delivery: Delivery::Auto,

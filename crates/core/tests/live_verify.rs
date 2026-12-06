@@ -54,6 +54,7 @@ async fn turn(e: &Engine, cwd: &std::path::Path, text: &str) -> Vec<Entry> {
     .unwrap();
     e.handle(
         Request::Send {
+            voice: None,
             session_id: s.id.clone(),
             content: vec![ContentPart::text(text)],
             delivery: Delivery::Auto,

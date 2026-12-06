@@ -16,6 +16,8 @@ import "./styles/markdown.css";
 // notes.css, ask.css, cheatsheet.css, tour.css).
 import "./styles/bots.css";
 import "./styles/boards.css";
+// Whole-finger targets on touch screens, after the rest (touch.css says why).
+import "./styles/touch.css";
 import "./lib/prefs";
 import "./lib/mosaicSync";
 import { App } from "./App";

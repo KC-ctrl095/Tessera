@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import {spawn} from 'node:child_process';
 const [mode,bin,spki,marker,...args]=process.argv.slice(2);
 const chrome=spawn(bin,[`--ignore-certificate-errors-spki-list=${spki}`,...args],{stdio:['ignore','ignore','inherit','pipe','pipe']});
-const popup=new Set(), ids=new Map();
+const popup=new Set(), ids=new Map(), fetches=new Map();
 function frames(stream,consume){let b=Buffer.alloc(0);stream.on('data',c=>{b=Buffer.concat([b,c]);let i;while((i=b.indexOf(0))>=0){const v=JSON.parse(b.subarray(0,i));b=b.subarray(i+1);consume(v)}})}
 const input=fs.createReadStream(null,{fd:3,autoClose:false});
 const output=fs.createWriteStream(null,{fd:4,autoClose:false});
@@ -20,10 +20,14 @@ frames(input,v=>{
  }
  if(popup.has(v.sessionId)) {
    const guard=v.method==='Page.addScriptToEvaluateOnNewDocument'&&v.params?.source?.includes('__tsrNoKeys');
+   // Setup enables Fetch twice: first to hold the network, then for the
+   // page's own request checks (both match every URL).
    const fetch=v.method==='Fetch.enable';
+   const nth=fetch?(fetches.get(v.sessionId)??0)+1:0;
+   if(fetch)fetches.set(v.sessionId,nth);
    if(guard&&mode==='guard-error'){v.params.source=123;fs.writeFileSync(marker,'guard-error');}
    if(guard&&mode==='guard-id'){ids.set(v.id,'guard-id');}
-   if(fetch&&((mode==='fetch-error'&&v.params?.patterns?.[0]?.urlPattern!=='*')||(mode==='network-hold-error'&&v.params?.patterns?.[0]?.urlPattern==='*'))){v.params.patterns='invalid';fs.writeFileSync(marker,mode);}
+   if(fetch&&((mode==='fetch-error'&&nth===2)||(mode==='network-hold-error'&&nth===1))){v.params.patterns='invalid';fs.writeFileSync(marker,mode);}
  }
  chrome.stdio[3].write(JSON.stringify(v)+'\0');
 });

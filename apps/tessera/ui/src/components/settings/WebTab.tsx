@@ -39,6 +39,7 @@ interface BrowserInfo {
   /** How sharp pictures are while pages move. */
   quality?: BrowserQuality;
   /** Sharp frames a second the server draws (measured; 60 = fast). */
+  private_sites?: string[];
   speed?: number | null;
 }
 type BrowserQuality = "auto" | "sharp" | "smooth";
@@ -58,7 +59,9 @@ export function BrowserCard() {
     }
   });
   const [busy, setBusy] = createSignal(false);
-  const set = async (params: { enabled?: boolean; headless?: boolean; quality?: BrowserQuality }) => {
+  const [privateSites, setPrivateSites] = createSignal("");
+  createEffect(() => setPrivateSites((info()?.private_sites ?? []).join("\n")));
+  const set = async (params: { enabled?: boolean; headless?: boolean; quality?: BrowserQuality; private_sites?: string[] }) => {
     setBusy(true);
     try {
       mutate(await call<BrowserInfo>({ method: "set_browser", params } as never));
@@ -76,6 +79,10 @@ export function BrowserCard() {
       {(b) => (
         <Card>
           <div class="setting-title">Web view browser</div>
+          <Row col title="Private sites agents may open" help="Other local or private addresses ask first. Each line allows one exact site, including its port, for all chats. Public pages still cannot send requests to these sites in the background.">
+            <textarea class="input" aria-label="Allowed private sites" rows={3} value={privateSites()} placeholder="http://localhost:3000" disabled={busy()} onInput={(e) => setPrivateSites(e.currentTarget.value)} />
+            <button type="button" class="btn" style={{ "min-height": "44px" }} disabled={busy() || privateSites() === (b().private_sites ?? []).join("\n")} onClick={() => void set({ private_sites: privateSites().split("\n").map((s) => s.trim()).filter(Boolean) })}>Save sites</button>
+          </Row>
           <Show when={b().enabled === false || b().low_memory}>
             <Row
               title="Web views on this server"

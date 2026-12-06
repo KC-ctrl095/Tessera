@@ -76,6 +76,7 @@ async fn a_local_model_sees_new_errors_after_edits_and_renames_with_lsp() {
     engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text(TASK)],
                 delivery: Delivery::Auto,

@@ -100,7 +100,7 @@ h4 {
 .ledger-title,
 .tool-sec-head,
 .launcher-sec h3,
-.md th,
+.md:not(.md-answer) th,
 .private-badge,
 .ov-private {
   font-family: var(--display);
@@ -486,7 +486,7 @@ kbd {
 .sq-unknown,
 .sq-plan-pending {
   background: transparent;
-  box-shadow: inset 0 0 0 1px var(--faint);
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
 }
 .sq-plan-in_progress {
   background: var(--accent);

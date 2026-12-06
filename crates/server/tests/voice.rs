@@ -5,13 +5,13 @@
 ))]
 use base64::Engine as _;
 use std::{collections::BTreeMap, os::unix::fs::PermissionsExt, time::Duration};
-use tessera_client::{Client, ServerConfig};
+use tessera_client::{Client, ClientEvent, ServerConfig};
 use tessera_core::{
     Engine,
     config::Paths,
     voice::{catalog, wav},
 };
-use tessera_proto::{Request, ServerInfo};
+use tessera_proto::{Event, Request, ServerInfo, VoiceConfig};
 
 async fn wait_for(mut predicate: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -21,6 +21,70 @@ async fn wait_for(mut predicate: impl FnMut() -> bool) {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn voice_route_changes_reach_a_second_paired_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(Paths::at(dir.path()), Default::default())
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = tessera_server::router(engine.clone(), None).unwrap();
+    let server =
+        tokio::spawn(async move { tessera_server::serve_on(listener, app).await.unwrap() });
+    let pair = |name: &'static str| async {
+        let (code, _) = engine.store().create_pairing_code(60_000).unwrap();
+        let (_, grant) =
+            tessera_client::pair(std::slice::from_ref(&url), &BTreeMap::new(), &code, name)
+                .await
+                .unwrap();
+        let client = Client::connect(ServerConfig {
+            endpoints: vec![url.clone()],
+            headers: BTreeMap::new(),
+            token: grant.token,
+            server_key: grant.server_key,
+        });
+        client.wait_connected(Duration::from_secs(5)).await.unwrap();
+        client
+    };
+    let caller = pair("Voice settings fixture").await;
+    let listener = pair("Voice microphone fixture").await;
+    let mut events = listener.subscribe();
+    listener.call(Request::GetVoice).await.unwrap();
+    let mut config: VoiceConfig =
+        serde_json::from_value(caller.call(Request::GetVoice).await.unwrap()).unwrap();
+    for target in ["server", "off"] {
+        config.engine = target.into();
+        caller
+            .call(Request::SaveVoice {
+                config: config.clone(),
+                api_key: None,
+            })
+            .await
+            .unwrap();
+        let (engine, voice, changed) = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let ClientEvent::Event(Event::VoiceChanged {
+                    engine,
+                    voice,
+                    route_changed,
+                }) = events.recv().await.unwrap()
+                {
+                    break (engine, voice, route_changed);
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(engine, target);
+        assert!(changed);
+        if target == "off" {
+            assert!(!voice);
+        }
+    }
+    server.abort();
 }
 
 #[tokio::test]

@@ -81,7 +81,26 @@ async fn native27_tools_and_context_measurement() {
             deferred.push(t.clone());
         }
     }
-    assert_eq!(eager.len(), 4);
+    let eager_names: Vec<&str> = eager.iter().filter_map(|t| t["name"].as_str()).collect();
+    for name in [
+        "bash",
+        "read",
+        "edit",
+        "write",
+        "grep",
+        "glob",
+        "note",
+        "whiteboard",
+        "memory",
+        "notify",
+    ] {
+        assert_eq!(
+            eager_names.contains(&name),
+            tools.iter().any(|t| t.name == name),
+            "{name}"
+        );
+    }
+    assert!(eager.len() >= 6 && eager.len() <= 10);
     let name_bytes: usize = tools.iter().map(|t| t.name.len()).sum();
     let description_bytes: usize = tools.iter().map(|t| t.description.len()).sum();
     let schema_bytes: usize = tools
@@ -148,6 +167,22 @@ async fn native27_tools_and_context_measurement() {
                 .retain(|v| v != "upload");
         } else if t.name == "notify" {
             t.description = "Notify the user on their phone and computers, even with Tessera closed (tapping opens this chat). For what they asked to be told about, or a result they're waiting for; not progress. `at` sends it later. Recurring: `schedule` a job that calls notify.".into();
+            t.parameters["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("reason");
+        } else if t.name == "note" {
+            t.description = "The user's notes: markdown documents they keep. `list`, `read`, `create` \
+                (`title`, `content`), `edit` (exact `find` → `replace`), `update` (`content` replaces: pass the `version` \
+                you read; or `append`), `image` (a picture file at `path` added to note `id`, or kept for you to place). \
+                `show: true` opens it on screen, only if asked. Notes link to each other with [[Title]]; their pictures are \
+                `![alt](assets/<name>)`, keep those as they are. Write one when asked or clearly worth keeping.".into();
+        } else if t.name == "whiteboard" {
+            t.description = "Visuals the user asked for. `show` one of: `html` (self-contained, no network; see `docs whiteboards`), \
+                `markdown`, `image_path`, `url`, `local_port` (a web app here): a card in the chat; `open: true` also \
+                opens a tile, only if asked. `id` updates it. `ask` waits for a `signature` (PNG), `text`, `choice` or \
+                `confirm`. `read`/`look` (`id`/`title`, else latest): its content, or the user's screen of it (also \
+                pages they opened); `list` shows all.".into();
         }
         // Per-helper Daybreak Blue came later.
         if let Some(p) = t
@@ -158,14 +193,22 @@ async fn native27_tools_and_context_measurement() {
             p.remove("daybreak");
         }
     }
-    let cc::Rpc::Reply(review_reply) =
+    let cc::Rpc::Reply(mut review_reply) =
         cc::mcp_request(&json!({"id":1,"method":"tools/list"}), &review_before)
     else {
         panic!()
     };
+    // The baseline eagerly loaded a different set of tools.
+    for tool in review_reply["result"]["tools"].as_array_mut().unwrap() {
+        let old_eager = matches!(
+            tool["name"].as_str(),
+            Some("note" | "whiteboard" | "memory" | "notify")
+        );
+        tool["_meta"]["anthropic/alwaysLoad"] = json!(old_eager);
+    }
     let review_bytes = serde_json::to_vec(&review_reply).unwrap().len();
     assert_eq!(
-        review_bytes, 18160,
+        review_bytes, 18200,
         "2838c49 tools/list reconstruction: {review_reply}"
     );
     assert!(serde_json::to_vec(&reply).unwrap().len() < review_bytes);
@@ -232,7 +275,7 @@ async fn native27_tools_and_context_measurement() {
         nudge.len()
     );
     println!(
-        "native27 bytes: context={} bare_context={} tools={} names={} descriptions={} schemas={} tools_list={} eager_4={} deferred_{}={}",
+        "native27 bytes: context={} bare_context={} tools={} names={} descriptions={} schemas={} tools_list={} eager={} deferred_{}={}",
         ctx.len(),
         cc::context(&[], None, &[]).len(),
         tools.len(),
@@ -291,6 +334,7 @@ async fn native27_non_main_direct_mcp_never_creates_helpers() {
                 tools,
                 done: Default::default(),
                 cancel: CancellationToken::new(),
+                pending: Default::default(),
             });
             let mut args = json!({"tasks":[{"name":"must not exist", "prompt":"Read only", "readonly":true, "model":"fixture/model"}], "wait":true});
             if name == "agents" {
@@ -352,6 +396,7 @@ fn test_turn(engine: &Engine, rt: &Rt) -> Turn {
         tools: engine.0.claude_bridge_tools(&st),
         done: Default::default(),
         cancel: CancellationToken::new(),
+        pending: Default::default(),
     });
     t
 }

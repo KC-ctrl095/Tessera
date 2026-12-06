@@ -6,44 +6,44 @@ import type { NotificationLevel } from "./NotificationLevel";
  * Settings. Devices that take notifications show it as a system
  * notification; tapping it opens `session_id`.
  */
-export type UserNotification = { id: number, title: string, body: string, session_id?: string, 
+export type UserNotification = { id: number, title: string, body: string, session_id?: string,
 /**
  * Who sent it: a bot's name or the chat's title (plain text).
  */
-from: string, 
+from: string,
 /**
  * Shown like an approval (heads-up, sound) instead of a task update.
  */
-urgent: boolean, created_at: number, 
+urgent: boolean, created_at: number,
 /**
  * When it is (or was) delivered.
  */
-due_at: number, 
+due_at: number,
 /**
  * Delivered; false while it waits for `due_at`.
  */
-sent: boolean, 
+sent: boolean,
 /**
  * Opened (or its chat was) on some device.
  */
-seen: boolean, 
+seen: boolean,
 /**
  * What it is about: empty for an agent's message (`notify`);
  * `finished` or `error` (long work in a chat), `job` (a scheduled
  * task's run), `approval`, `helper`, `machine`, `system`. Clients
  * treat values they don't know as a message.
  */
-kind?: string, 
+kind?: string,
 /**
  * Kept for the notification center only: never shown as a system
  * notification (a routine scheduled run, an approval answered…).
  */
-quiet?: boolean, 
+quiet?: boolean,
 /**
  * Private chat: OS consumers must redact title, body and sender,
  * regardless of previews, kind or local session hydration.
  */
-private?: boolean, 
+private?: boolean,
 /**
  * Stable notification replacement key for a scheduled job across runs.
  */
@@ -51,4 +51,8 @@ source_key?: string, level?: NotificationLevel,
 /**
  * bot, chat, job, helper, system or external.
  */
-source?: string, reason?: string, repeat_count?: number, grouped_into?: number, };
+source?: string, reason?: string,
+/**
+ * requested or security, explicitly supplied by the sender. Urgent alone does not page.
+ */
+alert_reason?: string, repeat_count?: number, grouped_into?: number, };

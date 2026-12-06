@@ -117,9 +117,11 @@ itself. See [Use your Claude plan](CLAUDE_CODE.md).
   disclosure (compatible with Claude Code and Hermes skill folders), and a
   background reviewer that curates memory and skills. It runs every few
   turns, when a chat goes quiet, and before anything is summarised away, so
-  it learns from everyday use. It saves what it saw rather than guesses, and
-  makes skills only of verified, multi-step procedures likely to recur (never
-  for simple tasks, one-offs or single facts, and never by asking you),
+  it learns from everyday use. It saves what it saw rather than guesses. It
+  makes a skill from real work when you ask for one there (tool output can
+  carry text from outside, which mustn't turn into instructions by itself),
+  only of verified, multi-step procedures likely to recur (never for simple
+  tasks, one-offs or single facts),
   updating existing ones first; Tessera refuses a new skill that is too thin,
   a near-duplicate or past 30. Skills can be deleted in Settings → Memory &
   skills. Everything is bounded (profile 2k characters, notes 4k, skills
@@ -141,7 +143,11 @@ itself. See [Use your Claude plan](CLAUDE_CODE.md).
 - **Steer, queue, rewind.** Messages you send while the agent works wait in a
   queue you can edit; `/steer` (or "Steer") reaches it at its next step,
   "Send now" stops it and sends the message at once, and `/goal` pins what the chat is for through every compaction. The agent
-  checks the goal's done-when criteria before it says it's finished. Rewind a
+  checks the goal's done-when criteria before it says it's finished. The bar
+  above the message box shows the goal, the step in progress and how many are
+  done; press it for the whole plan and which checks were verified. Once a
+  turn is done, its steps fold into one line ("Worked for 3m · 46 steps")
+  above the answer; press the line to see them all. Rewind a
   chat to any earlier message, putting back the files it changed; the full
   history is kept as a copy.
 - **Whiteboards.** Agents show you things in the chat, and in a tile beside
@@ -296,7 +302,7 @@ The tile keys in the apps:
 | All mosaics at a glance | Ctrl+Tab or Alt+\` (phone: "All" in the tile overview) |
 | Keep a mosaic on this device only | Right-click or long-press a mosaic → Only on this device |
 | Show a page, image or notes beside the chat | Tile options → Show beside this chat, or `/show` |
-| Goal for the chat | `/goal <text>` (`/goal clear`) |
+| Goal for the chat | `/goal <text>` (`/goal` alone shows where it stands, `/goal clear` removes it) |
 | Fast mode (OpenAI models) | `/fast`, or the tile's ⋯ → More |
 | Daybreak Blue, when OpenAI grants access | Chat options → Daybreak Blue |
 | Model for memory & learning | Settings → Models → More |
@@ -569,11 +575,35 @@ defer = true                             # its tools wait until first used (unse
 Settings → Usage shows tokens and cost by model,
 kind and day. Each request has two prices: what it was **billed** per token
 (API keys) and its **API price**, what it would cost on a pay-per-token API.
-For a plan (ChatGPT sign-in, Claude Pro/Max through your own Claude Code),
-enter the plan and its monthly fee to compare it with the API price of what
-you used: the apps' **API prices** view shows what everything costs (or
-would cost) per token, **Subscription** what you pay (each plan's fee spread
-over the period, plus anything billed per token) and what each plan saved.
+For a plan (ChatGPT sign-in or Claude Pro, Max or Ultra through your own Claude
+Code), Tessera follows the plan reported by the account. Opening Usage checks
+again at most once per account every 10 minutes, shared across your devices.
+ChatGPT plans are also checked in the background every 15 minutes, Claude plans
+while you use Claude (Tessera runs `claude` only when something asks). Failed checks keep the last
+known plan. Upgrades and downgrades add dated notes and set the new plan's
+monthly list price. A custom monthly fee you entered is kept while the plan
+stays the same. A plan change makes ChatGPT refuse the old sign-in token before
+it expires; Tessera renews it by itself, so the new plan and its models appear
+without signing in again. Only a sign-in ChatGPT no longer accepts at all shows
+as signed out, with **Sign in** on its card.
+The apps' **API prices** view shows what everything costs (or would cost)
+per token. **Subscription** shows what you pay, with each plan's fee spread
+over the period plus anything billed per token, and what each plan saved.
+
+Claude's monthly list prices are Pro $20, [Max](https://support.claude.com/en/articles/11049741-what-is-the-max-plan) $100
+and [Ultra](https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan) $200. The older
+Max 5x and Max 20x names now mean Max and Ultra. Verified Ultra accounts have
+no rolling 5-hour limit, but keep weekly limits. New Ultra accounts can still
+have a temporary 5-hour limit until Anthropic verifies them automatically.
+Usage shows only windows the provider actually reports. A full report replaces
+the previous windows (a 5-hour window it no longer lists goes away), and windows
+disappear after their reset time unless reported again. A missing bar alone is not a promise of unlimited use. Tessera does not
+infer account verification from the plan name or from expired numbers.
+
+ChatGPT's check uses the read-only account usage endpoint used by the
+[open-source Codex CLI](https://github.com/openai/codex/blob/main/codex-rs/backend-client/src/client/rate_limit_resets.rs).
+Claude is checked only through its own documented `claude auth status`
+command. No Claude chat is sent just to check a plan or limits.
 Local models are free. Prices (US dollars per million tokens) come
 from your own settings, then a built-in list of current Claude and OpenAI
 API prices, then the public [models.dev](https://models.dev) catalog

@@ -1512,6 +1512,7 @@ async fn late_bot_admission_captures_the_final_attempt_not_the_first_success() {
             h.engine
                 .handle(
                     Request::Send {
+                        voice: None,
                         session_id: dm.clone(),
                         content: vec![ContentPart::text("Late admitted continuation.")],
                         delivery: Delivery::FollowUp,

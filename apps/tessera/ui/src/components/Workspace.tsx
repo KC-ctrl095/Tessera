@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, batch, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Suspense, Switch, batch, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
 import { dropHint, hitTestAt, MOVE_LABEL, SNAP_LABEL, snapRegionAt, ZONE_LABEL, type DropHint } from "../lib/dnd";
 import { liveDrag, pointerDrag, pokeDrag, type Landing } from "../lib/drag";
 import { requestClosePane } from "../lib/actions";
@@ -32,9 +32,11 @@ import { AssistTile } from "./board/AssistTile";
 import { WebViewSlot } from "./board/WebViewSlot";
 import { paneCard } from "./paneCard";
 import { Icon, Tessellate } from "./icons";
-import { Launcher } from "./Launcher";
+import { TopBar } from "./TopBar";
 import { PaneContext } from "./PaneContext";
 import { onDemand } from "../lib/onDemand";
+/** The empty mosaic's launcher: only when a mosaic has no tiles. */
+const Launcher = lazy(() => import("./Launcher").then((m) => ({ default: m.Launcher })));
 
 /** A note tile (and its styles): loaded with the first note shown, or soon after start when there are notes. */
 export const noteTile = onDemand(() => import("./notes/NoteTile"));
@@ -44,9 +46,10 @@ const TerminalTile = lazy(() => import("./terminal/TerminalTile").then((m) => ({
 
 const MIN_PANE_PX = 240;
 const TABS_H = 34;
+
 const EPS = 1e-4;
 
-export function Workspace() {
+export function Workspace(props: { drawer: boolean }) {
   let area!: HTMLDivElement;
   const size = workspace.areaSize;
   const paneIds = createMemo(() => Object.keys(workspace.panes), undefined, {
@@ -263,6 +266,7 @@ export function Workspace() {
     const i = order().indexOf(id);
     const g = mode() === "dual" && visibleCount() > 1 ? gap() / 2 : 0;
     const outer = mode() === "dual" ? gap() : 0;
+
     const x = rowLeft(i) * 100;
     const w = rowFrac(i) * 100;
     return {
@@ -680,7 +684,14 @@ export function Workspace() {
   // Only phones need the drawer button in a tile header (elsewhere the top bar has one).
   const menuPane = () => (mode() === "mobile" ? order()[start()] ?? null : null);
 
-  return (
+  // Both layouts read the same carousel window. On the Fold its position belongs in the bar,
+  // not in another row above the tiles. A phone has no bar.
+  const pages = () => count() > visibleCount() && (
+    <div class="ws-dots" role="img" aria-label={mode() === "dual" ? `Tiles ${start() + 1} and ${start() + 2} of ${count()}` : `Tile ${start() + 1} of ${count()}`}>
+      <For each={order()}>{(_, i) => <i classList={{ on: i() >= start() && i() < start() + visibleCount() }} />}</For>
+    </div>
+  );
+  const tiles = (
     <div
       ref={area}
       class="workspace"
@@ -774,7 +785,9 @@ export function Workspace() {
       </div>
 
       <Show when={!count()}>
-        <Launcher />
+        <Suspense>
+          <Launcher />
+        </Suspense>
       </Show>
 
       <Show when={tiled() && multi() && !workspace.maximized() && !monocle()}>
@@ -783,21 +796,7 @@ export function Workspace() {
         </For>
       </Show>
 
-      {/* Where you are among the pages: one row for the whole workspace, at the top edge (in the
-          grout on a foldable), so it never sits on a tile's title. */}
-      <Show when={!tiled() && count() > visibleCount()}>
-        <div
-          class="ws-dots"
-          role="img"
-          aria-label={
-            visibleCount() > 1
-              ? `Tiles ${start() + 1} and ${start() + 2} of ${count()}`
-              : `Tile ${start() + 1} of ${count()}`
-          }
-        >
-          <For each={order()}>{(_, i) => <i classList={{ on: i() >= start() && i() < start() + visibleCount() }} />}</For>
-        </div>
-      </Show>
+      {mode() === "mobile" && pages()}
 
       {/* A carried tile resting at a side: the next page is that way. */}
       <Show when={liveDrag() && edgeSide()}>
@@ -813,6 +812,7 @@ export function Workspace() {
 
     </div>
   );
+  return <><Show when={mode() !== "mobile"}><TopBar drawer={props.drawer}>{pages()}</TopBar></Show>{tiles}</>;
 }
 
 const ZONE_GAP = 4;

@@ -3,6 +3,8 @@ import { createEffect, createRoot, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { PermissionMode } from "../proto/PermissionMode";
 import { lsGet, lsSet, touchUi } from "./util";
+import { isDesktopApp, setSeeThrough, windowEffects } from "./native";
+import { fileWindowToken } from "./fileWindow";
 
 export type ThemePref = "dark" | "light" | "system";
 export type Density = "comfortable" | "compact";
@@ -63,7 +65,7 @@ export const MATERIALS: Material[] = [
 export const materialOf = (id: string) => MATERIALS.find((m) => m.id === id) ?? MATERIALS[0];
 
 const DEFAULTS: Prefs = {
-  v: 3,
+  v: 5,
   theme: "dark",
   accent: "smalti",
   fontSize: 14,
@@ -94,6 +96,14 @@ function load(): Prefs {
     if (!saved.fontSize || saved.fontSize === 15) p.fontSize = DEFAULTS.fontSize;
     p.v = 3;
   }
+  // v4 (the glass looks) turned the default gold into "From background", which followed a wallpaper.
+  // There are no wallpapers now: that choice is gold again, and the background setting is gone.
+  // A colour chosen on purpose stays.
+  if (p.v < 5) {
+    if (p.accent === "wall") p.accent = "smalti";
+    delete (p as unknown as Record<string, unknown>).background;
+    p.v = 5;
+  }
   // Any accent from before Tesserae (a hex colour such as the old teal
   // #2dd4bf) becomes smalti gold.
   if (typeof p.accent !== "string" || !MATERIALS.some((m) => m.id === p.accent)) p.accent = DEFAULTS.accent;
@@ -106,6 +116,16 @@ function load(): Prefs {
 }
 
 export const [prefs, setPrefs] = createStore<Prefs>(load());
+
+// The glass looks' See through left a desktop app's window transparent until it was switched off
+// in Appearance, which no longer offers it: switch it off once, after first paint. Elsewhere (no
+// such native command) this does nothing.
+// A file's own window is not the main app and leaves the window alone.
+if (isDesktopApp && !fileWindowToken()) {
+  requestAnimationFrame(() => setTimeout(function opaqueWindow() {
+    void windowEffects().then((w) => (w?.on ? setSeeThrough(false) : null)).catch(() => {});
+  }, 0));
+}
 
 const systemLight = matchMedia("(prefers-color-scheme: light)");
 const [sysLight, setSysLight] = createSignal(systemLight.matches);
@@ -139,6 +159,18 @@ const applyTouch = () => document.documentElement.toggleAttribute("data-touch", 
 applyTouch();
 coarse.addEventListener("change", applyTouch);
 
+// Hairlines in whole device pixels (`--hair`, tokens.css): on a screen that scales by a fraction
+// (2.625 on many phones, 1.25 on Windows at 125 %) a 1 px line covers 2.6 or 1.25 pixels and blurs
+// at one edge. Borders are already rounded down this way; drawn lines (box-shadow) follow here.
+const applyHair = () => {
+  const d = window.devicePixelRatio || 1;
+  const hair = d > 1 && d % 1 ? Math.floor(d) / d : 1;
+  document.documentElement.style.setProperty("--hair", `${+hair.toFixed(4)}px`);
+  // A window moved to another screen, or zoomed: once per change of scale.
+  matchMedia(`(resolution: ${d}dppx)`).addEventListener("change", applyHair, { once: true });
+};
+applyHair();
+
 createRoot(() => {
   createEffect(() => {
     const root = document.documentElement;
@@ -147,7 +179,6 @@ createRoot(() => {
     root.dataset.theme = theme;
     root.dataset.density = prefs.density;
     const m = materialOf(prefs.accent);
-    root.dataset.material = m.id;
     const rgb = hexToRgb(light ? m.light : m.dark);
     // Text in the accent: a touch brighter on stone, a touch deeper on travertine.
     const text = light ? mix(rgb, [0, 0, 0], 0.08) : mix(rgb, [255, 255, 255], 0.1);

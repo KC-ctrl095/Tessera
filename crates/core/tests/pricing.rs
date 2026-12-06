@@ -201,6 +201,7 @@ id = "qwen"
     let _: Value = call(
         &engine,
         Request::Send {
+            voice: None,
             session_id: s.id.clone(),
             content: vec![ContentPart::text("hi")],
             delivery: Delivery::Auto,
@@ -441,4 +442,123 @@ async fn without_the_catalog_unknown_prices_are_listed() {
     }
     // Turned off: never asked.
     assert_eq!(fake.catalog_hits.load(Ordering::SeqCst), 0);
+}
+
+/// A fresh account usage reply must override a still-valid token's older plan.
+#[tokio::test]
+async fn usage_recheck_follows_upgrade_and_downgrade_and_preserves_a_custom_fee() {
+    let plan = Arc::new(Mutex::new("plus".to_string()));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/backend-api/wham/usage",
+        get({
+            let (plan, hits) = (plan.clone(), hits.clone());
+            move || {
+                let (plan, hits) = (plan.clone(), hits.clone());
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(json!({"plan_type":plan.lock().clone(), "rate_limit":{
+                        "secondary_window":{"limit_window_seconds":604800, "used_percent":20,
+                            "reset_at":4_000_000_000u64}
+                    }}))
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/backend-api/codex",
+        listener.local_addr().unwrap()
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!(
+            r#"
+[pricing]
+catalog = false
+[[provider]]
+id = "openai-codex"
+kind = "openai_codex"
+base_url = "{url}"
+discover = false
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("auth.json"),
+        json!({"providers":{"openai-codex":{
+            "type":"oauth", "access":"fixture-valid-access", "refresh":"fixture-refresh",
+            "expires":u64::MAX
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let engine = Engine::open(Paths::at(dir.path()), EngineOptions { scheduler: false })
+        .await
+        .unwrap();
+    async fn wait_plan(engine: &Engine, want: &str) -> SubscriptionInfo {
+        for _ in 0..100 {
+            let r = usage(engine).await;
+            if let Some(sub) = r
+                .subscriptions
+                .into_iter()
+                .find(|s| s.plan.as_deref() == Some(want))
+            {
+                return sub;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("account plan was not rechecked");
+    }
+    async fn expire() {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(600)).await;
+        tokio::time::resume();
+    }
+    let first = wait_plan(&engine, "Plus").await;
+    assert_eq!(first.monthly_usd, Some(20.0));
+    assert_eq!(first.limits.len(), 1);
+    assert_eq!(first.limits[0].window, "weekly");
+    *plan.lock() = "pro".into();
+    assert_eq!(
+        usage(&engine).await.subscriptions[0].plan.as_deref(),
+        Some("Plus")
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "Usage is throttled while the token is valid"
+    );
+    expire().await;
+    let upgraded = wait_plan(&engine, "Pro 200").await;
+    assert_eq!(upgraded.monthly_usd, Some(200.0));
+    assert!(upgraded.plan_changes[0].contains("from Plus to Pro 200 on"));
+    *plan.lock() = "plus".into();
+    expire().await;
+    let downgraded = wait_plan(&engine, "Plus").await;
+    assert_eq!(downgraded.monthly_usd, Some(20.0));
+    assert!(downgraded.plan_changes[1].contains("from Pro 200 to Plus on"));
+    let _: Value = call(
+        &engine,
+        Request::SetSubscription {
+            provider: "openai-codex".into(),
+            plan: Some("Plus".into()),
+            monthly_usd: Some(12.0),
+        },
+    )
+    .await;
+    *plan.lock() = "pro".into();
+    expire().await;
+    // A fee chosen for Plus says nothing about Pro: the new plan's list price.
+    let custom = wait_plan(&engine, "Pro 200").await;
+    assert_eq!(custom.monthly_usd, Some(200.0));
+    assert_eq!(custom.plan_changes.len(), 3);
+    assert_eq!(hits.load(Ordering::SeqCst), 4);
+    let saved = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(!saved.contains("fixture-valid-access"));
+    assert!(!saved.contains("fixture-refresh"));
+    server.abort();
 }

@@ -101,6 +101,7 @@
   border-radius: 0.5px;
   background: var(--accent);
 }
+.md.streaming > .answer-visual:last-child::after,
 .md.streaming > .code-block:last-child::after,
 .md.streaming > .table-wrap:last-child::after,
 .md.streaming > ul:last-child::after,
@@ -111,7 +112,7 @@
 .table-wrap {
   overflow-x: auto;
   margin: 0.9em 0;
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   border-radius: var(--r-sm);
   touch-action: pan-x pan-y;
 }
@@ -147,12 +148,42 @@
   border-bottom: 0;
 }
 
+.md-answer .table-wrap {
+  max-width: 100%;
+  box-shadow: none;
+  border-radius: 0;
+}
+.md-answer :is(th, td) {
+  padding: 7px 10px;
+  border-bottom-width: var(--hair);
+}
+.md-answer tr > :first-child { padding-inline-start: 0; }
+.md-answer tr > :last-child { padding-inline-end: 0; }
+.md-answer th {
+  background: none;
+  color: var(--text);
+  font-family: var(--font);
+  font-size: inherit;
+  font-weight: 600;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.md-answer [align="right"] { text-align: right; }
+.md-answer [align="center"] { text-align: center; }
+
+/* A live fence keeps the same resting space while its JSON is on the way. */
+.answer-visual { margin: .9em 0; min-width: 0; }
+.answer-card { min-height: 132px; }
+.answer-chart { min-height: 254px; }
+.answer-visual[aria-busy] { border-radius: var(--r-xl); background: var(--hover); }
+.answer-visual[aria-busy] > * { visibility: hidden; }
+
 .code-block {
   margin: 0.9em 0;
   border-radius: var(--r-sm);
   overflow: hidden;
   background: var(--code-bg);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .code-head {
   display: flex;

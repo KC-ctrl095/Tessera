@@ -3,7 +3,7 @@
 // interrupted gestures (a release the page never hears, the app going to the background, the
 // screen folding mid-stroke, a lifted tile left behind), tiles closed or opened on another
 // device, and the phone folding and unfolding.
-import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
+import { SHOTS, check, device, finish, mock, run, signIn, sleep, unfold, wsClient } from "./cdp.mjs";
 
 const ws = (p, js) => p.eval(`__mod('lib/workspace.ts').then(m => { ${js} })`);
 const touch = (p, type, pts) => p.send("Input.dispatchTouchEvent", { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
@@ -98,7 +98,8 @@ run(async () => {
   for (const [i, id] of o.entries()) {
     if (i >= o.length - 1) continue;
     await focusAt(phone, i);
-    // Open a few tool cards so their output shows.
+    // Finished turns are folded (batch 31): open them, then a few tool cards so their output shows.
+    await unfold(phone, `[data-pane-id="${id}"]`);
     await phone.eval(`[...document.querySelectorAll('[data-pane-id="${id}"] .tool-head[aria-expanded="false"]')].slice(0, 4).forEach((b) => b.click())`);
     await sleep(300);
     const found = await phone.eval(`(() => { const e = [...document.querySelectorAll('[data-pane-id="${id}"] .tool-pre, [data-pane-id="${id}"] .tool-live')].find((e) => e.getClientRects().length && e.getBoundingClientRect().height > 30); if (!e) return false; e.dataset.t = 'tool'; e.scrollIntoView({ block: 'center' }); return true; })()`);

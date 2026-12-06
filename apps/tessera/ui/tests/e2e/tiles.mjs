@@ -73,7 +73,7 @@ run(async () => {
   const text = await p.eval(`document.querySelector('.tile-opts').textContent`);
   check(!/New mosaic|Show beside|Split right|Split down/.test(text), "no New mosaic, “Show beside this chat” or split buttons in the options", text.slice(0, 200));
   const rows = await p.eval(`[...document.querySelectorAll('.tile-opts .acts-row')].map(r => [...r.querySelectorAll('.act-btn')].map(b => b.textContent.trim()))`);
-  check(JSON.stringify(rows[0]) === JSON.stringify(["New chat here", "Rename", "Archive"]), "everyday chat actions in one tight row: a fresh chat here, rename, archive", rows[0]);
+  check(JSON.stringify(rows[0]) === JSON.stringify(["Find in chat", "New chat here", "Rename", "Archive"]), "everyday chat actions in one tight row: find, start a fresh chat here, rename, archive", rows[0]);
   check(JSON.stringify(rows[1]) === JSON.stringify(["Maximize", "Close"]), "…the tile's in another: maximize, close", rows[1]);
   const deeper = await p.eval(`[...document.querySelectorAll('.tile-opts .opt-more-body .opt-line-label')].map(e => e.textContent)`);
   check(["Fast mode", "Helpers", "Chat length", "Branch into a new chat", "Pin to the top"].every((x) => deeper.includes(x)) && !(await p.eval(`!!document.querySelector('.tile-opts .opt-more')`)), "flat options hold fast mode, helpers, chat length, branch and pin, in plain words", deeper);

@@ -16,7 +16,7 @@
   align-items: center;
   gap: 8px;
   padding: 0 6px 0 8px;
-  box-shadow: 0 1px 0 var(--hairline-soft);
+  box-shadow: 0 var(--hair) 0 var(--hairline-soft);
   -webkit-user-select: none;
   user-select: none;
 }
@@ -239,12 +239,12 @@
 }
 .status-pill.tone-warn {
   background: rgba(var(--warn-rgb), 0.1);
-  box-shadow: inset 0 0 0 1px rgba(var(--warn-rgb), 0.35);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--warn-rgb), 0.35);
   color: var(--warn);
 }
 .status-pill.tone-err {
   background: rgba(var(--err-rgb), 0.1);
-  box-shadow: inset 0 0 0 1px rgba(var(--err-rgb), 0.35);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--err-rgb), 0.35);
   color: var(--err);
 }
 /* Private: a porphyry inscription in the header. */
@@ -261,7 +261,7 @@
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--porphyry);
-  box-shadow: inset 0 0 0 1px rgba(var(--porphyry-rgb), 0.45);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--porphyry-rgb), 0.45);
   background: rgba(var(--porphyry-rgb), 0.08);
   white-space: nowrap;
 }
@@ -310,7 +310,7 @@
   letter-spacing: 0.1em;
   color: var(--yolo);
   background: rgba(var(--yolo-rgb), 0.1);
-  box-shadow: inset 0 0 0 1px rgba(var(--yolo-rgb), 0.5);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--yolo-rgb), 0.5);
   transition: background var(--t-fast);
 }
 .yolo-badge:hover {
@@ -328,7 +328,7 @@
   font-size: 0.78rem;
   font-weight: 520;
   white-space: nowrap;
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   transition:
     background var(--t-fast),
     color var(--t-fast),
@@ -338,7 +338,7 @@
 .model-chip[aria-expanded="true"] {
   background: var(--hover);
   color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .model-chip-name {
   min-width: 0;
@@ -569,7 +569,7 @@
   font-size: 0.8rem;
   font-weight: 540;
   color: var(--text-2);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   transition:
     background var(--t-fast),
     color var(--t-fast),
@@ -582,7 +582,7 @@
 .think-chip.on {
   background: var(--accent-soft);
   color: var(--accent-text);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.6);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.6);
   font-weight: 560;
 }
 .opt-hint {
@@ -616,14 +616,14 @@
   padding: 9px 10px;
   border-radius: var(--r-xs);
   text-align: left;
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   transition:
     background var(--t-fast),
     box-shadow var(--t-fast);
 }
 .perm-card:hover {
   background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .perm-top {
   display: flex;
@@ -646,7 +646,7 @@
 }
 .perm-card.on {
   background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.55);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.55);
 }
 .perm-card.on .perm-top,
 .perm-card.on .perm-top .icon,
@@ -658,7 +658,7 @@
 }
 .perm-card.yolo.on {
   background: rgba(var(--yolo-rgb), 0.1);
-  box-shadow: inset 0 0 0 1px rgba(var(--yolo-rgb), 0.6);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--yolo-rgb), 0.6);
 }
 .perm-card.yolo.on .perm-top,
 .perm-card.yolo.on .perm-check {
@@ -731,7 +731,7 @@ button.opt-line:hover {
   padding: 2px;
   border-radius: var(--r-sm);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .perm-seg button {
   min-width: 0;
@@ -775,7 +775,7 @@ button.opt-line:hover {
 .perm-seg button.on {
   background: var(--hover);
   color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 [data-theme="light"] .perm-seg button.on {
   background: #fff;
@@ -786,7 +786,7 @@ button.opt-line:hover {
 .perm-seg button.yolo.on {
   color: var(--yolo);
   background: rgba(var(--yolo-rgb), 0.12);
-  box-shadow: inset 0 0 0 1px rgba(var(--yolo-rgb), 0.5);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--yolo-rgb), 0.5);
 }
 .tile-opts .opt-hint {
   margin-top: 5px;
@@ -991,7 +991,7 @@ button.opt-line:hover {
   font-size: 0.86rem;
   background: var(--overlay);
   border-radius: var(--r);
-  box-shadow: 0 0 0 1px var(--hairline-strong), var(--shadow-pop);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
   animation: settle 160ms var(--ease-out) both;
 }
 .chev {
@@ -1695,13 +1695,13 @@ button.opt-line:hover {
   padding: 8px 8px 8px 10px;
   border-radius: var(--r-sm);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .subagent[data-status="running"] {
-  box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 var(--hair) var(--hairline);
 }
 .subagent[data-status="error"] {
-  box-shadow: inset 2px 0 0 var(--err), inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 2px 0 0 var(--err), inset 0 0 0 var(--hair) var(--hairline);
 }
 .subagent-st {
   width: 12px;
@@ -1769,11 +1769,11 @@ button.opt-line:hover {
 .report {
   border-radius: var(--r-sm);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   overflow: hidden;
 }
 .report.failed {
-  box-shadow: inset 2px 0 0 var(--err), inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 2px 0 0 var(--err), inset 0 0 0 var(--hair) var(--hairline);
 }
 .report-head {
   width: 100%;
@@ -1915,7 +1915,7 @@ button.opt-line:hover {
   gap: 10px;
   background: var(--raised);
   border-left: 2px solid var(--warn);
-  box-shadow: inset 0 0 0 1px rgba(var(--warn-rgb), 0.25);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--warn-rgb), 0.25);
   animation: pop-in 150ms var(--ease);
 }
 .approval:focus-visible {
@@ -2076,7 +2076,7 @@ button.opt-line:hover {
   padding: 10px 12px;
   border-radius: var(--r);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   font-size: 0.8rem;
   line-height: 1.55;
   color: var(--text-2);
@@ -2169,7 +2169,7 @@ button.opt-line:hover {
   padding: 4px;
   border-radius: var(--r);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   animation: reveal 180ms var(--ease-out) both;
 }
 .learned-item {
@@ -2183,7 +2183,7 @@ button.opt-line:hover {
   line-height: 1.45;
 }
 .learned-item + .learned-item {
-  box-shadow: 0 -1px 0 var(--hairline-soft);
+  box-shadow: 0 calc(-1 * var(--hair)) 0 var(--hairline-soft);
 }
 .learned-kind {
   font-size: 0.66rem;
@@ -2277,12 +2277,12 @@ button.opt-line:hover {
   gap: 6px;
   padding: 3px 9px;
   border-radius: var(--r-xs);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   white-space: nowrap;
 }
 .compaction-head:hover .compaction-label {
   color: var(--text-2);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .compaction-body {
   margin-top: 10px;
@@ -2306,7 +2306,7 @@ button.opt-line:hover {
   transform: translateX(-50%);
   border-radius: var(--r-sm);
   background: var(--overlay);
-  box-shadow: 0 0 0 1px var(--hairline-strong), var(--shadow-pop);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
   color: var(--text);
   font-size: 0.8rem;
   font-weight: 540;
@@ -2340,7 +2340,7 @@ button.opt-line:hover {
   position: relative;
   z-index: 1;
   background: color-mix(in srgb, var(--accent) 4%, transparent);
-  box-shadow: 0 1px 0 var(--hairline-soft);
+  box-shadow: 0 var(--hair) 0 var(--hairline-soft);
 }
 .agents-in {
   width: min(calc(var(--prose) + 48px), 100%);
@@ -2554,7 +2554,7 @@ button.opt-line:hover {
   font-size: 0.76rem;
   font-weight: 540;
   color: var(--accent-text);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.4);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.4);
 }
 .activity-jump:hover {
   background: var(--accent-soft);
@@ -2580,21 +2580,21 @@ button.opt-line:hover {
   background: var(--raised);
   border-radius: var(--r);
   padding: 0 4px;
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   transition: box-shadow var(--t) var(--ease);
   cursor: text;
 }
 .composer.focused {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, var(--hairline-strong));
+  box-shadow: inset 0 0 0 var(--hair) color-mix(in srgb, var(--accent) 70%, var(--hairline-strong));
 }
 .composer.drag {
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 .composer.recording {
-  box-shadow: inset 0 0 0 1px rgba(var(--err-rgb), 0.7);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--err-rgb), 0.7);
 }
 .composer.recording.conversation {
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.7);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.7);
 }
 .comp-row {
   display: flex;
@@ -2798,7 +2798,7 @@ button.opt-line:hover {
 }
 .send-btn.queue:not(:disabled)::before {
   background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.5);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.5);
 }
 .send-btn.queue:hover:not(:disabled)::before {
   background: rgba(var(--accent-rgb), 0.24);
@@ -2808,7 +2808,7 @@ button.opt-line:hover {
 }
 .send-btn.stop::before {
   background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .send-btn.stop:hover:not(:disabled)::before {
   background: var(--active);
@@ -2910,7 +2910,7 @@ button.opt-line:hover {
   border-radius: 8px;
   overflow: hidden;
   background: var(--stone);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .attachment img {
   width: 100%;
@@ -2936,7 +2936,7 @@ button.opt-line:hover {
   height: 22px;
   border-radius: 50%;
   background: rgba(0, 0, 0, 0.72);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.2);
+  box-shadow: 0 0 0 var(--hair) rgba(255, 255, 255, 0.2);
   transition: background var(--t-fast);
 }
 .attachment-x > .icon {
@@ -2987,7 +2987,7 @@ button.opt-line:hover {
   padding: 7px 6px 7px 8px;
   border-radius: var(--r-sm);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   overflow: hidden;
   transition:
     box-shadow var(--t-fast),
@@ -2997,10 +2997,10 @@ button.opt-line:hover {
 .qcard.now {
   box-shadow:
     inset 2px 0 0 var(--accent),
-    inset 0 0 0 1px var(--hairline);
+    inset 0 0 0 var(--hair) var(--hairline);
 }
 .qcard.editing {
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.6);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.6);
 }
 .qcard.leaving {
   pointer-events: none;
@@ -3200,7 +3200,7 @@ button.opt-line:hover {
   z-index: 20;
   background: var(--overlay);
   border-radius: var(--r);
-  box-shadow: 0 0 0 1px var(--hairline-strong), var(--shadow-pop);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
   padding: 4px;
   max-height: 320px;
   overflow-y: auto;
@@ -3301,7 +3301,7 @@ button.opt-line:hover {
   height: 30px;
   padding: 0 11px;
   border-radius: var(--r-xs);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   color: var(--text-2);
   font-size: 0.82rem;
   transition:
@@ -3314,7 +3314,7 @@ button.opt-line:hover {
 }
 .suggestion:hover {
   background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   color: var(--text);
 }
 /* The new chat's suggestions, and the × that hides them. */
@@ -3349,7 +3349,7 @@ button.opt-line:hover {
   gap: 8px;
   border-radius: var(--r-sm);
   background: var(--raised);
-  box-shadow: inset 0 3px 0 -1px transparent, inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 3px 0 -1px transparent, inset 0 0 0 var(--hair) var(--hairline);
   background-image: repeating-linear-gradient(90deg, var(--porphyry) 0 5px, transparent 5px 8px);
   background-size: 100% 2px;
   background-repeat: no-repeat;
@@ -3600,7 +3600,7 @@ button.opt-line:hover {
   gap: 6px;
   color: var(--text-2);
   background: transparent;
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .mosaic-chip.all .mosaic-chip-count {
   color: var(--text-2);
@@ -3618,7 +3618,7 @@ button.opt-line:hover {
 }
 .mosaic-chip.add {
   background: transparent;
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .overview .hint-line {
   margin: 0 12px 10px;
@@ -3843,7 +3843,7 @@ button.opt-line:hover {
   padding: 0 8px 0 9px;
   border-radius: var(--r-xs);
   background: var(--stone);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   font-size: 0.82rem;
   color: var(--text-2);
   text-align: left;
@@ -3959,7 +3959,7 @@ button.file-chip:disabled {
   margin: -2px 0 8px;
   border-radius: var(--r-xs);
   background: var(--code-bg);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   animation: reveal 180ms var(--ease-out) both;
 }
 .pasted-peek-text {
@@ -4077,7 +4077,7 @@ button.file-chip:disabled {
   margin: 4px 0 6px;
   border-radius: var(--r-sm);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   overflow: hidden;
 }
 .swarm {
@@ -4131,7 +4131,7 @@ button.file-chip:disabled {
   gap: 10px;
   padding: 0 6px 0 12px;
   font-size: 0.8rem;
-  box-shadow: inset 0 -1px 0 var(--hairline-soft);
+  box-shadow: inset 0 calc(-1 * var(--hair)) 0 var(--hairline-soft);
 }
 .swarm-row-st {
   width: 10px;
@@ -4308,7 +4308,7 @@ button.file-chip:disabled {
   padding: 14px;
   border-radius: var(--r);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .rewind-loading-line {
   display: flex;
@@ -4333,10 +4333,10 @@ button.file-chip:disabled {
 .rewind-opts {
   border-radius: var(--r);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .rewind-opt + .rewind-opt {
-  box-shadow: 0 -1px 0 var(--hairline);
+  box-shadow: 0 calc(-1 * var(--hair)) 0 var(--hairline);
 }
 .rewind-opt-head {
   display: flex;
@@ -4589,7 +4589,7 @@ button.file-chip:disabled {
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 20px 16px;
-  box-shadow: 0 -1px 0 var(--hairline);
+  box-shadow: 0 calc(-1 * var(--hair)) 0 var(--hairline);
 }
 .rewind-go {
   min-width: 112px;

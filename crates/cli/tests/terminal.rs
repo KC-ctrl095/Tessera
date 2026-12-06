@@ -67,7 +67,13 @@ fn serve(
     }
     let req: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
     let system = req["messages"][0]["content"].as_str().unwrap_or("");
-    let text = if system.starts_with("You name conversations") {
+    let shared_slot_title = req["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .is_some_and(|last| {
+            last["role"] == "user" && last["content"].to_string().contains("[Chat title request]")
+        });
+    let text = if shared_slot_title || system.starts_with("You name conversations") {
         "Greeting the mock".to_string()
     } else {
         let names = req["tools"]

@@ -19,6 +19,8 @@ use crate::llm::{self, ErrorKind, EventTx, LlmError, LlmRequest, LlmResponse};
 use crate::thinking::TemplateCaps;
 
 mod daybreak;
+mod discovery;
+mod subscriptions;
 
 /// llama.cpp's flags for the model file.
 const MODEL_FLAGS: &[&str] = &["-m", "--model"];
@@ -31,6 +33,8 @@ const LISTS_FILE: &str = "model-lists.json";
 struct SavedList {
     base_url: String,
     models: Vec<ModelInfo>,
+    #[serde(default)]
+    router: bool,
 }
 
 struct ProviderState {
@@ -52,6 +56,9 @@ struct ProviderState {
     /// A server on this computer or the network didn't answer the last
     /// time it was asked: its models are the ones it listed before.
     offline: bool,
+    /// A successful empty inventory must replace an older one too.
+    listed_once: bool,
+    router: bool,
 }
 
 impl ProviderState {
@@ -65,6 +72,8 @@ impl ProviderState {
             windows: HashMap::new(),
             window_server: None,
             offline: false,
+            listed_once: false,
+            router: false,
         }
     }
 
@@ -241,6 +250,7 @@ fn not_answering(cfg: &ProviderConfig) -> String {
 #[derive(Default)]
 struct Found {
     models: Vec<ModelInfo>,
+    router: bool,
     catalog_scope: Option<[u8; 32]>,
     /// Template controls read just now (`None`: the template has none).
     caps: Vec<(String, Option<KnownCaps>)>,
@@ -279,6 +289,9 @@ pub struct Providers {
     /// The queue of each server that answers one request at a time, by its
     /// address (see [`Providers::turn_on`]).
     queues: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    discovery: Mutex<HashMap<String, Arc<tokio::sync::Mutex<discovery::Attempt>>>>,
+    claude_checked: Mutex<HashMap<String, std::time::Instant>>,
+    subscription_checked: Mutex<HashMap<String, tokio::time::Instant>>,
 }
 
 pub fn codex_preset() -> ProviderConfig {
@@ -344,6 +357,9 @@ impl Providers {
             rechecked: Default::default(),
             claude_root: None,
             queues: Default::default(),
+            discovery: Default::default(),
+            claude_checked: Default::default(),
+            subscription_checked: Default::default(),
         }
     }
 
@@ -406,6 +422,8 @@ impl Providers {
                             && p.cfg.kind != ProviderKind::ClaudeCode
                         {
                             p.discovered = l.models;
+                            p.listed_once = true;
+                            p.router = l.router;
                         }
                     }
                 }
@@ -425,13 +443,14 @@ impl Providers {
             let state = self.state.read();
             let all: BTreeMap<&String, SavedList> = state
                 .iter()
-                .filter(|p| p.cfg.discover && !p.discovered.is_empty())
+                .filter(|p| p.cfg.discover && p.listed_once)
                 .map(|p| {
                     (
                         &p.cfg.id,
                         SavedList {
                             base_url: p.cfg.base_url.clone(),
                             models: p.discovered.clone(),
+                            router: p.router,
                         },
                     )
                 })
@@ -567,6 +586,8 @@ impl Providers {
                 }
                 p.cfg = cfg;
                 p.discovered.clear();
+                p.listed_once = false;
+                p.router = false;
             }
             None => s.push(ProviderState::new(cfg)),
         }
@@ -754,13 +775,32 @@ impl Providers {
         let Some(p) = s.iter().find(|p| p.cfg.id == m.provider) else {
             return false;
         };
-        if !(local_chat(&p.cfg) && on_this_network(&p.cfg.base_url)) {
+        Self::single_slot(p, &m.model)
+    }
+
+    /// Compare the same address used to identify a request queue, ignoring
+    /// provider aliases and API paths. If either alias reports one slot,
+    /// protect it even if the other alias advertises more.
+    pub(crate) fn share_single_slot(&self, a: &ModelRef, b: &ModelRef) -> bool {
+        let s = self.state.read();
+        let (Some(pa), Some(pb)) = (
+            s.iter().find(|p| p.cfg.id == a.provider),
+            s.iter().find(|p| p.cfg.id == b.provider),
+        ) else {
+            return false;
+        };
+        (Self::single_slot(pa, &a.model) || Self::single_slot(pb, &b.model))
+            && server_address(&pa.cfg.base_url) == server_address(&pb.cfg.base_url)
+    }
+
+    fn single_slot(p: &ProviderState, model: &str) -> bool {
+        if !own_server(&p.cfg) {
             return false;
         }
         if let Some(n) = p.cfg.parallel {
             return n <= 1;
         }
-        let listed = p.listed.get(&m.model);
+        let listed = p.listed.get(model);
         if listed.is_some_and(|l| l.batching) {
             return false;
         }
@@ -782,13 +822,20 @@ impl Providers {
         if !self.one_at_a_time(m) {
             return None;
         }
-        let mut queues = self.queues.lock();
-        Some(
-            queues
-                .entry(server_address(base_url))
-                .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1)))
-                .clone(),
-        )
+        Some(self.slot(base_url))
+    }
+
+    fn slot(&self, base_url: &str) -> Arc<tokio::sync::Semaphore> {
+        self.queues
+            .lock()
+            .entry(server_address(base_url))
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1)))
+            .clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_slot(&self, base_url: &str) -> Arc<tokio::sync::Semaphore> {
+        self.slot(base_url)
     }
 
     pub fn model_info(&self, m: &ModelRef) -> Option<ModelInfo> {
@@ -840,7 +887,7 @@ impl Providers {
     }
 
     /// Query model lists from endpoints that support discovery.
-    pub async fn discover(&self, only: Option<&str>) -> Vec<(String, String)> {
+    async fn discover_now(&self, only: Option<&str>, reload: bool) -> Vec<(String, String)> {
         let targets: Vec<ProviderConfig> = self
             .configs()
             .into_iter()
@@ -857,7 +904,7 @@ impl Providers {
         let results = futures::future::join_all(
             targets
                 .iter()
-                .map(|cfg| async move { (cfg, self.discover_one(cfg).await) }),
+                .map(|cfg| async move { (cfg, self.discover_one(cfg, reload).await) }),
         )
         .await;
         let mut saved = false;
@@ -867,12 +914,13 @@ impl Providers {
             // A server of the user's that doesn't answer keeps the models it
             // listed before, marked offline; any answer clears that.
             let offline = res.as_ref().is_err_and(|e| e.unreachable) && own_server(cfg);
-            if let Some(p) = self.state.write().iter_mut().find(|p| p.cfg.id == cfg.id) {
+            if let Some(p) = self.state.write().iter_mut().find(|p| p.cfg == *cfg) {
+                lists |= p.offline != offline;
                 p.offline = offline;
             }
             match res {
-                Ok(found) if !found.models.is_empty() => {
-                    if let Some(p) = self.state.write().iter_mut().find(|p| p.cfg.id == cfg.id) {
+                Ok(found) => {
+                    if let Some(p) = self.state.write().iter_mut().find(|p| p.cfg == *cfg) {
                         programs_changed |= p.catalog_scope != found.catalog_scope
                             || !p
                                 .discovered
@@ -884,9 +932,13 @@ impl Providers {
                                     .iter()
                                     .filter(|m| !m.cyber_access_programs.is_empty())
                                     .map(|m| (&m.id, &m.cyber_access_programs)));
-                        lists |=
-                            p.discovered != found.models || p.catalog_scope != found.catalog_scope;
+                        lists |= !p.listed_once
+                            || (!p.router && found.router)
+                            || p.discovered != found.models
+                            || p.catalog_scope != found.catalog_scope;
                         p.catalog_scope = found.catalog_scope;
+                        p.listed_once = true;
+                        p.router |= found.router;
                         p.discovered = found.models;
                         p.listed = found.listed;
                         p.windows = found.windows;
@@ -901,9 +953,6 @@ impl Providers {
                         }
                     }
                 }
-                Ok(_) => {
-                    programs_changed |= self.clear_programs(&cfg.id);
-                }
                 Err(e) => {
                     programs_changed |= self.clear_programs(&cfg.id);
                     errors.push((cfg.id.clone(), e.to_string()));
@@ -916,20 +965,68 @@ impl Providers {
         if lists {
             self.save_lists();
         }
-        if programs_changed && let Some(events) = &self.events {
+        if (programs_changed || lists)
+            && let Some(events) = &self.events
+        {
             let _ = events.send(Event::ProvidersChanged);
         }
         errors
     }
 
-    async fn discover_one(&self, cfg: &ProviderConfig) -> Result<Found, LlmError> {
+    async fn discover_one(&self, cfg: &ProviderConfig, reload: bool) -> Result<Found, LlmError> {
         let headers = self.headers(cfg, "discover").await?;
+        let found = self
+            .discover_with_headers(cfg, reload, headers.clone())
+            .await;
+        // After a plan change: the renewed token also lists the new plan's models.
+        if found.as_ref().is_err_and(LlmError::is_unauthorized)
+            && self.renew_rejected(cfg, &headers).await
+        {
+            let headers = self.headers(cfg, "discover").await?;
+            return self.discover_with_headers(cfg, reload, headers).await;
+        }
+        found
+    }
+
+    async fn discover_with_headers(
+        &self,
+        cfg: &ProviderConfig,
+        reload: bool,
+        headers: Vec<(String, String)>,
+    ) -> Result<Found, LlmError> {
         match cfg.kind {
             ProviderKind::OpenaiChat | ProviderKind::OpenaiResponses => {
-                let list =
+                let mut list =
                     llm::openai_chat::list_entries(&self.http, &cfg.base_url, &headers).await?;
+                // Reload never loads instances, but changed presets can stop a
+                // running one. Only reread presets when the entire router is
+                // explicitly idle. Otherwise just read the current inventory.
+                let router = list.iter().any(|e| e.router)
+                    || self
+                        .state
+                        .read()
+                        .iter()
+                        .find(|p| p.cfg == *cfg)
+                        .is_some_and(|p| p.router || p.listed.values().any(|e| e.router));
+                if reload && router && own_server(cfg) && list.iter().all(|e| e.router_unloaded) {
+                    let root = cfg.base_url.trim_end_matches('/').trim_end_matches("/v1");
+                    let mut rb = self
+                        .http
+                        .get(format!("{root}/models?reload=1"))
+                        .timeout(std::time::Duration::from_secs(8));
+                    for (k, v) in &headers {
+                        rb = rb.header(k, v);
+                    }
+                    if rb.send().await.is_ok_and(|r| r.status().is_success()) {
+                        list = llm::openai_chat::list_entries(&self.http, &cfg.base_url, &headers)
+                            .await?;
+                    }
+                }
                 let local = local_chat(cfg);
-                let mut found = Found::default();
+                let mut found = Found {
+                    router,
+                    ..Default::default()
+                };
                 // What Ollama and LM Studio run each model with: the lists
                 // don't say (nothing here loads a model).
                 let mut other = false;
@@ -1284,6 +1381,46 @@ impl Providers {
             .then_some(text)
     }
 
+    /// A ChatGPT sign-in that couldn't give a token, with the server's reason
+    /// ("token endpoint returned 401: …"), never a token. A login that only a
+    /// new sign-in can fix was removed: the apps hear it, to offer Sign in.
+    fn sign_in_failed(&self, e: &anyhow::Error) -> LlmError {
+        if e.downcast_ref::<crate::auth::SignInExpired>().is_some()
+            && let Some(events) = &self.events
+        {
+            let _ = events.send(Event::ProvidersChanged);
+        }
+        LlmError::new(ErrorKind::Auth, format!("{e:#}"))
+    }
+
+    /// ChatGPT revokes an access token before it expires when the account
+    /// changes plan (or password), then answers 401. Renew the token the
+    /// request carried (`headers`) once; `true` when a retry can help.
+    pub(crate) async fn renew_rejected(
+        &self,
+        cfg: &ProviderConfig,
+        headers: &[(String, String)],
+    ) -> bool {
+        let Some(rejected) = headers
+            .iter()
+            .find(|(k, _)| k == "authorization")
+            .and_then(|(_, v)| v.strip_prefix("Bearer "))
+        else {
+            return false;
+        };
+        if cfg.kind != ProviderKind::OpenaiCodex {
+            return false;
+        }
+        match self.auth.oauth_renew(&self.http, &cfg.id, rejected).await {
+            Ok(_) => true,
+            Err(e) => {
+                let e = self.sign_in_failed(&e);
+                tracing::warn!("renewing the sign-in of {} failed: {e}", cfg.id);
+                false
+            }
+        }
+    }
+
     async fn headers(
         &self,
         cfg: &ProviderConfig,
@@ -1300,7 +1437,7 @@ impl Providers {
                     .auth
                     .oauth_access(&self.http, &cfg.id)
                     .await
-                    .map_err(|e| LlmError::new(ErrorKind::Auth, e.to_string()))?;
+                    .map_err(|e| self.sign_in_failed(&e))?;
                 h.push(("authorization".into(), format!("Bearer {token}")));
                 if let Some(a) = account {
                     h.push(("chatgpt-account-id".into(), a));
@@ -1445,6 +1582,24 @@ impl Providers {
         tx: &EventTx,
         cancel: &CancellationToken,
     ) -> Result<LlmResponse, LlmError> {
+        Ok(self
+            .stream_tuned_if(model, req, tuning, tx, cancel, (false, || true))
+            .await?
+            .expect("an unconditional request cannot be deferred"))
+    }
+
+    /// The guard runs after a local slot is acquired and immediately before
+    /// dispatch. A false guard releases the slot without making a request.
+    pub(crate) async fn stream_tuned_if(
+        &self,
+        model: &ModelRef,
+        req: &LlmRequest,
+        tuning: &crate::profiles::Tuning,
+        tx: &EventTx,
+        cancel: &CancellationToken,
+        admission: (bool, impl FnOnce() -> bool + Send),
+    ) -> Result<Option<LlmResponse>, LlmError> {
+        let (share_slot, ready) = admission;
         let cfg = self
             .configs()
             .into_iter()
@@ -1472,11 +1627,11 @@ impl Providers {
         }
         if req.daybreak && daybreak::official(&cfg) {
             let errors = tokio::select! {
-                _ = cancel.cancelled() => return Ok(LlmResponse {
+                _ = cancel.cancelled() => return Ok(Some(LlmResponse {
                     content: Vec::new(), usage: Default::default(),
                     stop: tessera_proto::StopReason::Aborted, allow_tool_repair: false,
-                }),
-                errors = self.discover(Some(&cfg.id)) => errors,
+                })),
+                errors = self.discover_recent(Some(&cfg.id), std::time::Duration::from_secs(15 * 60)) => errors,
             };
             if !errors.is_empty() {
                 return Err(LlmError::new(
@@ -1494,7 +1649,7 @@ impl Providers {
             None
         };
         let headers = self.headers(&cfg, &req.cache_key).await?;
-        match cfg.kind {
+        let result = match cfg.kind {
             ProviderKind::OpenaiChat => {
                 let caps = self
                     .state
@@ -1543,18 +1698,28 @@ impl Providers {
                     wire: &wire,
                 };
                 // Held until the reply (and its template check) is in.
-                let _turn = match self.turn_on(&cfg.base_url, model) {
+                // A shared-address alias can advertise more slots than the
+                // foreground model. Background work still queues with it.
+                let queue = if share_slot {
+                    Some(self.slot(&cfg.base_url))
+                } else {
+                    self.turn_on(&cfg.base_url, model)
+                };
+                let _turn = match queue {
                     Some(queue) => tokio::select! {
                         turn = queue.acquire_owned() => turn.ok(),
-                        () = cancel.cancelled() => return Ok(LlmResponse {
+                        () = cancel.cancelled() => return Ok(Some(LlmResponse {
                             content: vec![],
                             usage: Default::default(),
                             stop: tessera_proto::StopReason::Aborted,
                             allow_tool_repair: false,
-                        }),
+                        })),
                     },
                     None => None,
                 };
+                if !ready() {
+                    return Ok(None);
+                }
                 let res = llm::openai_chat::stream(&ep, req, tx, cancel).await;
                 if local_chat(&cfg)
                     && res
@@ -1564,7 +1729,7 @@ impl Providers {
                     self.probe(&cfg, &model.model).await;
                 }
                 if !own_server(&cfg) {
-                    return res;
+                    return res.map(Some);
                 }
                 // The user's own server: the model picker shows whether it
                 // answers, and a turn says so in plain words.
@@ -1585,7 +1750,9 @@ impl Providers {
             ProviderKind::OpenaiResponses | ProviderKind::OpenaiCodex => {
                 let codex = cfg.kind == ProviderKind::OpenaiCodex;
                 // A ChatGPT plan's limits come along with every reply.
-                let keep = |l: Vec<tessera_proto::PlanLimit>| self.limits.record(&cfg.id, l, true);
+                let keep = |l: Vec<tessera_proto::PlanLimit>| {
+                    self.limits.record(&cfg.id, l, crate::limits::Report::All)
+                };
                 let ep = llm::responses::Endpoint {
                     http: &self.http,
                     base_url: &cfg.base_url,
@@ -1598,7 +1765,20 @@ impl Providers {
                     limits: codex
                         .then_some(&keep as &(dyn Fn(Vec<tessera_proto::PlanLimit>) + Sync)),
                 };
-                let response = llm::responses::stream(&ep, req, tx, cancel).await;
+                let mut response = llm::responses::stream(&ep, req, tx, cancel).await;
+                // A plan change revokes the token mid-chat: renew it and ask
+                // again (a 401 comes before anything was streamed).
+                if codex
+                    && response.as_ref().is_err_and(LlmError::is_unauthorized)
+                    && self.renew_rejected(&cfg, &headers).await
+                {
+                    let renewed = self.headers(&cfg, &req.cache_key).await?;
+                    let ep = llm::responses::Endpoint {
+                        headers: &renewed,
+                        ..ep
+                    };
+                    response = llm::responses::stream(&ep, req, tx, cancel).await;
+                }
                 if cyber == Some("daybreak_blue")
                     && response
                         .as_ref()
@@ -1621,7 +1801,8 @@ impl Providers {
                 llm::anthropic::stream(&ep, req, tx, cancel).await
             }
             ProviderKind::ClaudeCode => Err(claude_code_only()),
-        }
+        };
+        result.map(Some)
     }
 }
 
@@ -1637,6 +1818,14 @@ fn claude_code_only() -> LlmError {
 fn merged_models(p: &ProviderState, chosen: &HashMap<String, ThinkingLevel>) -> Vec<ModelInfo> {
     let mut out: Vec<ModelInfo> = p.discovered.clone();
     for mc in &p.cfg.models {
+        // The built-in fallback is not an extra set of available models.
+        if p.listed_once
+            && p.cfg.kind == ProviderKind::OpenaiCodex
+            && codex_preset().models.contains(mc)
+            && !out.iter().any(|m| m.id == mc.id)
+        {
+            continue;
+        }
         let base = out
             .iter()
             .find(|m| m.id == mc.id)
@@ -1690,7 +1879,9 @@ fn with_config(p: &ProviderState, mc: &ModelConfig, base: ModelInfo) -> ModelInf
         thinking: base.thinking,
         default_thinking: base.default_thinking,
         last_thinking: None,
-        fast: mc.fast.unwrap_or(base.fast),
+        fast: mc.fast.unwrap_or(base.fast)
+            && !(p.cfg.kind == ProviderKind::ClaudeCode
+                && crate::claude_code::fast_mode_retired(&mc.id)),
         cyber_access_programs: base.cyber_access_programs,
         small_mode: base.small_mode,
         small: base.small,
@@ -1737,7 +1928,7 @@ pub fn default_info(cfg: &ProviderConfig, id: &str, ctx: Option<u64>) -> ModelIn
     let window = ctx.unwrap_or(match cfg.kind {
         ProviderKind::OpenaiCodex => 272_000,
         ProviderKind::Anthropic => anthropic_limits(&l).0,
-        ProviderKind::ClaudeCode => 200_000,
+        ProviderKind::ClaudeCode => crate::claude_code::context_window(id),
         _ if l.contains("gemini") => 1_000_000,
         _ => 128_000,
     });

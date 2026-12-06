@@ -184,7 +184,9 @@ async fn a_lean_start_offers_the_core_tools_and_lists_the_rest() {
     let (n_off, n_on) = (prompt_tokens(&off), prompt_tokens(&on));
     eprintln!("before the first word: lean off {n_off}, lean on {n_on} estimated tokens");
     assert!(n_on <= 3_300, "lean start is {n_on} estimated tokens");
-    assert!(n_off - n_on >= 1_900, "{n_off} → {n_on}");
+    // Full note/visual descriptions got shorter without growing the lean set.
+    // Keep the absolute lean cap above, and still save at least 1,850 tokens.
+    assert!(n_off - n_on >= 1_850, "{n_off} → {n_on}");
 }
 
 /// The switch off (or not set) is today's request, byte for byte: every

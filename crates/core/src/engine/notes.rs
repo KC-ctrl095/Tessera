@@ -52,6 +52,7 @@ impl Inner {
             Request::ListNotes => {
                 // Each device asks when it connects: a good moment to tidy up.
                 self.sweep_assets_soon(false);
+                self.organize_notes(now_ms())?;
                 to_value(
                     self.store
                         .notes()
@@ -61,7 +62,32 @@ impl Inner {
                         .collect::<Vec<_>>(),
                 )
             }
-            Request::GetNote { id } => to_value(self.note(&id)?),
+            Request::GetNote { id } => {
+                let _guard = self.notes.lock.lock();
+                let mut n = self.note(&id)?;
+                n.owner_opened_at = now_ms();
+                self.store.put_note(&n).map_err(internal)?;
+                to_value(n)
+            }
+            Request::SetNoteArchived { id, archived } => {
+                let _guard = self.notes.lock.lock();
+                let mut n = self.note(&id)?;
+                n.archived = archived;
+                if !archived {
+                    n.owner_opened_at = now_ms();
+                }
+                self.store.put_note(&n).map_err(internal)?;
+                self.note_changed(&n);
+                to_value(n)
+            }
+            Request::PreviewNoteTidy => {
+                self.organize_notes(now_ms())?;
+                to_value(tidy_plan(&self.store.notes().map_err(internal)?, now_ms()))
+            }
+            Request::ApplyNoteTidy { plan } => {
+                self.apply_note_tidy(plan)?;
+                Ok(Value::Null)
+            }
             Request::SaveNote {
                 id,
                 title,
@@ -165,6 +191,103 @@ impl Inner {
         }
     }
 
+    fn note_changed(&self, n: &Note) {
+        let _ = self.events.send(Event::NoteUpdated { note: note_info(n) });
+    }
+
+    /// Run on library access. Agent reads and refreshes do not keep a note current.
+    pub(super) fn organize_notes(&self, now: u64) -> Result<(), ApiError> {
+        let _guard = self.notes.lock.lock();
+        let migrate = self
+            .store
+            .kv_get("notes_owner_v1")
+            .map_err(internal)?
+            .is_none();
+        for mut n in self.store.notes().map_err(internal)? {
+            let was_owned = n.by_user;
+            // Adopt only notes the owner changed after an agent made them: some
+            // change after the first version that wasn't an agent's (a first
+            // version from before the marker existed reads as not an agent's).
+            if migrate && !n.by_user {
+                n.by_user = (!n.agent_edit && n.version > 1)
+                    || self
+                        .store
+                        .note_versions(&n.id)
+                        .map_err(internal)?
+                        .iter()
+                        .any(|v| !v.agent_edit && v.version > 1);
+            }
+            let archive = !n.by_user && !n.archived && stale_note(&n, now, 60);
+            if archive {
+                n.archived = true;
+            }
+            if archive || was_owned != n.by_user {
+                self.store.put_note(&n).map_err(internal)?;
+                self.note_changed(&n);
+            }
+        }
+        if migrate {
+            self.store.kv_set("notes_owner_v1", "1").map_err(internal)?;
+        }
+        Ok(())
+    }
+
+    fn apply_note_tidy(&self, plan: NoteTidyPlan) -> Result<(), ApiError> {
+        let _guard = self.notes.lock.lock();
+        let notes = self.store.notes().map_err(internal)?;
+        let fresh = tidy_plan(&notes, now_ms());
+        // Reject stale or altered proposals before writing anything, including opens/restores.
+        if serde_json::to_value(&fresh).map_err(internal)?
+            != serde_json::to_value(&plan).map_err(internal)?
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "Notes changed. Tap Tidy up to review a fresh proposal.",
+            ));
+        }
+        let mut changes: HashMap<String, Note> = HashMap::new();
+        for item in &plan.archive {
+            let mut n = self.note(&item.id)?;
+            n.archived = true;
+            changes.insert(n.id.clone(), n);
+        }
+        for merge in &plan.merges {
+            let mut from = self.note(&merge.from.id)?;
+            let mut into = changes
+                .remove(&merge.into.id)
+                .unwrap_or(self.note(&merge.into.id)?);
+            if self.should_keep_version(&into, true)? {
+                self.store
+                    .put_note_version(
+                        &into.id,
+                        &version_of(&into),
+                        MAX_VERSIONS,
+                        MAX_VERSION_BYTES,
+                    )
+                    .map_err(internal)?;
+            }
+            if from.content.trim() != into.content.trim() {
+                into.content
+                    .push_str(&format!("\n\n## From [[{}]]\n\n{}", from.id, from.content));
+            }
+            into.version += 1;
+            into.updated_at = now_ms();
+            // The owner approved the merge, not the words: an agent's text
+            // stays an agent's (agents never see it as the owner's).
+            into.agent_edit = false;
+            into.edit_session = None;
+            into.owner_opened_at = now_ms();
+            from.archived = true;
+            changes.insert(into.id.clone(), into);
+            changes.insert(from.id.clone(), from);
+        }
+        let changes: Vec<_> = changes.into_values().collect();
+        self.store.put_notes(&changes).map_err(internal)?;
+        for n in &changes {
+            self.note_changed(n);
+        }
+        Ok(())
+    }
     /// Keep a note from agents and bots, or not: no new version of its
     /// text, every device hears of it.
     fn keep_note_from_agents(&self, id: &str, keep: bool) -> Result<Note, ApiError> {
@@ -196,7 +319,7 @@ impl Inner {
         &self,
         id: Option<&str>,
         title: &str,
-        content: String,
+        mut content: String,
         base_version: Option<u64>,
         session_id: Option<&str>,
         by_user: bool,
@@ -214,9 +337,15 @@ impl Inner {
         let edit_session = if by_user { None } else { chat.clone() };
         let now = now_ms();
         let _one_at_a_time = self.notes.lock.lock();
+        let mut linked = Vec::new();
+        let mut history = Vec::new();
         let note = match id {
             Some(id) => {
                 let mut n = self.note(id)?;
+                // The note may have been kept from this chat since the tool read it.
+                if !by_user && session_id.is_some_and(|s| !self.note_visible(s, &n)) {
+                    return Err(ApiError::new(ErrorCode::NotFound, "no such note"));
+                }
                 if n.title == title && n.content == content {
                     return Ok(n);
                 }
@@ -226,12 +355,26 @@ impl Inner {
                         "the note changed since it was opened; fetch it and merge",
                     ));
                 }
-                self.keep_note_version(&n, by_user);
+                let owner_rename = by_user && n.title != title;
+                if owner_rename {
+                    for (changed, before) in self.owner_backlinks(&n, &title, &mut content)? {
+                        history.push((changed.id.clone(), before));
+                        linked.push(changed);
+                    }
+                }
+                if owner_rename || self.should_keep_version(&n, by_user)? {
+                    history.push((n.id.clone(), version_of(&n)));
+                }
                 n.title = title;
                 n.content = content;
                 n.version += 1;
                 n.updated_at = now;
                 n.agent_edit = !by_user;
+                n.by_user |= by_user;
+                if by_user {
+                    n.archived = false;
+                    n.owner_opened_at = now;
+                }
                 n.edit_session = edit_session;
                 n
             }
@@ -253,48 +396,88 @@ impl Inner {
                     // Every agent may read a new note, until the user keeps it from them.
                     all_bots: true,
                     keep_from_agents: false,
+                    archived: false,
+                    owner_opened_at: if by_user { now } else { 0 },
                 }
             }
         };
-        self.store.put_note(&note).map_err(internal)?;
-        let _ = self.events.send(Event::NoteUpdated {
-            note: note_info(&note),
-        });
+        if id.is_none() {
+            self.store.put_note(&note).map_err(internal)?;
+        } else {
+            linked.push(note.clone());
+            self.store
+                .put_notes_with_history(&linked, &history, MAX_VERSIONS, MAX_VERSION_BYTES)
+                .map_err(internal)?;
+            for n in &linked[..linked.len() - 1] {
+                self.note_changed(n);
+            }
+        }
+        self.note_changed(&note);
         self.sweep_assets_soon(false);
         Ok(note)
     }
 
-    /// Keep `old` in the note's history before it is replaced: always when
-    /// the writer changes (the user and an agent), so an agent's changes can
-    /// be compared and undone, else once per stretch of editing.
-    fn keep_note_version(&self, old: &Note, by_user: bool) {
-        if old.content.trim().is_empty() {
-            return;
+    /// Called only for an owner rename. Stage the whole plan or leave all links
+    /// alone, including the ones in the submitted (not the previous) content.
+    fn owner_backlinks(
+        &self,
+        target: &Note,
+        title: &str,
+        submitted: &mut String,
+    ) -> Result<Vec<(Note, NoteVersion)>, ApiError> {
+        if title.contains(['[', ']', '|', '#']) {
+            return Ok(Vec::new());
         }
-        let writer_changes = old.agent_edit == by_user;
-        let stretch = self
+        let Some(ids) = self
             .store
-            .note_version(&old.id, None)
-            .ok()
-            .flatten()
-            .is_none_or(|last| old.updated_at.saturating_sub(last.updated_at) >= VERSION_EVERY_MS);
-        if !writer_changes && !stretch {
-            return;
-        }
-        let v = NoteVersion {
-            version: old.version,
-            title: old.title.clone(),
-            content: old.content.clone(),
-            updated_at: old.updated_at,
-            agent_edit: old.agent_edit,
-            edit_session: old.edit_session.clone(),
+            .rename_candidates(&target.id, &target.title, title, submitted.len())
+            .map_err(internal)?
+        else {
+            return Ok(Vec::new());
         };
-        if let Err(e) = self
-            .store
-            .put_note_version(&old.id, &v, MAX_VERSIONS, MAX_VERSION_BYTES)
-        {
-            tracing::warn!("couldn't keep a version of note {}: {e:#}", old.id);
+        let old = target.title.trim().to_lowercase();
+        let Ok(own) = renamed_links(submitted, &old, title) else {
+            return Ok(Vec::new());
+        };
+        let mut edits = Vec::new();
+        let mut bytes = own.as_ref().map_or(submitted.len(), String::len);
+        for id in ids {
+            let mut n = self.note(&id)?;
+            let Ok(text) = renamed_links(&n.content, &old, title) else {
+                return Ok(Vec::new());
+            };
+            if let Some(text) = text {
+                bytes += text.len();
+                // Even two kept notes can have different readers. Never publish a
+                // kept note's new name into any other note.
+                if bytes > 8 << 20 || target.keep_from_agents {
+                    return Ok(Vec::new());
+                }
+                let before = version_of(&n);
+                n.content = text;
+                n.version += 1;
+                n.updated_at = now_ms();
+                n.agent_edit = false;
+                n.edit_session = None;
+                edits.push((n, before));
+            }
         }
+        if let Some(text) = own {
+            *submitted = text;
+        }
+        Ok(edits)
+    }
+
+    fn should_keep_version(&self, old: &Note, by_user: bool) -> Result<bool, ApiError> {
+        Ok(!old.content.trim().is_empty()
+            && (old.agent_edit == by_user
+                || self
+                    .store
+                    .note_version(&old.id, None)
+                    .map_err(internal)?
+                    .is_none_or(|last| {
+                        old.updated_at.saturating_sub(last.updated_at) >= VERSION_EVERY_MS
+                    })))
     }
 
     /// A page for `html` (a note's HTML, previewed), like an HTML board's.
@@ -334,7 +517,11 @@ impl Inner {
 
     /// Remove a note and its tiles.
     pub(super) fn delete_note(&self, id: &str) {
-        if self.store.delete_note(id).unwrap_or(false) {
+        let deleted = {
+            let _guard = self.notes.lock.lock();
+            self.store.delete_note(id).unwrap_or(false)
+        };
+        if deleted {
             self.remove_tiles(|t| t.note_id.as_deref() == Some(id));
             let _ = self.events.send(Event::NoteRemoved { id: id.to_string() });
             self.sweep_assets_soon(true);
@@ -687,6 +874,64 @@ impl Inner {
 }
 
 /// A note for lists: a one-line preview instead of the content.
+fn stale_note(n: &Note, now: u64, days: u64) -> bool {
+    now.saturating_sub(n.owner_opened_at.max(n.created_at)) >= days * 86_400_000
+}
+
+fn note_words(s: &str) -> HashSet<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn similar_words(a: &HashSet<String>, b: &HashSet<String>, threshold: usize) -> bool {
+    let common = a.intersection(b).count();
+    common * 100 >= (a.len() + b.len() - common).max(1) * threshold
+}
+
+/// Conservative, bounded proposals. Preserve every original, including its id and text.
+fn tidy_plan(notes: &[Note], now: u64) -> NoteTidyPlan {
+    let mut agents: Vec<_> = notes.iter().filter(|n| !n.by_user && !n.archived).collect();
+    agents.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+    let compared: Vec<_> = agents
+        .iter()
+        .take(400)
+        .map(|n| (*n, note_words(&n.title), note_words(&n.content)))
+        .collect();
+    let mut used = HashSet::new();
+    let mut merges = Vec::new();
+    for (i, (into, title, words)) in compared.iter().enumerate() {
+        if used.contains(&into.id) || words.len() < 8 {
+            continue;
+        }
+        if let Some((from, _, _)) =
+            compared
+                .iter()
+                .skip(i + 1)
+                .find(|(from, other_title, other_words)| {
+                    !used.contains(&from.id)
+                        && into.keep_from_agents == from.keep_from_agents
+                        && into.content.len() + from.content.len() + 80 <= MAX_NOTE
+                        && similar_words(title, other_title, 60)
+                        && similar_words(words, other_words, 85)
+                })
+        {
+            used.insert(into.id.clone());
+            used.insert(from.id.clone());
+            merges.push(NoteTidyMerge {
+                from: note_info(from),
+                into: note_info(into),
+            });
+        }
+    }
+    let archive = agents
+        .into_iter()
+        .filter(|n| !used.contains(&n.id) && stale_note(n, now, 30))
+        .map(note_info)
+        .collect();
+    NoteTidyPlan { archive, merges }
+}
 pub(crate) fn note_info(n: &Note) -> NoteInfo {
     let text: Vec<&str> = n
         .content
@@ -705,6 +950,8 @@ pub(crate) fn note_info(n: &Note) -> NoteInfo {
         by_user: n.by_user,
         all_bots: !n.keep_from_agents,
         keep_from_agents: n.keep_from_agents,
+        archived: n.archived,
+        owner_opened_at: n.owner_opened_at,
     }
 }
 
@@ -766,6 +1013,67 @@ pub(crate) fn wikilinks(text: &str) -> impl Iterator<Item = &str> {
         let target = inner.split(['|', '#']).next()?.trim();
         (!target.is_empty()).then_some(target)
     })
+}
+
+fn version_of(old: &Note) -> NoteVersion {
+    NoteVersion {
+        version: old.version,
+        title: old.title.clone(),
+        content: old.content.clone(),
+        updated_at: old.updated_at,
+        agent_edit: old.agent_edit,
+        edit_session: old.edit_session.clone(),
+    }
+}
+
+/// Change only the name inside a drawn link. Leave Markdown examples, aliases, headings,
+/// whitespace and links by id as written. Offsets refer to the original UTF-8, not rendered text.
+fn renamed_links(text: &str, old: &str, new: &str) -> Result<Option<String>, ()> {
+    use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+    let mut out = String::new();
+    let mut copied = 0;
+    for (event, span) in
+        Parser::new_ext(text, Options::ENABLE_WIKILINKS | Options::ENABLE_TABLES).into_offset_iter()
+    {
+        if !matches!(
+            event,
+            Event::Start(Tag::Link {
+                link_type: LinkType::WikiLink { .. },
+                ..
+            })
+        ) {
+            continue;
+        }
+        let Some(inner) = text[span.clone()]
+            .strip_prefix("[[")
+            .and_then(|s| s.strip_suffix("]]"))
+        else {
+            continue;
+        };
+        if inner.contains(['[', ']', '\n']) {
+            continue;
+        }
+        let field = inner.split(['|', '#']).next().unwrap_or_default();
+        let name = field.trim();
+        if name == new || name.to_lowercase() != old {
+            continue;
+        }
+        let start = span.start + 2 + (field.len() - field.trim_start().len());
+        out.push_str(&text[copied..start]);
+        out.push_str(new);
+        copied = start + name.len();
+        if out.len() > MAX_NOTE {
+            break;
+        }
+    }
+    if copied == 0 {
+        return Ok(None);
+    }
+    if out.len() + text.len() - copied > MAX_NOTE {
+        return Err(());
+    }
+    out.push_str(&text[copied..]);
+    Ok(Some(out))
 }
 
 /// Note ids in a text (`nt_` and 12 letters or digits, as `save_note` makes them).
@@ -867,6 +1175,171 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    #[tokio::test]
+    async fn archive_migrates_legacy_owner_edits_and_preserves_backlinks() {
+        let (e, _dir) = engine().await;
+        let mut n =
+            e.0.save_note(None, "Legacy", "Agent draft".into(), None, None, false)
+                .unwrap();
+        save(&e, Some(&n.id), "Owner edit").await;
+        n =
+            e.0.save_note(
+                Some(&n.id),
+                "Legacy",
+                "Agent refresh".into(),
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+        // Simulate the previous store format's creator-only ownership.
+        n.by_user = false;
+        n.created_at = now_ms().saturating_sub(90 * 86_400_000);
+        e.store().put_note(&n).unwrap();
+        // An agent's note nobody touched, from before the agent marker existed.
+        let mut old =
+            e.0.save_note(None, "Old", "Agent text".into(), None, None, false)
+                .unwrap();
+        old.agent_edit = false;
+        e.store().put_note(&old).unwrap();
+        e.0.organize_notes(now_ms()).unwrap();
+        let migrated = e.0.note(&n.id).unwrap();
+        assert!(migrated.by_user && !migrated.archived);
+        assert!(
+            !e.0.note(&old.id).unwrap().by_user,
+            "an untouched agent note stays an agent's"
+        );
+        let reference = save(&e, None, &format!("See [[{}]]", n.id)).await;
+        e.handle(
+            Request::SetNoteArchived {
+                id: reference.id.clone(),
+                archived: true,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let links: Vec<NoteInfo> = serde_json::from_value(
+            e.handle(Request::NoteBacklinks { id: n.id }, None)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(links.iter().any(|x| x.id == reference.id && x.archived));
+    }
+    #[tokio::test]
+    async fn archive_keeps_links_knowledge_and_owner_edits() {
+        let (e, _dir) = engine().await;
+        let mut n =
+            e.0.save_note(
+                None,
+                "Checklist",
+                "one two three four five six seven eight nine".into(),
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+        n.created_at = now_ms() - 61 * 86_400_000;
+        e.store().put_note(&n).unwrap();
+        e.0.organize_notes(now_ms()).unwrap();
+        assert!(e.0.note(&n.id).unwrap().archived);
+        assert!(links_to("[[Checklist]]", &e.0.note(&n.id).unwrap()));
+        let restored = e
+            .handle(
+                Request::SetNoteArchived {
+                    id: n.id.clone(),
+                    archived: false,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!serde_json::from_value::<Note>(restored).unwrap().archived);
+        e.0.organize_notes(now_ms()).unwrap();
+        assert!(
+            !e.0.note(&n.id).unwrap().archived,
+            "restoring keeps it current"
+        );
+        let edited = save(&e, Some(&n.id), "Owner's changes").await;
+        assert!(edited.by_user);
+        let agent =
+            e.0.save_note(
+                Some(&n.id),
+                "Album",
+                "Agent's later update".into(),
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+        assert!(agent.by_user, "ownership is sticky after an owner edit");
+        e.0.organize_notes(now_ms() + 90 * 86_400_000).unwrap();
+        assert!(!e.0.note(&n.id).unwrap().archived);
+    }
+
+    #[tokio::test]
+    async fn tidy_proposal_requires_unchanged_confirmation_and_keeps_originals() {
+        let (e, _dir) = engine().await;
+        let text = "one two three four five six seven eight nine ten";
+        let a =
+            e.0.save_note(None, "Packing checklist", text.into(), None, None, false)
+                .unwrap();
+        let b =
+            e.0.save_note(
+                None,
+                "Packing checklist",
+                format!("{text} eleven"),
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+        let plan = tidy_plan(&e.store().notes().unwrap(), now_ms());
+        assert_eq!(plan.merges.len(), 1);
+        assert!(!e.0.note(&a.id).unwrap().archived);
+        e.handle(Request::GetNote { id: a.id.clone() }, None)
+            .await
+            .unwrap();
+        assert!(
+            e.0.apply_note_tidy(plan).is_err(),
+            "opening after preview invalidates it"
+        );
+        let plan = tidy_plan(&e.store().notes().unwrap(), now_ms());
+        let from = plan.merges[0].from.id.clone();
+        let into = plan.merges[0].into.id.clone();
+        e.0.apply_note_tidy(plan).unwrap();
+        assert!(e.0.note(&from).unwrap().archived);
+        // Merging was the owner's choice; the words stay the agents' own.
+        assert!(!e.0.note(&into).unwrap().by_user);
+        assert_eq!(e.store().note_count().unwrap(), 2);
+        assert!(e.0.note(&a.id).unwrap().content.contains(text));
+        assert!(e.0.note(&b.id).unwrap().content.contains(text));
+    }
+
+    #[tokio::test]
+    async fn archive_ignores_agent_refresh_but_respects_owner_opens() {
+        let (e, _dir) = engine().await;
+        let mut n =
+            e.0.save_note(None, "Weekly summary", "saved".into(), None, None, false)
+                .unwrap();
+        n.created_at = now_ms() - 45 * 86_400_000;
+        e.store().put_note(&n).unwrap();
+        assert_eq!(tidy_plan(&[n.clone()], now_ms()).archive.len(), 1);
+        e.handle(Request::GetNote { id: n.id.clone() }, None)
+            .await
+            .unwrap();
+        assert!(
+            tidy_plan(&[e.0.note(&n.id).unwrap()], now_ms())
+                .archive
+                .is_empty()
+        );
+        n.created_at -= 30 * 86_400_000;
+        n.updated_at = now_ms();
+        e.store().put_note(&n).unwrap();
+        e.0.organize_notes(now_ms()).unwrap();
+        assert!(e.0.note(&n.id).unwrap().archived);
+    }
     #[tokio::test]
     async fn pictures_are_kept_by_their_content_and_read_in_pieces() {
         let (e, dir) = engine().await;

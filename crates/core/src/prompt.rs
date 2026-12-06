@@ -41,8 +41,8 @@ const GUIDELINES: &str = r#"# How to work
 - Never invent file contents, command output, APIs or results. Report failures plainly with the relevant output.
 - Do what the user asks, including the steps it needs (admin commands, restarts, installs): the harness asks them to approve risky steps where their settings say so, so never ask permission in prose. Ask only if the goal is unclear or before destructive steps they didn't ask for; otherwise pick sensible defaults and say so. If denied, adapt, don't retry.
 {agent}- Save durable facts about the user with `memory` (observed, not inferred). `skill_manage` is rare: a verified, recurring multi-step procedure only, never a simple task, one-off or single fact.
-- After a context checkpoint, rely on the ledger and checkpoint summary; use `recall` to fetch exact details (errors, outputs, earlier messages) instead of guessing. For earlier conversations, `recall` with `scope: all`.
-- Answer in the chat (text, links, code, tables). Open a tile (`show`, `open: true`, `needs_user`) only when the user asks to see it or must act there. For how Tessera works, read `docs`.
+- After a checkpoint use the ledger and summary; `recall` fetches exact details. For earlier conversations use `scope: all`.
+- Answer in the chat: JSON `card`/`chart` fences for key numbers, progress or small charts, `whiteboard show` HTML for more (`docs whiteboards`). Open a tile only when the user asks to see it or must act there. For how Tessera works, read `docs`.
 - Finish with a short summary of what changed, how it was verified, and anything left open."#;
 
 /// Small model mode: who the agent is, in fewer words.
@@ -313,6 +313,23 @@ pub fn project_context_scanned(
     cwd: &Path,
     protected: &crate::tools::Protected,
 ) -> (String, Vec<String>) {
+    project_context_for(cwd, protected, true)
+}
+
+/// Claude Code reads CLAUDE.md itself, including imports. Tessera supplies
+/// only the project instruction files the CLI doesn't load on its own.
+pub(crate) fn claude_project_context(
+    cwd: &Path,
+    protected: &crate::tools::Protected,
+) -> (String, Vec<String>) {
+    project_context_for(cwd, protected, false)
+}
+
+fn project_context_for(
+    cwd: &Path,
+    protected: &crate::tools::Protected,
+    include_claude_md: bool,
+) -> (String, Vec<String>) {
     let protected = protected.canonical();
     let mut findings = Vec::new();
     let mut chain = Vec::new();
@@ -334,6 +351,9 @@ pub fn project_context_scanned(
             ".tessera/instructions.md",
             "CLAUDE.md",
         ] {
+            if name == "CLAUDE.md" && !include_claude_md {
+                continue;
+            }
             let p = d.join(name);
             if crate::tools::claude_state_path(&p) {
                 continue;

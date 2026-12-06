@@ -124,6 +124,7 @@ impl Rig {
         self.engine
             .handle(
                 Request::Send {
+                    voice: None,
                     session_id: s.id.clone(),
                     content: vec![ContentPart::text(text)],
                     delivery: Delivery::Auto,

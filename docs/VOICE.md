@@ -18,9 +18,10 @@ service unless you pick one.
 - **Voice conversation**: when the message box is empty, the button where
   Send usually is starts a conversation (the waves icon). Speak; when you
   pause, your words are sent to the chat's model. The answer is read out
-  while it is written. Silence ends a recorded turn after 800 ms. Sustained
-  speech (320 ms) interrupts playback and the pending agent answer. Tap **End**
-  (or press Escape) to stop voice. Work already sent continues unless you Stop it.
+  while it is written. With microphone capture, a steady phrase ends after
+  about half a second of quiet. Short or hesitant phrases get more time.
+  Talk over the answer or tap **Interrupt** to stop it. Tap **End** (or press
+  Escape) to release the microphone. Work already sent continues unless stopped.
 - While the microphone is on, the message box shows a red dot (and an input
   level for server capture). The microphone is only ever on after you tapped
   it, and it turns off when you end voice, close or switch chats, disconnect,
@@ -86,6 +87,13 @@ What "on this device" can do depends on the device:
   16 MiB. Finished dictation releases the microphone before transcription;
   a voice conversation keeps listening so you can interrupt.
 
+On Linux and Windows, your server keeps one Piper voice ready for two minutes
+between sentences so it doesn't have to reload it every time. Requests take
+turns. Changing the voice or language clears the old voice, and an interrupted
+sentence is never played for the next request. If the ready voice fails twice,
+Tessera tries the original way of starting it for one sentence. Speech
+recognition is unchanged.
+
 ## Privacy
 
 - Tessera does not keep your voice by default. Audio is handled in memory (or a private
@@ -135,13 +143,19 @@ What "on this device" can do depends on the device:
   speech after echo cancellation to stop playback, then filters repeated
   answer text before sending. Speaker/room echo handling is best effort, not
   a guarantee; headphones give the most reliable interruptions.
-- The first complete streamed sentence is spoken before the agent turn ends.
-  Cloud speech prepares at most one following sentence during playback. Stop
-  and barge-in cancel both current speech and this lookahead. Later text is not
-  pre-synthesized. A short local listening tone and optional haptic mark capture
-  start. The tone is cleared from recorded input. Platform echo cancellation and
-  a 250 ms playback tail guard help prevent loops. Playback-only noise is never
-  transcribed.
+- Voice reads complete sentences as they arrive. You may hear a short lead-in
+  before the agent starts working. Once that step calls a tool, the current
+  sentence can finish, but nothing else from that step is read. The final
+  answer is read as it arrives. Turning voice off or changing the route stops
+  capture on other connected, up-to-date devices.
+  Server and cloud speech prepare at most one following sentence during playback.
+  Interruption cancels both requests and keeps the start of the user's speech.
+  Fenced code and tables get a short pointer to the chat, and links are
+  spoken by hostname, not by their full address. Reasoning and tool calls
+  themselves are not read. A longer tool run can play a short local
+  cue in a conversation using microphone capture. A brief sound by itself
+  does not make a conversation turn. These checks are not a guarantee against
+  all microphone noise or speaker echoes.
 
 ## Not yet (phase 2)
 
@@ -195,6 +209,24 @@ Requests use the fixed HTTPS OpenRouter host with redirects disabled, TLS
 verification, bounded chunked/error bodies and connection-scoped cancellation.
 Errors scrub credentials and URLs. `openrouter_key` is a read-only capability,
 not a credential. Cloud partial transcription is rejected before dispatch.
+
+## Repeat a private conversation timing run
+
+`apps/tessera/ui/tests/e2e/voice-bench.sh` uses a throwaway Tessera server, a
+scripted loopback model, and a WAV fed into the browser's microphone graph. It
+needs a built `TESSERA_BIN`, `CHROMIUM`, `E2E_OUT` and `VOICE_ENGINES`. Put the
+SHA-256 checked Linux x64 downloads from `voice/catalog.rs` in `VOICE_ENGINES`.
+Extract each program archive to its own `whisper/` or `piper/` folder there.
+Keep the models, Piper voice and its JSON at the top level. Optionally set
+`VOICE_WAV` to a recorded speech file, or use the built-in synthetic WAV fixture
+(requires FFmpeg with Flite). Use available throwaway ports only. On a shared
+server run at low load. The script takes the heavy lock for the browser run.
+
+The measurements use the audio-file end, final transcription, first streamed
+text and the browser's `playing` event. The last one measures browser playback,
+not the time a real loudspeaker becomes audible. The test also replays the WAV
+across the answer to exercise interruption. It doesn't exercise room acoustics,
+real microphones, native Android or any paid provider.
 
 ## Current latency evidence
 

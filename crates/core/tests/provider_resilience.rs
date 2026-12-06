@@ -45,7 +45,13 @@ async fn chat(
 ) -> impl IntoResponse {
     // Title requests are not part of the story.
     let system = req["messages"][0]["content"].as_str().unwrap_or("");
-    if system.starts_with("You name conversations") {
+    let shared_slot_title = req["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .is_some_and(|last| {
+            last["role"] == "user" && last["content"].to_string().contains("[Chat title request]")
+        });
+    if shared_slot_title || system.starts_with("You name conversations") {
         return sse("Title").into_response();
     }
     if let Some(chunks) = f.script.lock().pop_front() {
@@ -195,6 +201,7 @@ impl Rig {
         self.engine
             .handle(
                 Request::Send {
+                    voice: None,
                     session_id: s.id.clone(),
                     content: vec![ContentPart::text(text)],
                     delivery: Delivery::Auto,
@@ -212,6 +219,7 @@ impl Rig {
         self.engine
             .handle(
                 Request::Send {
+                    voice: None,
                     session_id: id.into(),
                     content: vec![ContentPart::text(text)],
                     delivery: Delivery::Auto,
@@ -983,6 +991,7 @@ async fn a_message_before_the_error_response_wakes_the_retry_exactly_once() {
         r.engine
             .handle(
                 Request::Send {
+                    voice: None,
                     session_id: id.clone(),
                     content: vec![ContentPart::text("also consider this")],
                     delivery: Delivery::Auto,
@@ -1028,6 +1037,7 @@ async fn an_explicit_plan_reset_is_longer_but_still_message_and_stop_aware() {
     r.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: id.clone(),
                 content: vec![ContentPart::text("try again")],
                 delivery: Delivery::Auto,

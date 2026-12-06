@@ -13,6 +13,10 @@ export function ApprovalCard(props: { sessionId: string; request: ApprovalReques
   const [busy, setBusy] = createSignal<ApprovalDecision | null>(null);
   const [showArgs, setShowArgs] = createSignal(false);
   const r = () => props.request;
+  const privateSite = () => {
+    const args = r().arguments;
+    return r().tool === "browser" && args != null && typeof args === "object" && !Array.isArray(args) && Object.keys(args).length === 1 && "site" in args && typeof args.site === "string";
+  };
   const presentation = () => toolPresentation(r().tool, r().arguments);
   // A call on one of the user's machines names the machine first ("On Desktop: run cargo build in ~/proj").
   const machine = () => (isMachineTool(r().tool) ? machineCall(r().arguments, r().summary) : null);
@@ -99,7 +103,7 @@ export function ApprovalCard(props: { sessionId: string; request: ApprovalReques
             <Show when={busy() === "allow_session"} fallback={<Icon name="shieldCheck" size={16} />}>
               <Spinner size={14} />
             </Show>
-            Allow for this session
+            {privateSite() ? "Allow this site for this chat" : "Allow for this session"}
           </button>
         </Show>
         <button type="button" class="btn btn-ghost danger-text" disabled={!!busy()} onClick={() => decide("deny")}>

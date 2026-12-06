@@ -1432,6 +1432,7 @@ impl App {
         let restore = text_s.clone();
         self.call::<Value, _>(
             Request::Send {
+                voice: None,
                 session_id: sid,
                 content: vec![ContentPart::text(text_s)],
                 delivery,

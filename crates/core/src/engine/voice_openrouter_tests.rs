@@ -201,12 +201,14 @@ async fn fake_openrouter_handles_both_directions_and_bounded_failures() {
             *fixture.lock().unwrap() = (
                 status,
                 "application/json",
-                br#"{"error":{"message":"fixture-router-key"}}"#.to_vec(),
+                br#"{"error":{"message":"fixture-router-key and a private voice fixture"}}"#
+                    .to_vec(),
                 chunked,
             );
             for error in [stt().await.unwrap_err(), tts().await.unwrap_err()] {
                 assert_eq!(error.code, ErrorCode::Provider);
                 assert!(!error.message.contains("fixture-router-key"));
+                assert!(!error.message.contains("private voice fixture"));
             }
         }
         for (kind, bytes) in [

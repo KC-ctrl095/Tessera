@@ -8,6 +8,7 @@
 
 pub mod anthropic;
 pub mod local;
+mod model_list;
 pub mod openai_chat;
 pub mod openrouter;
 pub mod responses;
@@ -128,6 +129,12 @@ impl LlmError {
             plan_reset: false,
             unreachable: false,
         }
+    }
+
+    /// The provider answered 401: the credential itself was refused (a
+    /// revoked or expired token), unlike 403 (not allowed).
+    pub fn is_unauthorized(&self) -> bool {
+        self.kind == ErrorKind::Auth && self.message.starts_with("HTTP 401")
     }
 
     /// The stream ended without the provider's end-of-reply marker: the

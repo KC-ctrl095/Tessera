@@ -3,33 +3,33 @@
 /**
  * A markdown document in the notes library, made by the user or an agent.
  */
-export type Note = { id: string, title: string, 
+export type Note = { id: string, title: string,
 /**
  * Markdown (rendered sanitised, never as raw HTML).
  */
-content: string, 
+content: string,
 /**
  * Bumped on every change (`save_note`'s `base_version`).
  */
-version: number, created_at: number, updated_at: number, 
+version: number, created_at: number, updated_at: number,
 /**
  * The chat that made it.
  */
-session_id?: string, by_user: boolean, 
+session_id?: string, by_user: boolean,
 /**
  * The latest change was an agent's (its `note` tool), not the user's.
  */
-agent_edit: boolean, 
+agent_edit: boolean,
 /**
  * The chat whose agent made that change (never a private one).
  */
-edit_session?: string, 
+edit_session?: string,
 /**
  * For older apps (their "All my bots" choice): always the opposite
  * of `keep_from_agents` now. Older servers (before batch 17) meant
  * by it that bots with their own memory may read the note too.
  */
-all_bots?: boolean, 
+all_bots?: boolean,
 /**
  * The user keeps it from agents (`set_note_agents`): no agent or bot
  * reads it, lists it or changes it, except where the user brought it
@@ -37,4 +37,12 @@ all_bots?: boolean,
  * or gave it to a bot as knowledge. Off by default: every agent and
  * bot may read every note. Servers before batch 17 don't send it.
  */
-keep_from_agents?: boolean, };
+keep_from_agents?: boolean,
+/**
+ * Archived notes remain readable, searchable and usable as bot knowledge.
+ */
+archived?: boolean,
+/**
+ * Last opened by the owner, not by an agent. Unix milliseconds.
+ */
+owner_opened_at?: number, };

@@ -10,11 +10,11 @@ import { Advanced, Card, LoadingBlock, Row, ThisDevice } from "./kit";
 import { playback, support } from "../../lib/voice/engines";
 
 const choices = [
-  ["auto", "Automatic", "Private speech on this device, otherwise your server. No cloud speech."],
-  ["device", "On this device", "Offline engines only. Support depends on the device and language."],
-  ["server", "On my server", "Whisper and Piper on your own server. Downloads once on first use."],
-  ["openai", "OpenAI with my key", "Paid speech services. Your audio goes to OpenAI only when you choose this."],
-  ["openrouter", "OpenRouter (your key)", "Paid cloud speech through OpenRouter and its speech providers. Your chosen chat model still answers."],
+  ["auto", "Automatic", "Uses offline speech on this device when available, otherwise your server. No cloud speech fees."],
+  ["device", "On this device", "Speech stays on this device. No cloud fees. Needs an offline engine for your language."],
+  ["server", "On my server", "Audio goes to your Tessera server only. No cloud fees. Downloads the engines on first use."],
+  ["openai", "OpenAI with my key", "Your audio and spoken answers go to the OpenAI service you set up. Usage is paid by you and billed separately from chat."],
+  ["openrouter", "OpenRouter (your key)", "Your audio and spoken answers go to OpenRouter and its speech providers. Speech is billed separately from chat."],
   ["off", "Off", "No recording. Voice buttons offer an explicit turn-on choice."],
 ];
 const services = [

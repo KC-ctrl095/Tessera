@@ -49,7 +49,7 @@ export async function support(language: string, signal?: AbortSignal): Promise<{
 let listenGeneration = 0;
 export async function listen(language: string, device: boolean, words: (text: string, final: boolean) => void, failed: (e: Error) => void, signal?: AbortSignal): Promise<Input> {
   checkAbort(signal);
-  if (!device) { const recorder = await startRecording(signal); checkAbort(signal); return { recorder, finish() {}, cancel: () => recorder.cancel() }; }
+  if (!device) { const recorder = await startRecording(signal, failed); checkAbort(signal); return { recorder, finish() {}, cancel: () => recorder.cancel() }; }
   if (android()) {
     const gen = ++listenGeneration, operation = crypto.randomUUID();
     const { Channel, invoke } = await import("@tauri-apps/api/core");
@@ -82,45 +82,60 @@ export async function listen(language: string, device: boolean, words: (text: st
   return { finish() { active = false; r.stop(); }, cancel() { signal?.removeEventListener("abort", cancel); cancel(); } };
 }
 
-export interface Playback { play(text: string, audio?: { audio: string; mime: string }): Promise<void>; cancel(): void }
+export interface Playback {
+  play(text: string, audio?: { audio: string; mime: string }, started?: () => void): Promise<void>;
+  cancel(): void;
+}
 export function playback(language: string, device: boolean): Playback {
   let cancel: (() => void) | undefined;
   return {
-    async play(text, audio) {
-      if (device && android()) {
-        const abort = new AbortController(), operation = crypto.randomUUID();
-        cancel = () => abort.abort();
-        const { invoke } = await import("@tauri-apps/api/core");
-        checkAbort(abort.signal);
-        cancel = () => { abort.abort(); void invoke("voice_quiet", { operation }).catch(() => {}); };
-        await cancellable(invoke("voice_say", { language, text, operation }), abort.signal);
-        checkAbort(abort.signal);
-        return;
-      }
-      return new Promise<void>((resolve, reject) => {
-        let ended = false;
-        const finish = (error?: Error) => { if (ended) return; ended = true; cancel = undefined; error ? reject(error) : resolve(); };
-        if (device) {
-          const voice = speechSynthesis.getVoices().find((v) => v.localService && v.lang.split("-")[0] === language.split("-")[0]);
-          if (!voice) return finish(new Error("No offline voice for this language is installed. Choose Automatic or On my server."));
-          const utterance = new SpeechSynthesisUtterance(text); utterance.voice = voice; utterance.lang = language;
-          utterance.onend = () => finish(); utterance.onerror = () => finish(new Error("Could not speak on this device."));
-          cancel = () => { utterance.onend = utterance.onerror = null; speechSynthesis.cancel(); finish(); };
-          speechSynthesis.speak(utterance);
-        } else {
-          if (!audio) return finish(new Error("No audio came from the server."));
-          // Only audio, and no more than the server's own 16 MiB limit (base64: 4/3).
-          if (!/^audio\/[a-z0-9.+-]+$/i.test(audio.mime) || audio.audio.length > 22_400_000) return finish(new Error("The server sent something that isn't speech."));
-          const bytes = Uint8Array.from(atob(audio.audio), (c) => c.charCodeAt(0));
-          const url = URL.createObjectURL(new Blob([bytes], { type: audio.mime }));
-          const player = new Audio(url);
-          const cleanup = () => { player.pause(); player.removeAttribute("src"); player.load(); URL.revokeObjectURL(url); };
-          player.onended = () => { cleanup(); finish(); };
-          player.onerror = () => { cleanup(); finish(new Error("Could not play speech. Tap voice again to retry.")); };
-          cancel = () => { player.onended = player.onerror = null; cleanup(); finish(); };
-          void player.play().catch(() => { cleanup(); finish(new Error("Audio playback was blocked. Tap voice again to retry.")); });
+    async play(text, audio, started) {
+      let stop: ((error?: Error) => void) | undefined;
+      const limit = Math.min(90_000, Math.max(15_000, text.length * 150 + 8000));
+      const cancelOnTimeout = setTimeout(() => stop?.(new Error("Speech playback stopped responding. Tap voice to try again.")), limit);
+      try {
+        if (device && android()) {
+          const abort = new AbortController(), operation = crypto.randomUUID();
+          cancel = stop = () => abort.abort();
+          const { invoke } = await import("@tauri-apps/api/core");
+          checkAbort(abort.signal);
+          cancel = stop = () => { abort.abort(); void invoke("voice_quiet", { operation }).catch(() => {}); };
+          // The native bridge reports completion, not the audio onset. Once
+          // submitted, let its one current utterance finish on a tool call.
+          const speaking = invoke("voice_say", { language, text, operation });
+          started?.();
+          await cancellable(speaking, abort.signal);
+          checkAbort(abort.signal);
+          return;
         }
-      });
+        return await new Promise<void>((resolve, reject) => {
+          let ended = false;
+          const finish = (error?: Error) => { if (ended) return; ended = true; cancel = undefined; error ? reject(error) : resolve(); };
+          if (device) {
+            const voices = speechSynthesis.getVoices().filter(v => v.localService);
+            const voice = voices.find(v => v.lang.toLowerCase() === language.toLowerCase()) ?? voices.find(v => v.lang.split("-")[0] === language.split("-")[0]);
+            if (!voice) return finish(new Error("No offline voice for this language is installed. Choose Automatic or On my server."));
+            const utterance = new SpeechSynthesisUtterance(text); utterance.voice = voice; utterance.lang = language;
+            utterance.onstart = () => started?.();
+            utterance.onend = () => finish(); utterance.onerror = () => finish(new Error("Could not speak on this device."));
+            cancel = stop = (error?: Error) => { utterance.onstart = utterance.onend = utterance.onerror = null; speechSynthesis.cancel(); finish(error); };
+            speechSynthesis.speak(utterance);
+          } else {
+            if (!audio) return finish(new Error("No audio came from the server."));
+            // Only audio, and no more than the server's own 16 MiB limit (base64: 4/3).
+            if (!/^audio\/[a-z0-9.+-]+$/i.test(audio.mime) || audio.audio.length > 22_400_000) return finish(new Error("The server sent something that isn't speech."));
+            const bytes = Uint8Array.from(atob(audio.audio), (c) => c.charCodeAt(0));
+            const url = URL.createObjectURL(new Blob([bytes], { type: audio.mime }));
+            const player = new Audio(url);
+            player.onplaying = () => started?.();
+            const cleanup = () => { player.onplaying = null; player.pause(); player.removeAttribute("src"); player.load(); URL.revokeObjectURL(url); };
+            player.onended = () => { cleanup(); finish(); };
+            player.onerror = () => { cleanup(); finish(new Error("Could not play speech. Tap voice again to retry.")); };
+            cancel = stop = (error?: Error) => { player.onended = player.onerror = null; cleanup(); finish(error); };
+            void player.play().catch(() => { cleanup(); finish(new Error("Audio playback was blocked. Tap voice again to retry.")); });
+          }
+        });
+      } finally { clearTimeout(cancelOnTimeout); if (cancel === stop) cancel = undefined; }
     },
     cancel() { cancel?.(); cancel = undefined; },
   };

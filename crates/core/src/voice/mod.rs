@@ -22,6 +22,7 @@ use tessera_proto::{VoiceChoice, VoiceServer};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 
+mod piper;
 mod process;
 mod retention;
 mod space;
@@ -62,7 +63,7 @@ pub struct Voice {
     dir: PathBuf,
     install: Mutex<Install>,
     listen: Semaphore,
-    speak: Semaphore,
+    speak: piper::Speaker,
     /// Seconds of work per second of speech (smoothed over final results).
     pace: Mutex<Option<f64>>,
 }
@@ -79,7 +80,7 @@ impl Voice {
             dir,
             install: Mutex::new(Install::default()),
             listen: Semaphore::new(1),
-            speak: Semaphore::new(1),
+            speak: piper::Speaker::default(),
             pace: Mutex::new(None),
         }
     }
@@ -223,7 +224,8 @@ impl Voice {
 
     /// Download what the model and voice still need, in the background
     /// (once at a time), then check that both engines really run here.
-    pub fn install(self: &Arc<Self>, http: reqwest::Client, model_pref: &str, voice_id: &str) {
+    pub fn install(self: &Arc<Self>, model_pref: &str, voice_id: &str) {
+        let http = download_client();
         let model = Self::model_for(model_pref).to_string();
         let voice = voice_id.to_string();
         {
@@ -239,6 +241,11 @@ impl Voice {
         let me = self.clone();
         tokio::spawn(async move {
             let result = me.install_now(&http, &model, &voice).await;
+            // The phone only shows the last error; the log keeps every one.
+            match &result {
+                Ok(()) => tracing::info!("speech engines installed ({model}, {voice})"),
+                Err(e) => tracing::warn!("speech install failed ({model}, {voice}): {e}"),
+            }
             let mut i = me.install.lock();
             i.running = false;
             i.error = result.err();
@@ -315,9 +322,14 @@ impl Voice {
     async fn check(&self, model: &str, voice: &str) -> Result<(), String> {
         let spoken = if self.piper_bin().is_some() && self.voice_file(voice).is_some() {
             Some(
-                self.speak("Testing, one two three.", voice)
-                    .await
-                    .map_err(|e| format!("the voice doesn't run on this computer: {e}"))?,
+                self.speak_piper(
+                    "Testing, one two three.",
+                    voice,
+                    self.piper_generation(),
+                    true,
+                )
+                .await
+                .map_err(|e| format!("the voice doesn't run on this computer: {e}"))?,
             )
         } else {
             None
@@ -325,8 +337,9 @@ impl Voice {
         if self.whisper_bin().is_some() && self.model_file(model).is_some() {
             let audio = match &spoken {
                 Some(w) => w.clone(),
-                // Half a second of silence still runs the whole model.
-                None => wav::encode_pcm16(16_000, &[0; 8_000]),
+                // A tiny synthetic signal passes the silent-input fast path
+                // so the engine is still checked when Piper isn't present.
+                None => wav::encode_pcm16(16_000, &[100; 8_000]),
             };
             self.transcribe(&audio, "audio/wav", model, "en", false)
                 .await
@@ -349,6 +362,18 @@ impl Voice {
             || Failure::NotReady("the server's speech recognition isn't set up yet".into());
         let bin = self.whisper_bin().ok_or_else(not_ready)?;
         let model = self.model_file(model_pref).ok_or_else(not_ready)?;
+        if audio.len() as u64 > AUDIO_BYTES {
+            return Err(Failure::Bad("the recording is larger than 16 MB".into()));
+        }
+        let info = wav::info(audio);
+        if let Some(i) = info {
+            if i.seconds() > AUDIO_SECONDS {
+                return Err(Failure::Bad("record at most two minutes at a time".into()));
+            }
+            if i.seconds() < 0.1 || wav::silent(audio) {
+                return Ok(String::new());
+            }
+        }
         let _turn = if partial {
             self.listen.try_acquire().map_err(|_| Failure::Busy)?
         } else {
@@ -357,18 +382,14 @@ impl Voice {
                 .map_err(|_| Failure::Busy)?
                 .map_err(|_| Failure::Busy)?
         };
-        if audio.len() as u64 > AUDIO_BYTES {
-            return Err(Failure::Bad("the recording is larger than 16 MB".into()));
-        }
         let tmp = Scratch::new(&self.dir.join("tmp")).map_err(Failure::Failed)?;
-        let _ = mime; // legacy/compressed audio is always normalized and bounded.
-        let (input, secs) = match wav::info(audio) {
+        let (input, secs) = match info {
             Some(i) => (
                 tmp.write("in.wav", audio).map_err(Failure::Failed)?,
                 Some(i.seconds()),
             ),
             None => {
-                let path = convert(&tmp, audio).await?;
+                let path = convert(&tmp, audio, mime).await?;
                 let bytes = read_audio(&path).await?;
                 let secs = wav::info(&bytes).map(|i| i.seconds());
                 (path, secs)
@@ -404,11 +425,15 @@ impl Voice {
             "1".into(),
             "-nf".into(),
         ];
+        let whole = args.clone();
+        let mut shortened = false;
         if let Some(s) = secs {
             // The model looks at 30 s windows; a short clip needs a part of
-            // one (50 positions a second), which is what makes it quick.
-            let ctx = ((s * 50.0).ceil() as u32 + 128).clamp(384, 1500);
+            // one (50 positions a second), which is what makes it quick. Less
+            // than 640 made the tiny model repeat 8 of 12 short phrases.
+            let ctx = ((s * 50.0).ceil() as u32 + 128).clamp(640, 1500);
             args.extend(["-ac".into(), ctx.to_string()]);
+            shortened = ctx < 1500;
         }
         let limit = secs.map_or(300.0, |s| (30.0 + 8.0 * s).min(600.0));
         let started = Instant::now();
@@ -418,11 +443,48 @@ impl Voice {
             let mut p = self.pace.lock();
             *p = Some(p.map_or(pace, |old| old * 0.6 + pace * 0.4));
         }
-        Ok(clean_transcript(&String::from_utf8_lossy(&out)))
+        let text = clean_transcript(&String::from_utf8_lossy(&out));
+        // With a part of the window Whisper can still repeat what it heard
+        // until it runs out of room ("Yes. Yes. Yes. …"). Then it is asked
+        // again with the whole window: slower, and only when that happened.
+        let text = if shortened && looped(&text, 3) {
+            let out = run(&bin, &whole, None, &tmp.dir, Duration::from_secs_f64(limit)).await?;
+            clean_transcript(&String::from_utf8_lossy(&out))
+        } else {
+            text
+        };
+        Ok(filter_transcript(text, secs))
     }
 
     /// Text to speech with the server's voice: a WAV file.
     pub async fn speak(&self, text: &str, voice_id: &str) -> Result<Vec<u8>, Failure> {
+        self.speak_at(text, voice_id, self.piper_generation()).await
+    }
+
+    pub(crate) async fn speak_at(
+        &self,
+        text: &str,
+        voice_id: &str,
+        generation: u64,
+    ) -> Result<Vec<u8>, Failure> {
+        self.speak_piper(text, voice_id, generation, false).await
+    }
+
+    pub(crate) fn piper_generation(&self) -> u64 {
+        self.speak.generation()
+    }
+
+    pub(crate) fn reset_piper(&self) {
+        self.speak.reset();
+    }
+
+    async fn speak_piper(
+        &self,
+        text: &str,
+        voice_id: &str,
+        generation: u64,
+        check: bool,
+    ) -> Result<Vec<u8>, Failure> {
         let not_ready = || Failure::NotReady("the server's voice isn't set up yet".into());
         let bin = self.piper_bin().ok_or_else(not_ready)?;
         let model = self.voice_file(voice_id).ok_or_else(not_ready)?;
@@ -436,21 +498,20 @@ impl Voice {
         if line.is_empty() {
             return Err(Failure::Bad("nothing to say".into()));
         }
-        let _turn = tokio::time::timeout(Duration::from_secs(90), self.speak.acquire())
-            .await
-            .map_err(|_| Failure::Busy)?
-            .map_err(|_| Failure::Busy)?;
-        let tmp = Scratch::new(&self.dir.join("tmp")).map_err(Failure::Failed)?;
-        let out = tmp.dir.join("out.wav");
-        let args = vec![
-            "--model".to_string(),
-            model.to_string_lossy().into_owned(),
-            "--output_file".into(),
-            out.to_string_lossy().into_owned(),
-        ];
         let limit = Duration::from_secs((20 + line.len() as u64 / 8).min(300));
-        run(&bin, &args, Some(format!("{line}\n")), &tmp.dir, limit).await?;
-        read_audio(&out).await
+        self.speak
+            .speak(
+                &self.dir.join("tmp"),
+                piper::Speech {
+                    bin,
+                    model,
+                    text: line,
+                    generation,
+                    check,
+                },
+                limit,
+            )
+            .await
     }
 
     /// Keep a recording (the user turned keeping on): `voice/recordings`.
@@ -597,9 +658,22 @@ impl Drop for Scratch {
     }
 }
 
-/// Audio the engine can't read (Opus, AAC) made into WAV with ffmpeg, if
-/// this computer has it.
-async fn convert(tmp: &Scratch, audio: &[u8]) -> Result<PathBuf, Failure> {
+/// Choose a demuxer without probing. Older clients sent compressed audio;
+/// current browser/Android capture writes PCM WAV directly.
+fn compressed_format(audio: &[u8], mime: &str) -> Result<&'static str, Failure> {
+    match mime.split(';').next().unwrap_or("").trim() {
+        "audio/webm" if audio.starts_with(b"\x1a\x45\xdf\xa3") => Ok("matroska"),
+        "audio/ogg" if audio.starts_with(b"OggS") => Ok("ogg"),
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" if audio.get(4..8) == Some(b"ftyp") => Ok("mov"),
+        _ => Err(Failure::Bad(
+            "the server reads WAV, WebM, Ogg or MP4 audio recordings".into(),
+        )),
+    }
+}
+
+/// Normalize admitted legacy audio for Whisper. No demuxer or protocol probing.
+async fn convert(tmp: &Scratch, audio: &[u8], mime: &str) -> Result<PathBuf, Failure> {
+    let format = compressed_format(audio, mime)?;
     let Some(ffmpeg) = which("ffmpeg") else {
         return Err(Failure::Bad(
             "the server's speech recognition reads WAV recordings; update the Tessera app on this device".into(),
@@ -607,11 +681,27 @@ async fn convert(tmp: &Scratch, audio: &[u8]) -> Result<PathBuf, Failure> {
     };
     let input = tmp.write("in.audio", audio).map_err(Failure::Failed)?;
     let out = tmp.dir.join("in.wav");
-    let args: Vec<String> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-i"]
-        .iter()
-        .map(|s| s.to_string())
+    let mut flags = vec![
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        format,
+    ];
+    if format == "mov" {
+        flags.extend(["-enable_drefs", "0", "-use_absolute_path", "0"]);
+    }
+    flags.push("-i");
+    let args: Vec<String> = flags
+        .into_iter()
+        .map(str::to_owned)
         .chain([
             input.to_string_lossy().into_owned(),
+            "-map".into(),
+            "0:a:0".into(),
             "-t".into(),
             "120.1".into(),
             "-ar".into(),
@@ -683,6 +773,46 @@ fn clean_transcript(out: &str) -> String {
     words.join(" ")
 }
 
+/// Whisper stuck on a phrase: the same run of words (up to 40) three times
+/// in a row. A person saying "no, no, no" looks the same, which only costs
+/// a second, slower pass.
+fn looped(text: &str, count: usize) -> bool {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    let n = words.len();
+    (1..=(n / count).min(40)).any(|p| {
+        words
+            .windows(p * count)
+            .any(|run| run.chunks_exact(p).all(|part| part == &run[..p]))
+    })
+}
+
+fn filter_transcript(text: String, secs: Option<f64>) -> String {
+    // Only reject stand-alone stock sign-offs on short clips. Never blanket
+    // reject a real short acknowledgement such as "Thank you".
+    let sign_off = secs.is_some_and(|s| s < 4.0)
+        && matches!(
+            text.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_ascii_lowercase()
+                .as_str(),
+            "thanks for watching"
+                | "thank you for watching"
+                | "please subscribe"
+                | "subtitles by the amara.org community"
+        );
+    if sign_off || looped(&text, 6) || !text.chars().any(char::is_alphanumeric) {
+        String::new()
+    } else {
+        text
+    }
+}
+
 /// `path` with `suffix` added to its name ("a.tar.gz" → "a.tar.gz.part").
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
@@ -732,6 +862,37 @@ fn fast_cpu() -> bool {
     }
 }
 
+/// The client for the pinned engine, model and voice downloads. GitHub and
+/// Hugging Face answer every one with a redirect to their file storage, so
+/// it follows redirects, unlike the providers' client (which must never
+/// carry a key to another address). It sends no credentials, and the
+/// size and SHA-256 pins decide what is used. No compressed transfers: the
+/// pins are of the files as stored.
+pub(crate) fn download_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() > MAX_REDIRECTS {
+                attempt.error("too many redirects")
+            } else if redirect_allowed(attempt.url(), attempt.previous()) {
+                attempt.follow()
+            } else {
+                attempt.error("redirect away from https")
+            }
+        }))
+        .referer(false)
+        .connect_timeout(Duration::from_secs(15))
+        .build()
+        .unwrap_or_default()
+}
+
+/// Redirects a download may follow before it is given up.
+const MAX_REDIRECTS: usize = 5;
+
+/// A download that started over https stays on https.
+fn redirect_allowed(next: &reqwest::Url, previous: &[reqwest::Url]) -> bool {
+    next.scheme() == "https" || previous.iter().all(|u| u.scheme() == "http")
+}
+
 /// Download `d` to `dest`: refused if it grows past its size, and only
 /// moved into place when its size and SHA-256 match.
 #[cfg(test)]
@@ -760,8 +921,15 @@ async fn fetch_checked(
         .timeout(Duration::from_secs(30 * 60))
         .send()
         .await
-        .and_then(|r| r.error_for_status())
         .map_err(|e| format!("couldn't download {name}: {e}"))?;
+    // A redirect that wasn't followed is not the file (its body would only
+    // fail the fingerprint check, which says nothing useful).
+    if !resp.status().is_success() {
+        return Err(format!(
+            "couldn't download {name} (HTTP {})",
+            resp.status().as_u16()
+        ));
+    }
     admit(0)?;
     let mut file = tokio::fs::File::create(&part)
         .await

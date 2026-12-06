@@ -149,6 +149,8 @@ struct Waiting {
 
 pub(crate) struct Machines {
     records: Mutex<Vec<Record>>,
+    /// New device → previous device, admitted only by the previous login's token.
+    pub(super) replacements: Mutex<HashMap<String, String>>,
     /// Device id → the generation that was revoked.
     revoked: Mutex<HashMap<String, u64>>,
     live: Mutex<HashMap<String, Live>>,
@@ -175,6 +177,7 @@ impl Machines {
         Self {
             records: Mutex::new(serde_json::from_str(&get(KV_MACHINES)).unwrap_or_default()),
             revoked: Mutex::new(serde_json::from_str(&get(KV_REVOKED)).unwrap_or_default()),
+            replacements: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             calls: Mutex::new(HashMap::new()),
             attests: Mutex::new(HashMap::new()),
@@ -560,18 +563,25 @@ impl Inner {
         self.machines.live.lock().get(id).map(|l| l.tx.clone())
     }
 
-    /// Pairing again changes the login id, not the computer. Replace only
-    /// machines of the same client kind with the same reported key. An
-    /// app and a separately paired terminal on one computer stay separate.
-    /// Names are never evidence.
+    /// A reported computer key is a display hint, never proof. Replacement
+    /// also needs the previous device's token via RetireLogin. An older node
+    /// without that proof stays a separate machine and keeps no private state.
     pub(super) fn replace_machine_login(&self, device: &str) -> Result<Option<String>, ApiError> {
+        let Some(previous) = self.machines.replacements.lock().get(device).cloned() else {
+            return Ok(None);
+        };
         let rows = self.store.device_rows(None).map_err(internal)?;
         let Some((me, Some(key))) = rows.iter().find(|(d, _)| d.id == device) else {
             return Ok(None);
         };
         let ids: Vec<String> = rows
             .iter()
-            .filter(|(d, k)| d.id != device && d.client == me.client && k.as_ref() == Some(key))
+            .filter(|(d, k)| {
+                d.id == previous
+                    && d.id != device
+                    && d.client == me.client
+                    && k.as_ref() == Some(key)
+            })
             .map(|(d, _)| d.id.clone())
             .collect();
         let replaced = {
@@ -644,6 +654,9 @@ impl Inner {
             }
             self.save_machines();
             self.emit_machines();
+        }
+        if !replaced.is_empty() {
+            self.machines.replacements.lock().remove(device);
         }
         Ok(replaced.first().map(|r| r.name.clone()))
     }

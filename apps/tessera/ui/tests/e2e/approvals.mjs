@@ -1,6 +1,6 @@
 // Deny declines an action, not the chat. Exercise the real card/transcript
 // on desktop, a narrow phone and a Fold, in both themes (mock tool engine).
-import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from './cdp.mjs';
+import { SHOTS, check, device, finish, mock, run, signIn, sleep, unfold, wsClient } from './cdp.mjs';
 
 run(async () => {
   await mock('/__mock/reset');
@@ -23,7 +23,15 @@ run(async () => {
         throw e;
       });
       check(await p.eval(`document.querySelector('.approval-actions .danger-text').textContent.trim() === 'Deny'`), `${width}/${theme}: Deny stays separate from Stop`);
+      const card = (await ws.rpc('get_session', { session_id: sid })).result.approvals[0];
+      const aged = { ...card, once: true, reason: `Waiting for 16 minutes, so it can only be allowed once.\n${card.reason}` };
+      await p.eval(`__mod('lib/store.ts').then(m => m.applyEvent(${JSON.stringify({ type: 'approval_requested', session_id: sid, request: aged })}))`);
+      await p.waitFor(`document.querySelector('.approval-reason')?.textContent.includes('16 minutes')`, 5000);
+      check(await p.eval(`document.querySelectorAll('.approval').length === 1 && ![...document.querySelectorAll('.approval-actions button')].some(b => b.textContent.includes('for this session'))`), `${width}/${theme}: an updated card shows its age and only one-time Allow without duplicating`);
       await p.click('.approval-actions .danger-text');
+      // The refused call is one of the turn's steps, in its line (running or done; the line stays open as it ends).
+      await p.waitFor(`!document.querySelector('.approval') && document.querySelector('.pane.focused .turn-fold-head')`, 15000);
+      await unfold(p);
       await p.waitFor(`!document.querySelector('.approval') && [...document.querySelectorAll('.tool')].some(t => t.dataset.status === 'error')`, 15000);
       const tool = await p.eval(`[...document.querySelectorAll('.tool')].find(t => t.dataset.status === 'error')?.querySelector('.tool-head')?.textContent ?? ''`);
       await p.eval(`[...document.querySelectorAll('.tool')].find(t => t.dataset.status === 'error')?.querySelector('.tool-head')?.click()`);

@@ -1,10 +1,9 @@
 // Settings → Notifications: what this device tells you about when Tessera isn't in front.
-import { For, Show, createResource, createSignal } from "solid-js";
+import { For, Show, createResource } from "solid-js";
 import { toastError } from "../../lib/ui";
 import { isTauri, isTauriMobile } from "../../lib/util";
 import { Icon } from "../icons";
 import {
-  batteryOptimizationRequest,
   notificationsGet,
   notificationsOpenSettings,
   notificationsSet,
@@ -30,7 +29,6 @@ export function NotificationsTab() {
       </div>
     );
   const [st, { mutate }] = createResource(() => notificationsGet());
-  const [busy, setBusy] = createSignal(false);
   const settingsOf = (x: NotificationsState): NotificationSettings => ({
     enabled: x.enabled,
     approvals: x.approvals,
@@ -49,8 +47,7 @@ export function NotificationsTab() {
     if (!cur) return;
     mutate({ ...cur, ...patch });
     try {
-      // The shell asks the system for permission when notifications are turned on
-      // (never before), and offers the battery exemption when keep-alive becomes "always".
+      // The shell asks for permission when notifications are turned on.
       const next = await notificationsSet({ ...settingsOf(cur), ...patch });
       if (next) mutate(next);
     } catch (e) {
@@ -59,20 +56,16 @@ export function NotificationsTab() {
     }
   };
   const run = async (f: () => Promise<NotificationsState | null>, what: string) => {
-    setBusy(true);
     try {
       const next = await f();
       if (next) mutate(next);
     } catch (e) {
       toastError(e, what);
-    } finally {
-      setBusy(false);
     }
   };
   const KEEP: { value: NotificationSettings["keepAlive"]; label: string; help: string }[] = [
-    { value: "while_busy", label: "While a task is running (recommended)", help: "Stays connected during a task and 2 minutes after, so you still hear when it's done." },
-    { value: "always", label: "Always stay connected (uses more battery)", help: "Hear about everything at once, at any time, including agents' messages." },
-    { value: "off", label: "Off", help: "No live background connection. A closed app still checks for alerts about every 15 minutes." },
+    { value: "while_busy", label: "Briefly while a chat is running (recommended)", help: "Keeps live alerts for up to 5 minutes after you leave, then hands over to Android's background checks." },
+    { value: "off", label: "Off", help: "No live background connection. Android still checks for alerts about every 15 minutes, sometimes later in deep sleep." },
   ];
   return (
     <Show when={st()} fallback={<LoadingBlock error={st.error} />}>
@@ -135,7 +128,7 @@ export function NotificationsTab() {
                 <div class="setting-row stacked">
                   <div class="setting-text">
                     <div class="setting-title">Stay connected in the background</div>
-                    <div class="setting-help">Android stops apps in the background, and then notifications can't arrive.</div>
+                    <div class="setting-help">A brief live connection, then battery-friendly background checks. Deep sleep can delay alerts.</div>
                   </div>
                   <div class="keep-choices" role="radiogroup" aria-label="Stay connected in the background">
                     <For each={KEEP}>
@@ -155,13 +148,6 @@ export function NotificationsTab() {
                     </For>
                   </div>
                 </div>
-                <Show when={n().keepAlive === "always" && n().batteryOptimized}>
-                  <Row title="Battery optimisation" help="Android may still stop Tessera after a while. Let it run without battery restrictions.">
-                    <button type="button" class="btn" disabled={busy()} onClick={() => void run(batteryOptimizationRequest, "Could not open battery settings")}>
-                      Allow in the background
-                    </button>
-                  </Row>
-                </Show>
               </Card>
             </Show>
           </Show>

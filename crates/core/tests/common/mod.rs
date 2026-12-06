@@ -26,6 +26,8 @@ pub enum Reply {
     Slow(Duration, String),
     /// Tool calls preceded by the given reasoning.
     ThinkTools(String, Vec<(String, Value)>),
+    /// An HTTP error before the stream starts.
+    HttpError(u16, String),
     /// Some text, then the connection drops (no finish reason, no `[DONE]`).
     Cut(String),
     /// Send partial text and leave the stream open until the test stops it.
@@ -67,6 +69,10 @@ pub struct Mock {
 
 impl Mock {
     pub async fn start(script: Vec<Reply>) -> Self {
+        Self::start_at(script, "127.0.0.1:0").await
+    }
+
+    pub async fn start_at(script: Vec<Reply>, address: &str) -> Self {
         let state = Arc::new(MockState {
             script: Mutex::new(script.into()),
             ..Default::default()
@@ -77,7 +83,7 @@ impl Mock {
             .route("/v1/audio/transcriptions", post(transcribe))
             .route("/v1/audio/speech", post(speech))
             .with_state(state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
@@ -138,9 +144,20 @@ fn system_of(req: &Value) -> String {
 
 fn is_utility(req: &Value) -> bool {
     let s = system_of(req);
-    s.starts_with("You write context checkpoints")
-        || s.starts_with("You name conversations")
-        || in_place_checkpoint(req)
+    s.starts_with("You write context checkpoints") || title_request(req) || in_place_checkpoint(req)
+}
+
+pub fn title_request(req: &Value) -> bool {
+    system_of(req).starts_with("You name conversations") || in_place_title(req)
+}
+
+fn in_place_title(req: &Value) -> bool {
+    req["messages"]
+        .as_array()
+        .and_then(|m| m.last())
+        .is_some_and(|m| {
+            m["role"] == "user" && m["content"].to_string().contains("[Chat title request]")
+        })
 }
 
 /// A checkpoint asked of the chat's own model as its next reply (the
@@ -218,7 +235,14 @@ async fn chat(
     // calibration (and every compaction decision) matches reality.
     let prompt_tokens = (req.to_string().len() / 4).max(1) as u64;
     let usage = json!({"prompt_tokens": prompt_tokens, "completion_tokens": 20});
-    if system.starts_with("You name conversations") {
+    if in_place_title(&req) {
+        // Even if a weak model tries a tool, this request is title text only.
+        return sse(vec![
+            json!({"choices": [{"index": 0, "delta": {"content": "Test Title"}}]}),
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "fixture-title-call", "type": "function", "function": {"name": "write", "arguments": "{\"path\":\"title-only.txt\",\"content\":\"not a chat tool call\"}"}}]}, "finish_reason": "tool_calls"}], "usage": usage}),
+        ]).into_response();
+    }
+    if title_request(&req) {
         return sse(vec![json!({"choices": [{"index": 0, "delta": {"content": "Test Title"}, "finish_reason": "stop"}], "usage": usage})]).into_response();
     }
     if system.starts_with("You write context checkpoints") {
@@ -285,6 +309,10 @@ async fn chat(
             tokio::time::sleep(d).await;
             sse(vec![json!({"choices": [{"index": 0, "delta": {"content": t}, "finish_reason": "stop"}], "usage": usage})]).into_response()
         }
+        Reply::HttpError(status, message) => (
+            axum::http::StatusCode::from_u16(status).unwrap(),
+            axum::Json(json!({"error": {"message": message}})),
+        ).into_response(),
         Reply::Cut(t) => {
             let body = format!(
                 "data: {}\n\n",
@@ -361,6 +389,11 @@ pub async fn harness(script: Vec<Reply>, context_window: u64) -> Harness {
 /// [`harness`] with more `[agent]` settings (lines such as `max_steps = 3`).
 pub async fn harness_agent(script: Vec<Reply>, context_window: u64, agent: &str) -> Harness {
     let mock = Mock::start(script).await;
+    harness_with_mock(mock, context_window, agent).await
+}
+
+/// Use an explicitly bound throwaway model, without touching other fixtures.
+pub async fn harness_with_mock(mock: Mock, context_window: u64, agent: &str) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let work_dir = tempfile::tempdir().unwrap();
     let work = work_dir.path().join("work");
@@ -429,6 +462,7 @@ impl Harness {
         self.engine
             .handle(
                 Request::Send {
+                    voice: None,
                     session_id: id.into(),
                     content: vec![ContentPart::text(text)],
                     delivery: Delivery::Auto,

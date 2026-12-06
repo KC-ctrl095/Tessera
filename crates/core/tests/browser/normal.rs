@@ -18,6 +18,20 @@ impl Site {
         Self::with_fault(None).await
     }
 
+    async fn harness(&self) -> Harness {
+        let h = harness_with(&self.config).await;
+        // The fault shim may write only in the browser's explicit profile.
+        // Its externally observed marker is a test-owned link to that folder.
+        let profile = h.dir.path().join("browser/profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::os::unix::fs::symlink(
+            profile.join("fixture-injected"),
+            self._dir.path().join("injected"),
+        )
+        .unwrap();
+        h
+    }
+
     async fn with_fault(fault: Option<&str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut child = tokio::process::Command::new("node")
@@ -54,17 +68,69 @@ impl Site {
                 .find(|p| std::path::Path::new(p).is_file())
             })
             .expect("the installed test browser has a known path");
+        let bin = std::fs::canonicalize(bin).unwrap();
+        // A configured wrapper grants only its own directory. Put a home-installed
+        // test runtime alongside it instead of weakening the product boundary.
+        let bin = if bin.starts_with("/usr") || bin.starts_with("/opt") {
+            bin
+        } else {
+            let runtime = dir.path().join("runtime");
+            let source = bin.parent().unwrap();
+            let linked = std::process::Command::new("cp")
+                .arg("-al")
+                .arg(source)
+                .arg(&runtime)
+                .status()
+                .unwrap();
+            if !linked.success() {
+                let _ = std::fs::remove_dir_all(&runtime);
+                assert!(
+                    std::process::Command::new("cp")
+                        .arg("-a")
+                        .arg(source)
+                        .arg(&runtime)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            runtime.join(bin.file_name().unwrap())
+        };
+        let bin = bin.display().to_string();
         let wrapper = dir.path().join("fixture-chrome");
+        let fault_pipe = dir.path().join("fault-pipe.mjs");
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/browser/fault-pipe.mjs"),
+            &fault_pipe,
+        )
+        .unwrap();
         // Trust only this run's ephemeral loopback certificate, not arbitrary
         // certificates. The product never gets a certificate-ignore switch.
         let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
         let script = if let Some(mode) = fault {
+            // The browser has a clean environment and cannot execute a runtime
+            // in the user's home. Keep this test helper beside its wrapper too.
+            let node = std::env::var_os("PATH")
+                .and_then(|paths| {
+                    std::env::split_paths(&paths)
+                        .map(|p| p.join("node"))
+                        .find(|p| p.is_file())
+                })
+                .map(|p| std::fs::canonicalize(p).unwrap())
+                .expect("node is installed for the browser fixture");
+            let node = if node.starts_with("/usr") || node.starts_with("/opt") {
+                node
+            } else {
+                let local = dir.path().join("node");
+                if std::fs::hard_link(&node, &local).is_err() {
+                    std::fs::copy(&node, &local).unwrap();
+                }
+                local
+            };
             format!(
-                "#!/bin/sh\nexec node {} {} {} {} {} \"$@\"\n",
-                quote(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/browser/fault-pipe.mjs"
-                )),
+                "#!/bin/sh\nexec {} {} {} {} {} {} \"$@\"\n",
+                quote(node.to_str().unwrap()),
+                quote(fault_pipe.to_str().unwrap()),
                 quote(mode),
                 quote(&bin),
                 quote(v["spki"].as_str().unwrap()),
@@ -113,7 +179,7 @@ async fn cross_origin_oauth_and_first_inline_sign_in_guards() {
         return;
     }
     let site = Site::start().await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/login", site.a)).await;
     let (v, mut rx) = h.engine.browser_viewer();
@@ -184,7 +250,7 @@ async fn secure_cross_site_cookies_lax_redirects_and_remember_me_survive_restart
         return;
     }
     let site = Site::start().await;
-    let mut h = harness_with(&site.config).await;
+    let mut h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/remember", site.b)).await;
     let (v, mut rx) = h.engine.browser_viewer();
@@ -249,7 +315,7 @@ async fn desktop_identity_is_native_even_for_a_phone_viewport() {
         return;
     }
     let site = Site::start().await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/identity", site.a)).await;
     let (v, _rx) = h.engine.browser_viewer();
@@ -278,7 +344,7 @@ async fn native_selected_files_and_downloads_never_expose_host_paths() {
         return;
     }
     let site = Site::start().await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/upload", site.a)).await;
     let (v, mut rx) = h.engine.browser_viewer();
@@ -445,7 +511,7 @@ async fn target_blank_keeps_normal_noopener_and_the_original_tab() {
         return;
     }
     let site = Site::start().await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/tabs", site.a)).await;
     let (v, mut rx) = h.engine.browser_viewer();
@@ -483,7 +549,7 @@ async fn noopener_form_keeps_post_body_origin_referrer_and_first_inline_guard() 
         return;
     }
     let site = Site::start().await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/post-tab", site.a)).await;
     let (v, mut rx) = h.engine.browser_viewer();
@@ -509,7 +575,7 @@ async fn embedded_storage_uses_chrome_defaults_and_persists_in_its_same_top_site
         return;
     }
     let site = Site::start().await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/frame-store", site.a)).await;
     let (v, _rx) = h.engine.browser_viewer();
@@ -538,7 +604,7 @@ async fn first_inline_popup_cannot_reach_the_harness_port() {
         return;
     }
     let site = Site::start().await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/fetch-opener", site.a)).await;
     let (v, mut rx) = h.engine.browser_viewer();
@@ -582,7 +648,7 @@ async fn rejected_guard_or_fetch_never_runs_or_networks_the_popup() {
         ("fetch-error", true),
     ] {
         let site = Site::with_fault(Some(mode)).await;
-        let h = harness_with(&site.config).await;
+        let h = site.harness().await;
         let s = h.session().await;
         let path = if noopener {
             "fault-noopener"
@@ -636,7 +702,7 @@ async fn device_selection_context_find_are_isolated_and_password_safe() {
         return;
     }
     let site = Site::start().await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/type", site.a)).await;
     let (v, _rx) = h.engine.browser_viewer();
@@ -731,7 +797,7 @@ async fn saved_tab_groups_and_chunked_homework_survive_the_real_device_path() {
         return;
     }
     let site = Site::start().await;
-    let mut h = harness_with(&site.config).await;
+    let mut h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/type", site.a)).await;
     let (v, _rx) = h.engine.browser_viewer();
@@ -865,7 +931,7 @@ async fn device_link_context_opens_an_independent_noopener_tab() {
         return;
     }
     let site = Site::start().await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/tabs", site.a)).await;
     let (v, mut rx) = h.engine.browser_viewer();
@@ -919,7 +985,7 @@ async fn oversized_pdf_stream_is_bounded_closed_and_never_offered() {
         return;
     }
     let site = Site::with_fault(Some("pdf-oversize")).await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/type", site.a)).await;
     let (v, mut rx) = h.engine.browser_viewer();
@@ -939,14 +1005,15 @@ async fn oversized_pdf_stream_is_bounded_closed_and_never_offered() {
         .unwrap_err();
     assert!(error.message.contains("larger than 16 MB"), "{error:?}");
     let marker = site._dir.path().join("injected");
+    let expected = format!("closed:{}", (16 << 20) + 1);
     let end = Instant::now() + Duration::from_secs(3);
-    while !marker.exists() && Instant::now() < end {
+    // The proxy creates the marker before its synchronous write is complete.
+    while std::fs::read_to_string(&marker).ok().as_deref() != Some(expected.as_str())
+        && Instant::now() < end
+    {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(
-        std::fs::read_to_string(marker).unwrap(),
-        format!("closed:{}", (16 << 20) + 1)
-    );
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), expected);
     let files = call(
         &h,
         &v,
@@ -1040,7 +1107,7 @@ async fn context_descends_same_origin_frames_and_open_shadow_roots() {
         return;
     }
     let site = Site::start().await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/context-frames", site.a)).await;
     let (v, mut rx) = h.engine.browser_viewer();
@@ -1151,7 +1218,7 @@ async fn pending_uploads_roll_back_after_navigation_replacement_and_browser_erro
     }
     use tessera_proto::{BrowserUploadAction as A, BrowserUploadFile};
     let site = Site::with_fault(Some("upload-failure")).await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/file?paint=navigation", site.a)).await;
     let (v, mut rx) = h.engine.browser_viewer();
@@ -1298,7 +1365,7 @@ async fn cancelled_pdf_generation_closes_its_late_stream_without_reading() {
         return;
     }
     let site = Site::with_fault(Some("pdf-cancel")).await;
-    let h = harness_with(&site.config).await;
+    let h = site.harness().await;
     let s = h.session().await;
     let b = board(&h, &s.id, &format!("{}/type", site.a)).await;
     let (v, mut rx) = h.engine.browser_viewer();
@@ -1329,5 +1396,101 @@ async fn cancelled_pdf_generation_closes_its_late_stream_without_reading() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(std::fs::read_to_string(marker).unwrap(), "closed:0");
+    h.engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agent_text_wait_survives_a_document_navigation_without_replaying_input() {
+    if !have_browser() {
+        return;
+    }
+    let site = Site::start().await;
+    let h = site.harness().await;
+    let session = h.session().await;
+    let b = board(&h, &session.id, &format!("{}/wait-navigation", site.a)).await;
+    let (viewer, _) = h.engine.browser_viewer();
+    attach(&h, &viewer, &b.id, false).await;
+    assert!(title_becomes(&h, &b.id, "Waiting to move").await);
+    let tab = h
+        .engine
+        .browsers()
+        .agent_tab(&session.id, Some(&b.id), std::slice::from_ref(&b.id))
+        .unwrap();
+    assert!(
+        tab.wait_text("Long text to select and find", 8_000, false)
+            .await
+            .unwrap()
+    );
+    let snapshot = tab.snapshot(None, 4000).await.unwrap();
+    assert!(snapshot.text.contains("Long text to select and find"));
+    assert!(snapshot.text.contains("Answer"));
+    h.engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn title_and_verifying_checks_are_live_hints_and_clear_after_the_owner_continues() {
+    if !have_browser() {
+        return;
+    }
+    let site = Site::start().await;
+    let h = site.harness().await;
+    let session = h.session().await;
+    let b = board(&h, &session.id, &format!("{}/challenge-title", site.a)).await;
+    let (viewer, _) = h.engine.browser_viewer();
+    attach(&h, &viewer, &b.id, false).await;
+    assert!(state_becomes(&h, &b.id, |t| t.check).await);
+    // This is an ordinary local fixture button, not an external human check.
+    click_at(&h, &viewer, &b.id, 60.0, 315.0).await;
+    assert!(state_becomes(&h, &b.id, |t| !t.check && t.title == "Ready").await);
+    h.engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agent_snapshot_and_actions_include_boxless_layout_children_not_hidden_text() {
+    if !have_browser() {
+        return;
+    }
+    let site = Site::start().await;
+    let h = site.harness().await;
+    let session = h.session().await;
+    let b = board(&h, &session.id, &format!("{}/contents", site.a)).await;
+    let (viewer, _) = h.engine.browser_viewer();
+    attach(&h, &viewer, &b.id, false).await;
+    assert!(title_becomes(&h, &b.id, "Boxless layout").await);
+    let tab = h
+        .engine
+        .browsers()
+        .agent_tab(&session.id, Some(&b.id), std::slice::from_ref(&b.id))
+        .unwrap();
+    let snapshot = tab.snapshot(None, 4000).await.unwrap();
+    assert!(
+        snapshot.text.contains("Visible layout content"),
+        "{}",
+        snapshot.text
+    );
+    assert!(snapshot.text.contains("Layout answer"), "{}", snapshot.text);
+    assert!(!snapshot.text.contains("Hidden ancestor text"));
+    assert!(!snapshot.text.contains("Hidden accessibility text"));
+    tab.focus_field(&serde_json::json!({"text":"Layout answer"}))
+        .await
+        .unwrap();
+    tab.insert_text("plain layout answer").await.unwrap();
+    let action = tab
+        .probe(&serde_json::json!({"text":"Layout action"}), true)
+        .await
+        .unwrap();
+    tab.click_at(action.x, action.y, 1).await.unwrap();
+    assert!(
+        tab.wait_text("Layout button worked", 2_000, false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        tab.snapshot(None, 4000)
+            .await
+            .unwrap()
+            .text
+            .contains("plain layout answer")
+    );
     h.engine.shutdown().await;
 }

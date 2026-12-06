@@ -184,7 +184,9 @@ run(async () => {
       await p.theme(theme);
       await say(p, "delete the old build artifacts and deploy");
       await p.waitFor(`document.querySelector('.pane.focused .approval')`, 15000);
-      await sleep(400);
+      // The status follows the card in its own update: wait for it rather than a fixed pause.
+      await p.waitFor(`document.querySelector('.status-pill')`, 4000).catch(() => {});
+      await sleep(200);
       const ap = await p.eval(`(() => { const s = document.querySelector('.status-pill'); const r = s?.getBoundingClientRect(); const row = [...document.querySelectorAll('.pane.focused .tool .badge-warn')].map((b) => b.textContent); return { pill: s ? getComputedStyle(s).display : 'none', text: s?.textContent ?? '', w: r ? Math.round(r.width) : 0, rowTags: row.length, headX: document.querySelector('.pane.focused .pane-head')?.getBoundingClientRect().right }; })()`);
       check(ap.pill !== "none" && ap.text === "Needs approval", `${tag}: the header says the chat needs approval (a short "Approve" on a phone)`, ap);
       if (w < 640) check(ap.w < 70, `${tag}: …in a small pill that leaves the title room`, ap);

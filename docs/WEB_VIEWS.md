@@ -57,6 +57,27 @@ profile, passwords and extensions are separate.
   every caller (including an agent) must wait 60 seconds before trying again.
   Then reload or use the existing tab, rather than opening duplicates.
 
+## Private network sites
+
+An agent opening a private address asks first in Default and Ask chats. The
+card names the exact site, including its port. This includes loopback, RFC 1918,
+carrier-grade NAT, IPv6 local and link-local space, `.local` names, and public
+names that resolve to those addresses. Choose **Allow this site for this chat**
+to keep the permission in this chat only. YOLO follows its usual no-asking rule.
+**Settings → Web & voice → Private sites agents may open** keeps an optional
+exact-origin allow list for all chats. Entries have no path or wildcard, for
+example `http://localhost:3000`. Tessera's own server port remains blocked.
+
+Every tab intercepts requests, including redirects and subresources. A public
+page cannot borrow a private site's permission for blind requests, images,
+frames, forms or fetches. A private page that was opened or allowed can load
+from other private sites through its own private frames, as home network apps
+do; a public frame inside it can't. Unknown address lookups fail closed.
+Addresses you open yourself in web view tiles do not need agent approval,
+though background public-to-private requests stay blocked. A web view on one of
+your machines doesn't check each request: there, opening a private address asks
+first in Default and Ask chats.
+
 ## Still different
 
 - A web view is not your personal browser session. Signing in on the server

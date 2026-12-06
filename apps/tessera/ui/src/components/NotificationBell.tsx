@@ -18,11 +18,12 @@ export function NotificationBell(props: { class?: string }) {
   const label = () => `Notifications${inboxUnread() ? `, ${inboxUnread()} unread` : ""}`;
   return (
     <Show when={inboxItems().length || inboxOpen()}>
-      <button type="button" class={`notification-bell ${props.class ?? "tb-icon"}`} aria-label={label()} aria-haspopup="dialog" data-tip="Notifications" onClick={openInbox}>
+      <button type="button" class={`notification-bell ${props.class ?? "tb-icon"}`} aria-label={label()} aria-haspopup="dialog" data-tip={inboxUnread() ? `Notifications · ${inboxUnread()} unread` : "Notifications"} onClick={openInbox}>
         <Icon name="bell" size={17} />
         <Show when={inboxUnread()}>
+          {/* A quiet mark: up to 9, then 9+ (the label and tip carry the number). */}
           <span class="notification-badge" aria-hidden="true">
-            {inboxUnread() > 99 ? "99+" : inboxUnread()}
+            {inboxUnread() > 9 ? "9+" : inboxUnread()}
           </span>
         </Show>
       </button>

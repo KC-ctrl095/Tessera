@@ -135,9 +135,14 @@ impl Inner {
         let (id, entry) = {
             let mut st = rt.st.lock();
             let before = Snapshot::of(&st);
+            let queue = st
+                .delivering
+                .iter()
+                .find_map(|(q, pending)| (pending.id == w.id).then_some(*q));
             st.delivering.retain(|(_, pending)| pending.id != w.id);
             let data = serde_json::to_string(&Snapshot::of(&st))?;
             let id = st.info.id.clone();
+            let human = w.author.is_none();
             let entry = match self.store.append_with_queue(
                 &id,
                 EntryBody::User {
@@ -152,6 +157,10 @@ impl Inner {
                     return Err(e);
                 }
             };
+            if human && (st.internal.turn_human.is_none() || queue == Some(Queue::FollowUp)) {
+                st.voice_turn = w.voice;
+                st.internal.turn_human = Some((entry.seq, w.voice));
+            }
             (id, entry)
         };
         self.record_entry(rt, id, entry)
@@ -215,7 +224,13 @@ mod tests {
         ] {
             engine
                 .0
-                .send(&id, vec![ContentPart::text(text)], delivery, Vec::new())
+                .send(
+                    &id,
+                    vec![ContentPart::text(text)],
+                    delivery,
+                    Vec::new(),
+                    false,
+                )
                 .unwrap();
         }
         engine

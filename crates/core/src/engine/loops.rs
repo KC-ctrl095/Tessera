@@ -1,10 +1,7 @@
-//! Going in circles, and what the harness says about it: the same call again
-//! and again (also when only spacing, key order or output trimming differ),
-//! one code file changed over and over with nothing run in between, a reply
-//! that repeats itself while it streams, and a final reply that says it is
-//! about to act but calls nothing. Each gets one short note; progress (a
-//! successful change, a check) resets the counts, so fix-and-test loops are
-//! never punished, and tools that wait or poll by nature are exempt.
+//! Loop notes compare calls AND their results, including the browser's page
+//! state. Progress resets the no-progress streak. One note comes before an
+//! identical call is refused, and only a long unchanged streak pauses a turn.
+//! Waiting and polling are not loops. Verification and reply checks live here too.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,16 +10,28 @@ use serde_json::{Map, Value};
 use super::verify::{Scope, Verification};
 use crate::tools::ToolOutput;
 
+/// Only the engine may mark a refused repeat or attach trusted page state.
+#[derive(Clone)]
+pub(super) struct RepeatBlock {
+    pub message: String,
+    pub state: Option<String>,
+}
+
+impl RepeatBlock {
+    pub fn output(&self) -> ToolOutput {
+        ToolOutput::error(&self.message).with_details(serde_json::json!({"loop_refused": true}))
+    }
+}
+
 /// When the loop guard speaks up. `Inner::loop_limits` picks them per
 /// session (small-model profiles lower `block_after` to 3).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LoopLimits {
-    /// The same failing call is refused after this many failures.
+    /// Refuse an identical call/result after this many observations.
     pub block_after: u32,
-    /// The same failing call gets a loop warning from this many failures.
+    /// The first note for an identical failed call/result.
     pub warn_failed: u32,
-    /// The same successful call with the same result gets a loop warning
-    /// from this many times.
+    /// The first note for an identical successful call/result.
     pub warn_same: u32,
     /// One code file changed this many times with no command run in
     /// between gets a note (0 = never).
@@ -67,20 +76,26 @@ impl LoopLimits {
 /// verification bookkeeping (`verify.rs`).
 pub(super) struct Guardrails {
     limits: LoopLimits,
-    failures: HashMap<String, u32>,
+    repeats: HashMap<String, Repeated>,
     tool_failures: HashMap<String, u32>,
-    repeats: HashMap<String, (u64, u32)>,
     /// Changes per code file since a command last ran a check over it.
     edits: HashMap<String, u32>,
     /// Files whose edit count was already pointed out (until checked).
     edit_noted: HashSet<String>,
-    /// This round (since the last progress check): calls, failed calls,
-    /// loop warnings given (exact repeats only: a tool failing on different
-    /// inputs, e.g. one site after another refusing, is trying, not circling).
-    round: (u32, u32, u32),
+    /// Consecutive observations that add no new result or page state.
+    unchanged: u32,
+    last_repeat: Option<String>,
     pub verify: Verification,
 }
 
+struct Repeated {
+    result: String,
+    count: u32,
+    is_error: bool,
+    state: Option<String>,
+    /// Refuse once, then let a probe check for external changes.
+    refused: bool,
+}
 /// Calls that wait or poll by nature: the same answer again ("still
 /// running") isn't a loop.
 fn polls(name: &str, args: &Value) -> bool {
@@ -88,11 +103,27 @@ fn polls(name: &str, args: &Value) -> bool {
     match name {
         "job" | "agents" => true,
         "browser" => matches!(action, "wait" | "snapshot" | "screenshot" | "tabs"),
+        "bash" | "machines" if waits(args) => true,
         "machines" => matches!(action, "list" | "status"),
         _ => false,
     }
 }
 
+/// An explicit delay before a status check is intentional polling, not a
+/// tight loop. Only an actual shell command named sleep counts, not its text.
+fn waits(args: &Value) -> bool {
+    args.get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|cmd| {
+            cmd.split([';', '\n', '&', '|']).any(|part| {
+                let mut words = part.split_whitespace();
+                matches!(
+                    words.next(),
+                    Some("sleep" | "/bin/sleep" | "/usr/bin/sleep")
+                ) && words.next().is_some()
+            })
+        })
+}
 /// Arguments that don't change what a call does: how long to wait, how
 /// much output to show.
 const TRIVIAL_ARGS: &[(&str, &str)] = &[
@@ -198,12 +229,12 @@ impl Guardrails {
     pub fn new(limits: LoopLimits, verify: Verification) -> Self {
         Self {
             limits,
-            failures: HashMap::new(),
             tool_failures: HashMap::new(),
             repeats: HashMap::new(),
             edits: HashMap::new(),
             edit_noted: HashSet::new(),
-            round: (0, 0, 0),
+            unchanged: 0,
+            last_repeat: None,
             verify,
         }
     }
@@ -212,6 +243,8 @@ impl Guardrails {
     /// the model sees, so reading it again is not a loop.
     pub fn context_trimmed(&mut self) {
         self.repeats.clear();
+        self.unchanged = 0;
+        self.last_repeat = None;
     }
 
     /// Tighter limits once small model mode is known (decided with the
@@ -228,29 +261,53 @@ impl Guardrails {
     }
 
     pub fn blocked(&self, name: &str, args: &Value) -> Option<String> {
-        let sig = Self::signature(name, args);
-        match self.failures.get(&sig) {
-            Some(n) if *n >= self.limits.block_after => Some(format!(
-                "Blocked: this `{name}` call (or one differing only in spacing or output trimming) has already failed {n} times. Change the approach instead of repeating it."
-            )),
-            _ => None,
+        let repeated = self.repeats.get(&Self::signature(name, args))?;
+        let warn = if repeated.is_error {
+            self.limits.warn_failed
+        } else {
+            self.limits.warn_same
+        };
+        if (!repeated.is_error && polls(name, args))
+            || (matches!(name, "bash" | "machines") && waits(args))
+            || (name == "browser" && !repeated.is_error && repeated.state.is_none())
+            || repeated.refused
+            || repeated.count < self.limits.block_after.max(warn + 1)
+        {
+            return None;
         }
+        Some(format!(
+            "Blocked this identical `{name}` call after {} unchanged results. Try another approach or check what changed. A later retry can check for new results.",
+            repeated.count
+        ))
     }
 
-    /// Loop warnings ignored again and again: stop now rather than at the
-    /// next progress check (`max_steps` calls away).
+    pub fn take_block(&mut self, name: &str, args: &Value) -> Option<RepeatBlock> {
+        let message = self.blocked(name, args)?;
+        let repeated = self.repeats.get_mut(&Self::signature(name, args))?;
+        repeated.refused = true;
+        Some(RepeatBlock {
+            message,
+            state: repeated.state.clone(),
+        })
+    }
+
+    /// Only consecutive unchanged observations can pause a turn. Unrelated
+    /// failures and earlier warnings are never evidence that progress stopped.
     pub fn stuck(&self) -> bool {
-        self.round.2 >= 6
+        let floor = if self.limits.block_after <= LoopLimits::small().block_after {
+            12
+        } else {
+            20
+        };
+        self.unchanged >= floor.max(self.limits.block_after.saturating_mul(4))
     }
 
-    /// Going in circles this round: many loop warnings, or most calls failing.
-    pub fn spinning(&self) -> bool {
-        let (calls, failed, warnings) = self.round;
-        warnings >= 3 || (calls >= 10 && failed * 5 >= calls * 3)
-    }
-
-    pub fn new_round(&mut self) {
-        self.round = (0, 0, 0);
+    pub fn pause_reason(&self) -> String {
+        format!(
+            "{} repeated with unchanged results for {} steps.",
+            self.last_repeat.as_deref().unwrap_or("The same calls"),
+            self.unchanged
+        )
     }
 
     /// A new user turn (a queued message started it).
@@ -258,9 +315,21 @@ impl Guardrails {
         self.verify.reset();
         self.edits.clear();
         self.edit_noted.clear();
+        self.tool_failures.clear();
+        self.context_trimmed();
     }
 
     pub fn observe(&mut self, name: &str, args: &Value, out: &ToolOutput) -> Option<String> {
+        if out
+            .details
+            .as_ref()
+            .and_then(|d| d.get("loop_refused"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            self.unchanged = self.unchanged.saturating_add(1);
+            return None;
+        }
         let seen = self.verify.observe(name, args, out);
         let machine_change = name == "machines"
             && !out.is_error
@@ -271,9 +340,9 @@ impl Guardrails {
         // A file changed: the same test or build failing again is a new
         // attempt, not a loop (fix, test, fix, test… must not be blocked).
         if changed(name, out) || machine_change {
-            self.failures.clear();
             self.tool_failures.clear();
             self.repeats.clear();
+            self.unchanged = 0;
         }
         // A command checked the work: the edit counts start again.
         if let Some(c) = seen.checked.as_ref().filter(|c| c.command) {
@@ -284,10 +353,7 @@ impl Guardrails {
             });
             self.edit_noted.retain(|k| self.edits.contains_key(k));
         }
-        let (warning, looping) = self.check(name, args, out);
-        self.round.0 += 1;
-        self.round.1 += out.is_error as u32;
-        self.round.2 += looping as u32;
+        let warning = self.check(name, args, out);
         let mut notes: Vec<String> = warning.into_iter().collect();
         for key in &seen.changed {
             let n = self.edits.entry(key.clone()).or_default();
@@ -306,68 +372,122 @@ impl Guardrails {
         (!notes.is_empty()).then(|| notes.join("\n"))
     }
 
-    /// The note for the model, if any, and whether it was an exact repeat
-    /// (what counts toward pausing a turn).
-    fn check(&mut self, name: &str, args: &Value, out: &ToolOutput) -> (Option<String>, bool) {
+    fn check(&mut self, name: &str, args: &Value, out: &ToolOutput) -> Option<String> {
         let sig = Self::signature(name, args);
-        if out.is_error {
-            let n = self.failures.entry(sig.clone()).or_default();
-            *n += 1;
-            let t = self.tool_failures.entry(name.to_string()).or_default();
-            *t += 1;
-            if *n >= self.limits.warn_failed {
-                // The tool knew the call that would work: say it again.
-                let fix = out.details.as_ref().and_then(|d| d.get("fix"));
-                return (
-                    Some(match fix {
-                        Some(fix) => format!(
-                            "[Loop warning: this call has failed {n} times the same way. Send this instead: {fix}]"
-                        ),
-                        None => format!(
-                            "[Loop warning: this call has failed {n} times. Diagnose the cause (read the error, check paths and state) before trying again.]"
-                        ),
-                    }),
-                    true,
-                );
-            }
-            // A nudge once per run of failures, not a loop.
-            if *t == 4 {
-                return (
-                    Some(format!(
-                        "[Note: `{name}` has failed {t} times in a row. If the cause is the same each time, step back and reconsider the approach.]"
-                    )),
-                    false,
-                );
-            }
-        } else {
-            self.failures.remove(&sig);
-            // Failures of a tool count while they come one after another.
-            self.tool_failures.remove(name);
-            let hash = {
-                let mut h: u64 = 1469598103934665603;
-                for b in tessera_proto::plain_text(&out.content).bytes() {
-                    h ^= b as u64;
-                    h = h.wrapping_mul(1099511628211);
+        let state = out
+            .details
+            .as_ref()
+            .and_then(|d| d.get("loop_state"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        // Never mistake a thumbnail's encoding or timing metadata for progress.
+        let mut content = out.content.clone();
+        if name == "bash"
+            && out
+                .details
+                .as_ref()
+                .is_some_and(|d| d.get("exit_code").is_some())
+        {
+            for part in &mut content {
+                if let tessera_proto::ContentPart::Text { text } = part {
+                    *text = text
+                        .lines()
+                        .map(|line| {
+                            if (line.starts_with("[exit ")
+                                || line.starts_with("(no output) [exit ")
+                                || line.starts_with("[killed"))
+                                && let Some((status, time)) = line.rsplit_once(" · ")
+                                && time
+                                    .strip_suffix("s]")
+                                    .is_some_and(|s| s.parse::<f64>().is_ok())
+                            {
+                                return format!("{status}]");
+                            }
+                            line.to_string()
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
                 }
-                h
-            };
-            let e = self.repeats.entry(sig).or_insert((hash, 0));
-            if e.0 == hash {
-                e.1 += 1;
-            } else {
-                *e = (hash, 1);
-            }
-            if e.1 >= self.limits.warn_same && !polls(name, args) {
-                return (
-                    Some(format!(
-                        "[Loop warning: you have made this identical `{name}` call {} times with the same result. Use what you already have.]",
-                        e.1
-                    )),
-                    true,
-                );
             }
         }
-        (None, false)
+        let result = crate::util::sha256_hex(
+            serde_json::json!({
+                "content": content, "error": out.is_error, "state": state,
+                "exit_code": out.details.as_ref().and_then(|d| d.get("exit_code")),
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        let e = self.repeats.entry(sig).or_insert_with(|| Repeated {
+            result: result.clone(),
+            count: 0,
+            is_error: out.is_error,
+            state: state.clone(),
+            refused: false,
+        });
+        let same = e.count > 0 && e.result == result;
+        if same {
+            e.count = e.count.saturating_add(1);
+            e.refused = false;
+        } else {
+            *e = Repeated {
+                result,
+                count: 1,
+                is_error: out.is_error,
+                state,
+                refused: false,
+            };
+            self.unchanged = 0;
+        }
+        // Successful polls may stay unchanged for a long time. A browser
+        // without readable state must not be judged by its short acknowledgement.
+        if (!out.is_error && (polls(name, args) || (name == "browser" && e.state.is_none())))
+            || (matches!(name, "bash" | "machines") && waits(args))
+        {
+            self.tool_failures.remove(name);
+            return None;
+        }
+        if same {
+            self.unchanged = self.unchanged.saturating_add(1);
+            let action = if name == "browser" {
+                args.get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("action")
+            } else {
+                "call"
+            };
+            self.last_repeat = Some(format!("The `{name}` {action}"));
+        }
+        if out.is_error {
+            let t = self.tool_failures.entry(name.to_string()).or_default();
+            *t += 1;
+            if e.count == self.limits.warn_failed {
+                let n = e.count;
+                let fix = out.details.as_ref().and_then(|d| d.get("fix"));
+                return Some(match fix {
+                    Some(fix) => format!(
+                        "[Loop warning: this call has failed {n} times the same way. Send this instead: {fix}]"
+                    ),
+                    None => format!(
+                        "[Loop warning: this call has failed {n} times with the same result. Check what changed or try another approach.]"
+                    ),
+                });
+            }
+            if *t == 4 && e.count < self.limits.warn_failed {
+                return Some(format!(
+                    "[Note: `{name}` has failed {t} times in a row. Read the latest error before trying again.]"
+                ));
+            }
+        } else {
+            self.tool_failures.remove(name);
+            if e.count == self.limits.warn_same {
+                return Some(format!(
+                    "[Loop warning: this identical `{name}` call returned the same result {} times without a change in state. Check what changed or try another approach.]",
+                    e.count
+                ));
+            }
+        }
+        None
     }
 }
 
@@ -1052,18 +1172,216 @@ mod tests {
     }
 
     #[test]
+    fn browser_progress_is_not_a_loop() {
+        for action in [
+            json!({"action": "scroll", "dy": 600}),
+            json!({"action": "press", "key": "PageDown"}),
+            json!({"action": "click", "text": "Next"}),
+            json!({"action": "type", "text": "a", "ref": "e1"}),
+            json!({"action": "back"}),
+        ] {
+            for limits in [LoopLimits::default(), LoopLimits::small()] {
+                let mut g = guard(limits);
+                for i in 0..16 {
+                    let out = ToolOutput::text("Done. Page: Results").with_details(json!({
+                        "tab": "t1", "url": "https://example.com/results", "title": "Results",
+                        "loop_state": format!("page-state-{i}")
+                    }));
+                    assert!(
+                        g.observe("browser", &action, &out).is_none(),
+                        "{action} step {i}"
+                    );
+                    assert!(!g.stuck());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn different_errors_are_progress_not_repeated_failures() {
+        let mut g = guard(LoopLimits::default());
+        let args = json!({"command": "check-status"});
+        for i in 0..16 {
+            let note = g.observe("bash", &args, &fail(&format!("still checking item {i}")));
+            assert!(note.as_deref().is_none_or(|n| !n.contains("Loop warning")));
+            assert!(g.blocked("bash", &args).is_none());
+            assert!(!g.stuck());
+        }
+    }
+    #[test]
+    fn commands_jobs_and_growing_logs_keep_their_progress() {
+        for (name, args) in [
+            ("bash", json!({"command": "check-status"})),
+            (
+                "machines",
+                json!({"action": "run", "machine": "Desktop", "command": "check-status"}),
+            ),
+            ("job", json!({"action": "output", "id": "j1"})),
+            ("read", json!({"path": "growing.log"})),
+        ] {
+            let mut g = guard(LoopLimits::small());
+            for i in 0..32 {
+                let out = ToolOutput::text(format!("item {i} completed"));
+                assert!(g.observe(name, &args, &out).is_none(), "{name}");
+                assert!(g.take_block(name, &args).is_none());
+                assert!(!g.stuck());
+            }
+        }
+        for (name, args) in [
+            ("bash", json!({"command": "sleep 2; check-status"})),
+            (
+                "machines",
+                json!({"action":"run", "machine":"Desktop", "command":"sleep 2 && check-status"}),
+            ),
+            ("job", json!({"action":"output", "id":"j1"})),
+        ] {
+            let mut g = guard(LoopLimits::small());
+            for _ in 0..32 {
+                assert!(
+                    g.observe(name, &args, &ToolOutput::text("running"))
+                        .is_none()
+                );
+                assert!(g.take_block(name, &args).is_none());
+                assert!(!g.stuck());
+            }
+        }
+        assert!(!waits(&json!({"command":"echo sleep 2"})));
+    }
+
+    #[test]
+    fn true_loops_warn_once_refuse_then_allow_probes() {
+        for limits in [LoopLimits::default(), LoopLimits::small()] {
+            let mut g = guard(limits);
+            let args = json!({"command":"check-status"});
+            let mut warnings = 0;
+            let mut refusals = 0;
+            let mut steps = 0;
+            while !g.stuck() && steps < 40 {
+                let out = if let Some(block) = g.take_block("bash", &args) {
+                    refusals += 1;
+                    block.output()
+                } else {
+                    ToolOutput::text("unchanged")
+                };
+                warnings += g.observe("bash", &args, &out).is_some() as u32;
+                steps += 1;
+            }
+            assert_eq!(warnings, 1);
+            assert!(refusals >= 1);
+            assert!(g.stuck());
+            assert!((12..=21).contains(&steps), "{steps}");
+            assert!(g.pause_reason().contains("`bash`"));
+            // New output, even from the same call, is progress immediately.
+            assert!(
+                g.observe("bash", &args, &ToolOutput::text("finished"))
+                    .is_none()
+            );
+            assert!(!g.stuck());
+            assert!(g.blocked("bash", &args).is_none());
+        }
+    }
+
+    #[test]
+    fn progress_and_new_turns_clear_stagnation_not_just_warning_counts() {
+        let mut g = guard(LoopLimits::default());
+        let args = json!({"action":"scroll", "dy":600});
+        for page in 0..16 {
+            for _ in 0..7 {
+                let out = ToolOutput::text("Scrolled.")
+                    .with_details(json!({"loop_state":format!("page-{page}")}));
+                g.observe("browser", &args, &out);
+                assert!(!g.stuck(), "page {page}");
+            }
+        }
+        g.new_turn();
+        assert!(g.blocked("browser", &args).is_none());
+        assert!(!g.stuck());
+        // A missing browser fingerprint is uncertainty, not a proven loop.
+        for _ in 0..32 {
+            assert!(
+                g.observe("browser", &args, &ToolOutput::text("Scrolled."))
+                    .is_none()
+            );
+            assert!(g.take_block("browser", &args).is_none());
+            assert!(!g.stuck());
+        }
+    }
+
+    #[test]
+    fn browser_failed_click_counts_only_the_same_page_state() {
+        let mut g = guard(LoopLimits::default());
+        let args = json!({"action":"click", "text":"Next"});
+        for page in 0..16 {
+            let out = ToolOutput::error("button is disabled")
+                .with_details(json!({"loop_state":format!("page-{page}")}));
+            let note = g.observe("browser", &args, &out);
+            assert!(note.as_deref().is_none_or(|n| !n.contains("Loop warning")));
+            assert!(g.blocked("browser", &args).is_none());
+            assert!(!g.stuck());
+        }
+    }
+
+    #[test]
+    fn unchanged_polls_do_not_hide_a_true_action_loop() {
+        let mut g = guard(LoopLimits::default());
+        let args = json!({"action":"click", "text":"Next"});
+        let out = ToolOutput::text("Clicked.").with_details(json!({"loop_state":"same"}));
+        for _ in 0..24 {
+            g.observe("browser", &args, &out);
+            g.observe(
+                "browser",
+                &json!({"action":"snapshot"}),
+                &ToolOutput::text("same page"),
+            );
+        }
+        assert!(g.stuck());
+    }
+
+    #[test]
+    fn repeated_browser_steps_in_one_small_model_reply_use_page_state() {
+        let args = json!({"action":"scroll", "dy":600});
+        let calls = vec![
+            ("a".into(), "browser".into(), args.clone()),
+            ("b".into(), "browser".into(), args),
+        ];
+        assert!(super::super::held_back(&calls, 1, None, None).is_none());
+        let args = json!({"command":"make test"});
+        let calls = vec![
+            ("a".into(), "bash".into(), args.clone()),
+            ("b".into(), "bash".into(), args),
+        ];
+        assert!(super::super::held_back(&calls, 1, None, None).is_some());
+    }
+
+    #[test]
+    fn a_commands_own_elapsed_footer_is_not_progress() {
+        let mut g = guard(LoopLimits::default());
+        let args = json!({"command":"check-status"});
+        let mut notes = 0;
+        for i in 0..24 {
+            let out = ToolOutput::text(format!("unchanged\n[exit 0 · {i}.0s]"))
+                .with_details(json!({"exit_code":0}));
+            notes += g.observe("bash", &args, &out).is_some() as u32;
+        }
+        assert_eq!(notes, 1);
+        assert!(g.stuck());
+        let out =
+            ToolOutput::text("changed\n[exit 0 · 25.0s]").with_details(json!({"exit_code":0}));
+        assert!(g.observe("bash", &args, &out).is_none());
+        assert!(!g.stuck());
+    }
+
+    #[test]
     fn near_duplicate_failures_warn_and_block() {
         let mut g = guard(LoopLimits::default());
         let call = |i: u32| json!({"command": format!("make  test{}", if i.is_multiple_of(2) { " 2>&1" } else { "" })});
-        let mut last = None;
+        let mut notes = Vec::new();
         for i in 0..5 {
             assert!(g.blocked("bash", &call(i)).is_none());
-            last = g.observe("bash", &call(i), &fail("boom"));
+            notes.extend(g.observe("bash", &call(i), &fail("boom")));
         }
-        assert!(
-            last.unwrap()
-                .contains("Loop warning: this call has failed 5 times")
-        );
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("Loop warning: this call has failed 2 times"));
         assert!(g.blocked("bash", &call(7)).unwrap().starts_with("Blocked"));
         // Small models: refused after 3.
         let mut s = guard(LoopLimits::small());

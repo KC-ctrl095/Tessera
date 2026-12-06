@@ -213,7 +213,7 @@ impl Inner {
         } else {
             budget.keep_recent
         };
-        let Some(cut) = context::choose_cut(entries, from, keep) else {
+        let Some(cut) = context::checkpoint_cut(entries, from, keep, internal) else {
             if point > internal.pruned_until {
                 {
                     let mut st = rt.st.lock();
@@ -443,7 +443,8 @@ impl Inner {
         let previous = context::last_compaction(&entries);
         let base = previous.map(|(seq, _, _)| seq).unwrap_or(0);
         let from = previous.map(|(_, _, f)| f).unwrap_or(0);
-        let Some(cut) = context::choose_cut(&entries, from, budget.keep_recent) else {
+        let Some(cut) = context::checkpoint_cut(&entries, from, budget.keep_recent, &internal)
+        else {
             return;
         };
         let ledger = rt.st.lock().info.task.clone();
@@ -755,8 +756,7 @@ impl Inner {
                 return None;
             }
             let system = self.system_prompt(&mut st);
-            let upto = entries.partition_point(|e| e.seq < job.cut);
-            let mut messages = self.view_for(&entries[..upto], &st).messages;
+            let mut messages = self.view_before(entries, &st, Some(job.cut)).messages;
             // The previous checkpoint already carries this exact ledger.
             // Keep that cached copy, not another full copy in the nudge.
             let unchanged = st.internal.ledger_shown == job.ledger && job.previous.is_some();

@@ -57,6 +57,7 @@ async fn run(e: &Engine, cwd: &std::path::Path, text: &str) -> (SessionInfo, Vec
     .unwrap();
     e.handle(
         Request::Send {
+            voice: None,
             session_id: s.id.clone(),
             content: vec![ContentPart::text(text)],
             delivery: Delivery::Auto,

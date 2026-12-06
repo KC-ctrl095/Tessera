@@ -67,6 +67,67 @@ fn base_prompt_tokens(req: &serde_json::Value) -> (u64, Vec<(String, u64)>) {
     )
 }
 
+#[tokio::test]
+async fn voice_style_is_late_and_never_enters_native_history() {
+    let h = harness(
+        vec![
+            Reply::Tools(vec![("task".into(), json!({"action": "read"}))]),
+            Reply::Tools(vec![("task".into(), json!({"action": "read"}))]),
+            Reply::Text("First answer.".into()),
+            Reply::Text("Second answer.".into()),
+        ],
+        100_000,
+    )
+    .await;
+    let s = h.session().await;
+    h.engine
+        .handle(
+            Request::Send {
+                voice: Some(true),
+                session_id: s.id.clone(),
+                content: vec![ContentPart::text("Tell me about the moon.")],
+                delivery: Delivery::Interrupt,
+                attachments: vec![],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    h.settle(&s.id).await;
+    h.send(&s.id, "Tell me about the sun.").await;
+    h.settle(&s.id).await;
+    let requests = h.mock.agent_requests();
+    let messages = requests[0]["messages"].as_array().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(!messages[0].to_string().contains("[Voice conversation]"));
+    let users = |req: &serde_json::Value| -> Vec<String> {
+        req["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(|m| m.to_string())
+            .collect()
+    };
+    let first = users(&requests[0]);
+    assert_eq!(first, users(&requests[1]));
+    assert_eq!(first, users(&requests[2]));
+    let question = first
+        .iter()
+        .find(|m| m.contains("Tell me about the moon."))
+        .unwrap();
+    assert!(question.contains("Offer details if useful."));
+    assert_eq!(question.matches("[Voice conversation]").count(), 1);
+    assert!(!requests[3].to_string().contains("[Voice conversation]"));
+    let stored = h.entries(&s.id).await;
+    assert!(stored.iter().any(|e| matches!(&e.body, EntryBody::User { content, author: None } if plain_text(content) == "Tell me about the moon.")));
+    assert!(
+        !serde_json::to_string(&stored)
+            .unwrap()
+            .contains("[Voice conversation]")
+    );
+}
+
 /// Plan principle 1 / QW11: the always-on system prompt plus tool specs stay
 /// within 5k estimated tokens.
 #[tokio::test]

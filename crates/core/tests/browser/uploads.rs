@@ -358,6 +358,18 @@ async fn user_chunked_picker_still_delivers_exact_bytes_and_cancel_clears() {
         },
     )
     .await;
+    // The page reads and hashes the File asynchronously after CDP accepts it.
+    // Do not snapshot the old "No files" text before that handler completes.
+    let tab = h
+        .engine
+        .browsers()
+        .agent_tab(&sid, Some(&b.id), std::slice::from_ref(&b.id))
+        .unwrap();
+    assert!(
+        tab.wait_text(&format!("{:x}", Sha256::digest(bytes)), 5_000, false)
+            .await
+            .unwrap()
+    );
     let out = call(&h, &sid, json!({"action":"snapshot","tab":b.id})).await;
     assert!(
         !out.0

@@ -900,6 +900,7 @@ async fn native_helper_toggle_updates_the_very_next_model_step() {
     h.engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text("Continue fixture")],
                 delivery: Delivery::Steer,

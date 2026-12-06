@@ -26,6 +26,7 @@ pub(crate) struct Post {
     pub tag: String,
     pub session_id: Option<String>,
     pub urgent: bool,
+    pub test: bool,
     pub title: String,
     pub body: String,
     pub public_body: String,
@@ -43,6 +44,7 @@ pub(crate) struct Post {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Pulled {
     pub posts: Vec<Post>,
+    pub completed_tests: Vec<u64>,
     /// Notification tags to remove.
     pub withdraw: Vec<String>,
     /// Check again then (a scheduled message is due).
@@ -94,6 +96,9 @@ impl State {
     fn replay(&self, out: &mut Pulled) {
         out.posts.retain(|post| {
             if let Some(id) = post.notification_id.filter(|id| self.accepted.contains(id)) {
+                if post.test {
+                    out.completed_tests.extend(post.when);
+                }
                 out.suppressed.push(id);
                 false
             } else {
@@ -113,6 +118,7 @@ pub(super) fn post_of(n: &Note) -> Post {
         tag: n.key.clone(),
         session_id: n.session.clone(),
         urgent: n.urgent(),
+        test: n.test,
         title: n.title.clone(),
         body: n.body.clone(),
         public_body: n.public_body().into(),
@@ -138,17 +144,33 @@ pub(crate) fn decide(
             .map(|id| super::agent_key(*id))
             .chain(p.withdraw.iter().cloned())
             .collect(),
-        wake_at: p.next_due,
+        wake_at: settings.enabled.then_some(p.next_due).flatten(),
+        completed_tests: p
+            .new
+            .iter()
+            .filter(|n| n.kind == "test" && n.sent && n.seen)
+            .map(|n| n.due_at)
+            .collect(),
         ..Default::default()
     };
-    let mut ack: Vec<u64> = p.new.iter().map(|n| n.id).collect();
+    let mut ack: Vec<u64> = p
+        .new
+        .iter()
+        .filter(|n| n.sent || tessera_proto::is_protocol_notification(n))
+        .map(|n| n.id)
+        .collect();
     if !settings.enabled {
         out.posts.extend(
             p.new
                 .iter()
-                .filter(|n| n.kind == "test" && !n.seen)
+                .filter(|n| n.sent && n.kind == "test" && !n.seen)
                 .filter_map(|n| super::server_note(settings, n).map(|note| post_of(&note))),
         );
+        ack.retain(|id| {
+            !out.posts
+                .iter()
+                .any(|post| post.notification_id == Some(*id))
+        });
         return (out, ack, Vec::new());
     }
     let show = |n: &UserNotification| {
@@ -159,7 +181,7 @@ pub(crate) fn decide(
     out.posts.extend(
         p.new
             .iter()
-            .filter(|n| !n.seen && !tessera_proto::is_protocol_notification(n))
+            .filter(|n| n.sent && !n.seen && !tessera_proto::is_protocol_notification(n))
             .filter_map(show),
     );
     // Legacy bursts may coalesce. Modern policy already groups exact repeats,
@@ -770,5 +792,46 @@ mod tests {
         })
         .unwrap();
         assert_eq!(v["wakeAt"], 1);
+    }
+
+    #[test]
+    fn off_test_is_completed_only_after_acceptance_or_known_seen_receipt() {
+        let settings = Settings {
+            enabled: false,
+            ..Settings::default()
+        };
+        let test = UserNotification {
+            kind: "test".into(),
+            ..message(99, "s1")
+        };
+        let mut pending = PendingNotifications {
+            new: vec![test],
+            seen: vec![],
+            withdraw: vec![],
+            next_due: None,
+            waiting: vec![],
+        };
+        let (mut out, ack, _) = decide(&settings, &pending, &[], false);
+        assert!(
+            out.completed_tests.is_empty(),
+            "a failed platform post must retry"
+        );
+        assert!(
+            ack.is_empty(),
+            "do not acknowledge the Off test before posting"
+        );
+        assert!(out.posts[0].test);
+        let mut state = State::default();
+        state.remember(&[99]);
+        state.replay(&mut out);
+        assert_eq!(out.completed_tests, vec![2]);
+        assert!(out.posts.is_empty());
+        pending.new[0].seen = true;
+        let (out, _, _) = decide(&settings, &pending, &[], false);
+        assert_eq!(out.completed_tests, vec![2]);
+        pending.new[0].sent = false;
+        pending.new[0].seen = false;
+        let (out, ack, _) = decide(&settings, &pending, &[], false);
+        assert!(out.posts.is_empty() && out.completed_tests.is_empty() && ack.is_empty());
     }
 }

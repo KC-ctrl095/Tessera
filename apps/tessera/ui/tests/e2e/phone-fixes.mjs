@@ -2,7 +2,7 @@
 // folded phone New is at the top right; Close is in its single-line header and sheet;
 // attach menu follows its button when the keyboard goes away; a queued message is edited whole;
 // reasoning sent in several parts (some empty) reads as one "Thinking" row, live and after.
-import { SHOTS, check, device, finish, mock, run, signIn, sleep } from "./cdp.mjs";
+import { SHOTS, check, device, finish, mock, openLive, run, signIn, sleep, unfold } from "./cdp.mjs";
 
 const SID = "ses_7d3a91e5c4b2"; // "Add a /healthz endpoint"
 const ws = (p, js) => p.eval(`__mod('lib/workspace.ts').then(m => { ${js} })`);
@@ -70,7 +70,7 @@ run(async () => {
     await ws(p, `m.focusPane(m.workspace.order()[0])`);
     await sleep(400);
     await p.eval(`__mod('lib/bus.ts').then((b) => __mod('lib/workspace.ts').then((w) => b.paneAction(w.workspace.focused(), 'model')))`);
-    await p.waitFor(`document.querySelector('.model-menu')`, 3000);
+    await p.waitFor(`document.querySelector('.model-menu') && !document.querySelector('.model-menu')?.textContent.includes('Loading models')`, 3000);
     await sleep(350);
     check(!(await p.eval(`document.activeElement?.matches('input, textarea')`)), `${theme}: opening the model menu doesn't raise the keyboard`);
     b = await vis(p, ".model-menu .menu-search input");
@@ -102,6 +102,8 @@ run(async () => {
 
     // ── reasoning in parts reads as one row; a queued message is edited whole ──
     await send(p, "think in parts about the timeout");
+    // Reasoning being written goes into the running turn's live line: open it to see the row.
+    await openLive(p, ".pane.focused", 6000);
     await p.waitFor(`document.querySelector('.pane.focused .thinking.live')`, 6000).catch(() => {});
     await sleep(2500);
     const live = await count(p, ".pane.focused .thinking.live");
@@ -124,6 +126,8 @@ run(async () => {
     await p.waitFor(`!document.querySelector('.pane.focused .thinking.live')`, 15000).catch(() => {});
     await p.waitFor(`!document.querySelector('.pane.focused .qcard')`, 15000).catch(() => {});
     await sleep(800);
+    // The finished reply is folded into one line (batch 31): open it to look at its reasoning.
+    await unfold(p);
     // The rows of that reply: from its question to the next message of the user's.
     const turn = `(() => { const items = [...document.querySelectorAll('.pane.focused .item')]; const i = items.findIndex((e) => e.querySelector('.msg-user') && e.textContent.includes('think in parts about the timeout')); if (i < 0) return []; const out = []; for (const e of items.slice(i + 1)) { if (e.querySelector('.msg-user')) break; out.push(...e.querySelectorAll('.thinking')); } return out; })()`;
     const n = await p.eval(`${turn}.length`);

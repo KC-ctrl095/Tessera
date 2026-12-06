@@ -7,6 +7,8 @@
 mod common;
 #[path = "browser/normal.rs"]
 mod normal;
+#[path = "browser/private_network.rs"]
+mod private_network;
 #[path = "browser/uploads.rs"]
 mod uploads;
 
@@ -668,6 +670,7 @@ async fn web_view_frames_input_navigation_popups_and_dialogs() {
                     enabled: None,
                     headless: Some(true),
                     quality: None,
+                    private_sites: None,
                 },
                 None,
             )
@@ -899,12 +902,14 @@ async fn the_agent_reads_types_signs_in_and_downloads_with_approvals() {
 
     let asked: Vec<String> = asked.lock().iter().map(|r| r.reason.clone()).collect();
     let count = |s: &str| asked.iter().filter(|r| r.contains(s)).count();
-    assert_eq!(count("local or private network"), 2, "{asked:#?}");
+    assert!(count("private network") >= 2, "{asked:#?}");
     assert_eq!(count("stored secret"), 1, "{asked:#?}");
     assert_eq!(count("submits a form"), 1, "{asked:#?}");
     assert_eq!(count("password field"), 1, "{asked:#?}");
     assert_eq!(count("downloads a file"), 1, "{asked:#?}");
-    assert_eq!(asked.len(), 6, "{asked:#?}");
+    // Each opening of the private test site asks (the answers here are
+    // Allow once); everything else asks exactly once.
+    assert_eq!(asked.len(), 4 + count("private network"), "{asked:#?}");
 
     // Private chats don't get the browser (it holds the user's logins).
     let private: SessionInfo = serde_json::from_value(
@@ -1666,6 +1671,7 @@ async fn sign_in_popups_post_back_to_their_opener_and_redirect_logins_persist() 
                     enabled: None,
                     headless: Some(true),
                     quality: None,
+                    private_sites: None,
                 },
                 None,
             )
@@ -2192,6 +2198,7 @@ async fn each_device_gets_frames_drawn_at_its_own_scale() {
         enabled: None,
         headless: None,
         quality: Some(q),
+        private_sites: None,
     };
     let info: BrowserInfo = serde_json::from_value(
         h.engine

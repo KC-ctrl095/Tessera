@@ -2,7 +2,7 @@
 // Wheel, paging keys, scrollbar, slow/fast touch and momentum all leave the reader undisturbed.
 // Content above the view keeps its place; returning to the end resumes following.
 // Desktop (1440 px) and the folded phone (344 px), light and dark.
-import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
+import { SHOTS, check, device, finish, mock, openLive, run, signIn, sleep, wsClient } from "./cdp.mjs";
 
 process.env.E2E_SCROLLBARS = '1';
 
@@ -66,20 +66,25 @@ const WATCH = `(() => {
 })()`;
 const stopWatch = (p) => p.eval(`(window.__w.on = false, window.__w.ro.disconnect(), window.__w.rows)`);
 
-/** Watch a block in the middle of the view (not the one being written). */
+/**
+ * Watch a block in the middle of the view (not the one being written, which is redone as it grows;
+ * except a code block, which only grows by text appended to it: when it fills the whole view, its
+ * own top is what the reader's lines hang from).
+ */
 const pickProbe = (p) =>
   p.eval(`(() => {
     const t = document.querySelector('${T}');
     const r = t.getBoundingClientRect();
-    let el = null;
+    let el = null, tail = null;
     for (let y = r.top + r.height / 2; y > r.top + 20 && !el; y -= 60) {
       const hit = document.elementFromPoint(r.left + r.width / 2, y);
       const md = hit?.closest('.md');
       const block = md ? [...md.children].find((c) => c.contains(hit)) : hit?.closest('.item');
       if (block && !(md?.classList.contains('streaming') && block === md.lastElementChild)) el = block;
+      else if (block && hit.closest('pre')) tail = block;
     }
-    window.__w.el = el;
-    return !!el;
+    window.__w.el = el ?? tail;
+    return !!window.__w.el;
   })()`);
 
 let session = null;
@@ -415,6 +420,7 @@ async function toolBox(p, ws, label, mobile) {
   await open(p, info.id);
   await sleep(900);
   await ws.rpc("mock_stream", { session_id: info.id, size: 300, tool_lines: 6000, chunk: [6, 20], delay: [3, 6] });
+  await openLive(p);
   await until(p, `document.querySelector('${T} .tool-live.tail')?.textContent.includes('case_')`, 15000);
   await p.eval(`(() => { const h = document.querySelector('${T} .tool-live.tail').closest('.tool').querySelector('[aria-expanded]'); h.click(); return 1; })()`);
   await until(p, `(() => { const pre = document.querySelector('${T} .tool-live:not(.tail)'); return pre && pre.scrollHeight > pre.clientHeight * 3; })()`, 10000);

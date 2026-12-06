@@ -38,7 +38,7 @@ pub use crate::pricing::CLAUDE_CODE as PROVIDER;
 
 /// Aliases Claude Code resolves to the latest model of each family; its own
 /// list (with exact versions) replaces them after the first turn.
-const ALIASES: [&str; 3] = ["opus", "sonnet", "haiku"];
+const ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 /// The built-in provider entry (like the ChatGPT one). `base_url` is the
 /// `claude` command: empty means "find it".
@@ -54,7 +54,7 @@ pub fn preset() -> ProviderConfig {
             .map(|id| ModelConfig {
                 id: (*id).into(),
                 name: None,
-                context_window: Some(context_window(id)),
+                context_window: None,
                 max_output: None,
                 reasoning: None,
                 vision: None,
@@ -69,9 +69,8 @@ pub fn preset() -> ProviderConfig {
 }
 
 /// The context window Claude Code runs a model with (Anthropic's model
-/// configuration docs): Fable, Sonnet 5+ and Opus 4.7+ have 1M natively,
-/// and so do `[1m]` variants of older ones; the rest have 200K. The aliases
-/// (`opus`, `sonnet`) follow the current models.
+/// configuration docs for first-party Claude: use the current alias target
+/// until the CLI supplies its resolved model or reports the running window.
 pub fn context_window(id: &str) -> u64 {
     const LONG: u64 = 1_000_000;
     const SHORT: u64 = 200_000;
@@ -81,8 +80,7 @@ pub fn context_window(id: &str) -> u64 {
     }
     let base = id.trim_start_matches("claude-");
     match base {
-        "default" | "opus" | "sonnet" => return LONG,
-        "haiku" => return SHORT,
+        "default" | "opus" | "sonnet" | "haiku" | "fable" | "best" => return LONG,
         _ => {}
     }
     if base.starts_with("fable") {
@@ -100,6 +98,7 @@ pub fn context_window(id: &str) -> u64 {
     match family {
         "sonnet" if major >= 5 => LONG,
         "opus" if (major, minor) >= (4, 7) => LONG,
+        "haiku" if (major, minor) >= (5, 5) => LONG,
         _ => SHORT,
     }
 }
@@ -144,7 +143,7 @@ pub fn model_name(id: &str) -> String {
 
 /// Reasoning levels: Claude Code's `--effort`, or its own setting (`Auto`).
 pub fn thinking(model: &str) -> (Vec<ThinkingOption>, ThinkingLevel) {
-    if model.contains("haiku") {
+    if model.starts_with("claude-haiku-4") || model.starts_with("claude-3-haiku") {
         return (Vec::new(), ThinkingLevel::Auto);
     }
     let levels = ["low", "medium", "high", "xhigh", "max"];
@@ -216,14 +215,15 @@ pub fn models_from_init(reply: &Value, provider: &str) -> Vec<ModelInfo> {
             } else {
                 effort_options(&levels)
             };
-            // Claude Code's own fast mode (Opus 5.5, 5, 4.8 as of 2.1.286).
-            let fast = m.get("supportsFastMode").and_then(Value::as_bool) == Some(true);
             // `opus` resolves to the model it stands for today.
             let resolved = m
                 .get("resolvedModel")
                 .and_then(Value::as_str)
                 .filter(|r| !r.is_empty())
                 .unwrap_or(id);
+            // 2.1.332 still advertises fast mode on Opus 4.8 after its removal.
+            let fast = m.get("supportsFastMode").and_then(Value::as_bool) == Some(true)
+                && !fast_mode_retired(resolved);
             Some(ModelInfo {
                 provider: provider.into(),
                 id: id.into(),
@@ -252,6 +252,13 @@ pub fn fast_settings() -> String {
     json!({"fastMode": true}).to_string()
 }
 
+pub(crate) fn fast_mode_retired(model: &str) -> bool {
+    model
+        .trim()
+        .trim_end_matches("[1m]")
+        .eq_ignore_ascii_case("claude-opus-4-8")
+}
+
 /// Why Claude Code says fast mode is off (`fast_mode_disabled_reason`), in
 /// plain words; `None` when there is nothing the user can act on.
 pub fn fast_off_reason(reason: &str) -> Option<&'static str> {
@@ -265,6 +272,8 @@ pub fn fast_off_reason(reason: &str) -> Option<&'static str> {
         }
         "disabled_by_env" => "Claude's fast mode is switched off on this computer.",
         "network_error" => "Claude Code couldn't check whether fast mode is available here.",
+        "preference" => "Your organization has turned Claude's fast mode off.",
+        "sdk_opt_in_required" => "Claude Code did not apply this chat's fast mode setting.",
         _ => return None,
     })
 }
@@ -455,6 +464,21 @@ pub async fn detect(account: &Account) -> Detection {
     d
 }
 
+/// Extract only supported public plan identifiers. A precise tier wins over
+/// a generic subscription name when the CLI supplies both: `planTier`
+/// (`max_20x`, Claude Code 2.1.3xx) or the older `rateLimitTier`, else
+/// `subscriptionType` (`max` is both Max tiers). The same whitelist is used
+/// for optional metadata on rate-limit events.
+pub(crate) fn reported_plan(v: &Value) -> Option<&str> {
+    ["planTier", "rateLimitTier", "subscriptionType"]
+        .iter()
+        .find_map(|key| {
+            let raw = v.get(key)?.as_str()?;
+            crate::pricing::standard_plan(tessera_proto::ProviderKind::ClaudeCode, raw)?;
+            Some(raw)
+        })
+}
+
 /// Read `claude auth status` (JSON; older versions print text).
 fn apply_auth_status(d: &mut Detection, ok: bool, out: &str) {
     let Ok(v) = serde_json::from_str::<Value>(out.trim()) else {
@@ -470,7 +494,7 @@ fn apply_auth_status(d: &mut Detection, ok: bool, out: &str) {
     };
     d.signed_in = v.get("loggedIn").and_then(Value::as_bool).unwrap_or(ok);
     d.account = s("email");
-    d.plan = s("subscriptionType");
+    d.plan = reported_plan(&v).map(str::to_string);
     let method = s("authMethod").unwrap_or_default();
     let first_party = s("apiProvider").is_none_or(|p| p == "firstParty");
     d.api_key = d.signed_in && !(method == "claude.ai" && first_party);
@@ -570,6 +594,9 @@ pub struct FrozenContext {
     /// Tessera's tools offered with it (their names are in the text).
     pub tools: Vec<String>,
     pub text: String,
+    /// Earlier prompts repeated Claude's project and environment context.
+    #[serde(default)]
+    pub distinct: bool,
 }
 
 /// A model's running totals in a Claude Code conversation.
@@ -1479,9 +1506,9 @@ pub fn mcp_request(msg: &Value, tools: &[crate::llm::ToolSpec]) -> Rpc {
             "description": t.description,
             "inputSchema": t.parameters,
             "annotations": {"readOnlyHint": matches!(t.name.as_str(), "docs" | "recall" | "skill")},
-            // The everyday ones come loaded; the rest wait for Claude Code's
-            // tool search, so they cost nothing until used.
-            "_meta": {"anthropic/alwaysLoad": matches!(t.name.as_str(), "note" | "whiteboard" | "memory" | "notify")},
+            // The daily file and command tools, and the ones a model must see to think of
+            // using them (memory, notes, visuals, alerts), load without a search step.
+            "_meta": {"anthropic/alwaysLoad": matches!(t.name.as_str(), "bash" | "read" | "edit" | "write" | "grep" | "glob" | "note" | "whiteboard" | "memory" | "notify")},
         })).collect::<Vec<_>>()}),
         "tools/call" => {
             let p = msg.get("params").unwrap_or(&Value::Null);
@@ -1591,8 +1618,8 @@ pub fn refusal_line(request_id: &str, why: &str) -> String {
 /// short: it is sent with every request (cached).
 pub fn context(tools: &[String], persona: Option<&str>, blocks: &[String]) -> String {
     let mut s = String::from(
-        "# Tessera\nClaude Code is the engine of this Tessera chat. Bridged tools share its permissions and workspace.\n\
-         Do what the user asks; tool approvals happen in Tessera, not prose.\n\
+        "# Tessera\nBridged tools share Tessera's permissions and workspace. Approvals happen in the app.\n\
+         In chat use JSON `card`/`chart` fences for key numbers, progress or small charts, `whiteboard show` HTML for more (`docs whiteboards`). Tiles only if asked or needed for input.\n\
          Use task for the durable goal/constraints/plan/evidence. Versioned ledger updates replace older work state, including cleared goals; after compaction read task then recall for exact details.\n",
     );
     if !tools.is_empty() {
@@ -1796,7 +1823,7 @@ pub fn initialize_line(request_id: &str, snapshots: bool, verify: bool) -> Strin
     }
     hooks.insert(
         "PreToolUse".into(),
-        json!([{"hookCallbackIds": [HOOK_POLICY], "timeout": 86400}]),
+        json!([{"hookCallbackIds": [HOOK_POLICY], "timeout": 86400, "onFailure": "block"}]),
     );
     // Lifecycle observation is independent of the verification preference.
     hooks.insert("Stop".into(), json!([{"hookCallbackIds": [HOOK_STOP]}]));
@@ -2417,6 +2444,68 @@ mod tests {
         let mut d = Detection::default();
         apply_auth_status(&mut d, false, "Not logged in");
         assert!(!d.signed_in);
+    }
+
+    #[test]
+    fn documented_cli_plan_output_tracks_current_plan_changes() {
+        let mut set = crate::config::SubscriptionConfig::default();
+        for raw in ["pro", "max"] {
+            let mut d = Detection::default();
+            apply_auth_status(&mut d, true, &serde_json::json!({
+                "loggedIn":true, "authMethod":"claude.ai", "apiProvider":"firstParty", "subscriptionType":raw
+            }).to_string());
+            assert!(d.signed_in && !d.api_key);
+            crate::pricing::follow_plan(
+                &mut set,
+                tessera_proto::ProviderKind::ClaudeCode,
+                d.plan.as_deref().unwrap(),
+                0,
+            );
+        }
+        assert_eq!(set.plan.as_deref(), Some("Max"));
+        assert_eq!(set.monthly_usd, Some(100.0));
+        assert_eq!(
+            set.plan_changes,
+            ["Claude plan changed from Pro to Max on 1970-01-01"]
+        );
+        let mut d = Detection::default();
+        apply_auth_status(&mut d, false, r#"{"loggedIn":false}"#);
+        assert!(!d.signed_in);
+        assert_eq!(
+            set.plan.as_deref(),
+            Some("Max"),
+            "sign-out retains the last plan"
+        );
+    }
+
+    #[test]
+    fn legacy_rate_tier_disambiguates_subscription_and_unknown_metadata_is_ignored() {
+        let v =
+            serde_json::json!({"subscriptionType":"max", "rateLimitTier":"default_claude_max_20x"});
+        let mut d = Detection::default();
+        apply_auth_status(&mut d, true, &v.to_string());
+        assert_eq!(d.plan.as_deref(), Some("default_claude_max_20x"));
+        // What `claude auth status` says since 2.1.3xx (no rateLimitTier).
+        let v = serde_json::json!({"subscriptionType":"max", "planTier":"max_20x"});
+        let mut d = Detection::default();
+        apply_auth_status(&mut d, true, &v.to_string());
+        assert_eq!(d.plan.as_deref(), Some("max_20x"));
+        assert_eq!(
+            crate::pricing::standard_plan(tessera_proto::ProviderKind::ClaudeCode, "max_20x"),
+            Some(("Ultra", Some(200.0)))
+        );
+        assert_eq!(
+            reported_plan(&serde_json::json!({"subscriptionType":"ultra"})),
+            Some("ultra")
+        );
+        assert_eq!(
+            reported_plan(&serde_json::json!({"subscriptionType":"unknown"})),
+            None
+        );
+        assert_eq!(
+            reported_plan(&serde_json::json!({"status":"allowed"})),
+            None
+        );
     }
 
     #[test]
@@ -3105,7 +3194,11 @@ mod tests {
         for (id, w) in [
             ("opus", 1_000_000),
             ("sonnet", 1_000_000),
-            ("haiku", 200_000),
+            ("haiku", 1_000_000),
+            ("fable", 1_000_000),
+            ("claude-haiku-5-5", 1_000_000),
+            ("claude-sonnet-5-5", 1_000_000),
+            ("claude-fable-5-2", 1_000_000),
             ("claude-opus-5-5", 1_000_000),
             ("claude-fable-5-1", 1_000_000),
             ("claude-sonnet-5", 1_000_000),
@@ -3129,6 +3222,23 @@ mod tests {
         );
         assert_eq!(m[0].context_window, 1_000_000);
         assert_eq!(m[1].context_window, 200_000);
+    }
+
+    #[test]
+    fn new_haiku_effort_and_fast_models_follow_current_cli_metadata() {
+        let models = models_from_init(
+            &json!({"models":[
+                {"value":"haiku","resolvedModel":"claude-haiku-5-5", "supportedEffortLevels":["low","medium","high","xhigh","max","future"]},
+                {"value":"fable","resolvedModel":"claude-fable-5-2","supportsFastMode":true},
+                {"value":"claude-opus-4-8","supportsFastMode":true}
+            ]}),
+            PROVIDER,
+        );
+        assert_eq!(models[0].thinking.len(), 6);
+        assert_eq!(thinking("haiku").0.len(), 6);
+        assert!(thinking("claude-haiku-4-5-20251001").0.is_empty());
+        assert!(models[1].fast);
+        assert!(!models[2].fast);
     }
 
     #[test]

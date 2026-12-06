@@ -2,7 +2,10 @@
 
 use tessera_proto::ApprovalDecision;
 
-pub(crate) const WAIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// How long an approval card waits for an answer. An hour, so a phone that
+/// is asleep (Android checks in every 15 minutes or so, later in deep sleep)
+/// still gets to answer it.
+pub(crate) const WAIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
@@ -64,7 +67,7 @@ impl Outcome {
                 }
                 Self::Expired => {
                     return format!(
-                        "Not approved: nobody answered the {tool} approval within 15 minutes, so the action did not run. Don't wait for it. {report}"
+                        "Not approved: nobody answered the {tool} approval within an hour, so the action did not run. Don't wait for it. {report}"
                     );
                 }
                 Self::Dismissed => {
@@ -111,6 +114,14 @@ impl Answer {
 fn before_deadline(answer: Answer, deadline: tokio::time::Instant) -> Answer {
     if tokio::time::Instant::now() >= deadline && answer.outcome != Outcome::Stopped {
         Answer::rule(Outcome::Expired)
+    } else if tokio::time::Instant::now()
+        >= deadline - WAIT + std::time::Duration::from_secs(15 * 60)
+        && answer.outcome == Outcome::Allowed(ApprovalDecision::AllowSession)
+    {
+        Answer {
+            outcome: Outcome::Allowed(ApprovalDecision::Allow),
+            ..answer
+        }
     } else {
         answer
     }
@@ -222,6 +233,20 @@ mod tests {
             assert_eq!(answer.outcome, Outcome::Expired);
             assert_eq!(answer.who, "rule");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_queued_session_allow_cannot_grant_a_session_after_fifteen_minutes() {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        tokio::time::advance(std::time::Duration::from_secs(15 * 60)).await;
+        let answer = before_deadline(
+            Answer {
+                outcome: Outcome::Allowed(ApprovalDecision::AllowSession),
+                who: "fixture".into(),
+            },
+            deadline,
+        );
+        assert_eq!(answer.outcome, Outcome::Allowed(ApprovalDecision::Allow));
     }
 
     #[tokio::test(start_paused = true)]

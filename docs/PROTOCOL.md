@@ -5,8 +5,21 @@ The Rust types in `crates/proto/src/lib.rs` are the source of truth; TypeScript
 bindings are generated into `apps/tessera/ui/src/proto/` with:
 
 ```sh
-TS_RS_EXPORT_DIR="$PWD/apps/tessera/ui/src/proto" cargo test -p tessera-proto --features ts
+python3 scripts/export-bindings.py
 ```
+
+## Private browser site settings
+
+`get_browser` adds optional `private_sites`, a list of exact HTTP(S) origins.
+`set_browser` accepts optional `private_sites` to replace the list (empty clears
+it). The field defaults empty on old configuration and is omitted in replies
+when empty. At most 128 entries are accepted. Entries must be canonical origins
+without paths, queries, credentials or wildcards. Older clients can ignore the
+field and older servers can ignore the request member. This list suppresses
+private-site navigation approvals only, never public-to-private subrequests.
+Private navigation cards use a chat-local key `browser:private:<origin>`, the
+browser tool's call ID, `arguments.site`, and support AllowSession. Stop and a
+closed/ended turn cancel that admission.
 
 ## Lightweight session catalog
 
@@ -332,6 +345,12 @@ Client → server (`ClientMessage`):
 { "id": 12, "method": "send", "params": { "session_id": "…", "content": [{ "type": "text", "text": "hi" }] } }
 ```
 
+A `send` may include `voice: true` in `params` when the user sends a turn from
+hands-free voice conversation. Omit it for typing and ordinary dictation. Older
+clients omit it and older servers ignore it. It changes only the wording
+requested from the model for this turn. The user's message in history and
+on other devices is unchanged.
+
 Server → client (`ServerMessage`), one of:
 
 ```json
@@ -353,7 +372,14 @@ whatever their length.
 A connection whose device reads slowly (a phone asleep with its connection
 open, a slow link) is never waited for: once more than about 1 MB of events
 waits to be sent to it, it misses events until it has caught up, and then
-gets `resync` (see below). Replies to its requests always arrive.
+gets `resync` after both its queued socket events and its broadcast backlog
+drain. Replies to its requests always arrive. A client recovers open chats from
+the last sequence covered by a successful snapshot, not the newest live entry.
+A later delivered entry does not prove that earlier entries arrived. An explicit
+resync during an in-flight snapshot must arrange another fetch after it, including
+first loads and the final bounded snapshot/event race retry. Foregrounding fetches
+open chats once even if their cached status says idle. There is no idle-chat
+polling loop.
 
 `memory_report` → the server's account of its memory (the shape is the
 server's own, read by `tessera doctor`): the process's private and resident
@@ -371,10 +397,12 @@ and `children`: the subagent sessions the chat started, as they are now
 (subagents aren't in `list_sessions`; older servers leave it out). Clients
 replace what they know of the chat's subagents with it, so every device counts
 the same ones, in their current state (one stopped by a restart isn't shown
-running). Replacing local streaming state with the snapshot's is always correct.
+running). A snapshot older than the newest session revision can fill missing
+history but must not restore its old streaming, tool, approval or queue state.
 
 Snapshots also include `history_revision` (default `0` when absent). A
-conversation rewind increments it atomically with the history cut. Sequence
+conversation rewind or an in-place entry rewrite increments it atomically with
+the history change. Sequence
 numbers can then be reused, so a reconnecting client must compare the revision
 with its last **full** history snapshot, not just compare `last_seq`. If it
 changed, discard incremental history and history-derived caches, and fetch
@@ -596,7 +624,16 @@ delivered. `abort` keeps the queue; what was being sent now goes first in
 it. Messages sent during `compact` run once it is done. `set_goal`
 stores the goal in the task ledger (kept verbatim through compaction) and
 tells the agent: immediately when idle (a user entry with author `goal`),
-otherwise at the next step.
+otherwise at the next step. A different goal replacing one whose plan is all
+settled (done or skipped; with no plan, every check met) first moves that
+plan, its `done_criteria` with their checks and its `open_questions` to the
+ledger's archive (`archived`, recall artifacts), so they never count as the
+new goal's progress; unfinished work stays for the agent to adjust.
+`TaskLedger.updated_at` (ms, optional; absent or 0 from older servers) is
+when the ledger last changed: `task` saves, Claude Code task-list changes and
+goal changes. It is not part of the work-state version the agent sees. Clients
+use it for "updated … ago" and to let a finished goal step aside once a newer
+message started a turn.
 
 Harness notes are user entries with author `harness` (clients may show them
 as system messages): budget warnings and the `[Harness restarted]` recovery
@@ -751,6 +788,29 @@ order) that is signed in to its plan (not a Claude account on an API key),
 offers that model and hasn't reported its own limit reached, with a warning
 notice. Older servers don't know these requests.
 
+Model inventory refresh (batch 30): every model picker has `Refresh models` and
+checks on open when its shared client check is over 15 minutes old. Settings >
+Models shows the same action without opening Advanced. `list_providers { refresh:
+true }` refreshes connected accounts; concurrent callers share a per-account
+catalog request, with a 60-second cloud cooldown (including failures). Daybreak
+checks reuse catalogs for 15 minutes instead of downloading on every model call.
+New credentials or changed provider settings invalidate that scope. The server
+also revisits inventories older than three hours on a 15-minute timer, and when
+a provider is saved or signed in. Plain `list_providers` does not refresh healthy
+catalogs. Successful empty lists clear removed discovered models, while failures
+retain the last list. Explicit user model entries stay. Codex's default fallback
+is not merged into a successfully discovered catalog.
+
+Discovery uses the Codex account catalog, paginated Anthropic `/v1/models`, and
+OpenAI/OpenRouter/OpenAI-compatible `/models`. On a positively identified local
+llama.cpp router, when every listed instance is explicitly unloaded, it also
+calls untargeted `/models?reload=1` to reread presets, then lists again. If any
+model is active or its state is unknown, the reload is skipped because changed
+presets can stop active models. The router must be idle or reloaded by its owner
+to discover new preset definitions in that case. No completion/inference or
+model load is used. llama.cpp
+props retain the fresh loaded-model check plus `autoload=false` described below.
+
 Local model servers that are off: `ProviderInfo.offline` (optional, absent
 when false) marks an OpenAI-compatible server on this computer or the local
 network (llama.cpp, Ollama, LM Studio…) that didn't answer the last time it
@@ -884,23 +944,26 @@ subscriptions }`:
   price is unknown (their requests count in no cost). Local servers are
   never listed: they cost nothing unless the user sets a price;
 - `subscriptions: [SubscriptionInfo { provider, label, plan?, monthly_usd?,
-  period_usd?, requests, api_cost_usd?, limits }]`: providers billed by plan that
+  period_usd?, requests, api_cost_usd?, limits, plan_note?, plan_changes? }]`: providers billed by plan that
   are signed in (Claude Code: it reports a sign-in), used in the period,
   have a plan set, or reported limits that haven't reset yet. `period_usd` is the monthly fee prorated over the period (months
   of 30.44 days); `api_cost_usd` is what the period's requests through it
   would have cost at API prices, so `api_cost_usd - period_usd` is what the
   plan saved. `limits` (absent from older servers) are the plan's usage
-  limits as the provider last reported them along with a reply, never
-  fetched on their own: `PlanLimit { window, label, used_percent?, status?,
+  limits as the provider last reported them with a reply or a passive ChatGPT
+  account usage check. `PlanLimit { window, label, used_percent?, status?,
   resets_at?, updated_at }`. `window` is `five_hour`, `weekly`, a model's
   own weekly limit (`weekly_opus`, `weekly_sonnet`…), `extra_usage`, or
   `<minutes>m` for other lengths; `label` says it in words ("5-hour limit",
   "Weekly limit, Opus"); `used_percent` is the share used (may pass 100;
   absent when only a status was given); `status` is `ok`, `warning` (close
   to it) or `reached`; `resets_at` and `updated_at` (when it was reported)
-  are unix ms. The 5-hour and weekly limits stay listed after they reset
-  (their `resets_at` then lies in the past: the numbers are from before);
-  others only until they reset. ChatGPT reports them in the Codex
+  are unix ms. A ChatGPT report replaces the previous set for that account,
+  including an explicitly empty set. A Claude Code event with
+  `unifiedWindows` replaces the plan's 5-hour and weekly windows (a 5-hour
+  window it no longer lists is gone) and keeps a model's own limit until it
+  resets; one without names only the limiting window, and changes only that
+  one. All windows disappear after their reset time unless re-reported. Missing reset times expire after a week. ChatGPT reports limits in the Codex
   backend's `x-codex-primary-*` and `x-codex-secondary-*` response headers,
   Claude Code in its `rate_limit_event` messages (`unifiedWindows` and the
   window limiting now). They are kept in `plan-limits.json` in the data
@@ -926,20 +989,76 @@ per token (only when it runs on an API key) is the `cost_usd` it recorded.
 provider is billed by and its monthly fee in US dollars (0–100000; `plan` at
 most 80 characters), saved as `[pricing.subscriptions.<provider>]`. On a
 pay-per-token provider it marks it as billed by plan (a "coding plan" used
-with an API key); both absent clears it. `set_model_price { provider, model,
+with an API key); both absent clears a manual plan. `set_model_price { provider, model,
 price? }` → null: the user's price for a model (`Price`, every rate 0–100000),
 saved as `[prices]."provider/model"`; absent clears it.
+
+Account-backed plans follow sign-in details. ChatGPT reads the whitelisted
+`chatgpt_plan_type` claim in memory on sign-in and token refresh (access claim
+first, ID-token fallback). `get_usage` also triggers a passive account check,
+shared across devices and throttled to one attempt per account per 10 minutes,
+including failures. The existing 15-minute background loop performs the same
+check. The endpoint is the open-source Codex CLI's read-only
+`GET /backend-api/wham/usage` (`plan_type` and `rate_limit`), or its
+`/api/codex/usage` path for Codex API backends. This avoids forcing token
+rotation just to detect a new plan. A late response from an old sign-in or
+endpoint is ignored. Failures and unsupported plans retain the last known plan.
+
+Claude accounts already set up here are checked with the same 10-minute
+Usage cooldown and at a Claude turn's start (at most every 15 minutes), never
+from the background loop, using only documented
+`claude auth status` output. Concurrent Usage requests reserve a single
+attempt before starting the CLI. Explicit **Check again** can check immediately
+to see a just-finished sign-in. Tessera never reads or writes Claude's
+credential/config files. `subscriptionType` and an optional `planTier`
+(Claude Code 2.1.3xx, e.g. `max_20x`) or older `rateLimitTier` are
+whitelisted, the tier winning over `subscriptionType` (`max` is both Max tiers), including legacy `max_5x`, `max_20x`,
+`default_claude_max_5x` and `default_claude_max_20x` identifiers. If rate-limit
+stream events include these same public plan fields, they follow the same
+mapping. Unknown or missing plans stay manual.
+
+Verified Ultra accounts have no rolling 5-hour limit, but new Ultra accounts
+can retain one until verification. Weekly-only reports render only weekly
+windows. Neither the Ultra name nor missing/expired windows alone establish
+verification, so the UI does not assert that an account has no 5-hour limit.
+`plan_note` explains detection or a manual-source limitation. `plan_changes`
+is up to 12 plain notes such as "ChatGPT plan changed from Pro to Plus on
+2026-11-02" (UTC detection dates, not billing dates). Missing fields default
+to no note/history. Signed-out accounts retain their last plan/history, labeled
+as not signed in, and are not queried for catalogs.
+
+Standard monthly USD list prices are ChatGPT Free 0, Go 8, Plus 20, Pro 100
+(`prolite`), Pro 200 (`pro`), Pro 500 (`promax`), Business 25 per seat,
+Enterprise negotiated (no automatic price), Claude Pro 20, Max 100, Ultra 200
+and Team 30 per seat. Annual discounts, taxes and negotiated fees are not
+inferred. A fee explicitly saved with `set_subscription` is an override, even
+if it equals the list price, while the detected plan stays the same; a detected
+plan change sets the new plan's list price (none for Enterprise). Plans saved
+under older names (ChatGPT "Pro", Claude "Max 20×"/"Max 5×") are the same plan,
+not a change. Config tracks `detected_plan?`, `auto_monthly_usd?` and
+`plan_changes` per provider account.
+
+A ChatGPT plan change (or password change) makes ChatGPT refuse the current
+access token with 401 before it expires. Model lists, replies and the plan
+check then renew it once through the refresh token and retry; a detected plan
+change relists that account's models. A refresh token the sign-in server
+refuses (401 or `invalid_grant`) is removed, so the account reads as signed
+out and the apps offer Sign in. Removing the built-in `openai-codex` provider
+leaves it signed out rather than gone until the next start.
+
 
 ## Notes
 
 The notes library holds markdown documents the user keeps, written by them or
 by an agent (`note` tool). `Note { id, title, content, version, created_at,
-updated_at, session_id?, by_user, agent_edit, edit_session?, all_bots, keep_from_agents }`:
-`by_user` is who made it, `agent_edit` whether the latest change was an
-agent's and `edit_session` the chat it was made in (never a private one).
+updated_at, session_id?, by_user, agent_edit, edit_session?, all_bots, keep_from_agents, archived?, owner_opened_at? }`:
+`by_user` means made or subsequently edited by the owner and stays true after later agent edits. `agent_edit` describes the latest change and `edit_session` the chat it was made in (never a private one). `archived` defaults false. Archived notes remain readable, searchable, linked and available as bot knowledge. `owner_opened_at` defaults zero and only owner reads/restores/edits update it, not agent reads.
 `NoteInfo` is the note without `agent_edit`/`edit_session`, with a one-line
 `preview` (≤ 140 characters) instead of `content`.
-- `list_notes` → `[NoteInfo]`, newest first; `get_note { id }` → `Note`.
+- `list_notes` → `[NoteInfo]`, newest first, including Archive. Daily maintenance and listing archive agent notes untouched by the owner for 60 days. `get_note { id }` → `Note`, recording an owner open.
+- `set_note_archived { id, archived }` → `Note`. One-tap restore sets the owner-open time. Content, stable ids and links never change.
+- `preview_note_tidy` → `{ archive: [NoteInfo], merges: [{ from: NoteInfo, into: NoteInfo }] }`, without applying changes. Only agent notes are eligible. Stale means no owner open for 30 days. Bounded comparisons propose close title and word-set matches conservatively.
+- `apply_note_tidy { plan }` → `null`, only after owner confirmation. A changed proposal fails with `conflict` before writing. All note writes commit together. Merge targets keep both texts, become owner notes and keep versions. Original ids/content are archived, never deleted.
 - Every agent and bot (also a bot with its own memory) reads every note,
   unless the user keeps it from agents (`keep_from_agents`): such a note is
   listed, read or changed only by the agent of a chat the user brought it
@@ -1013,14 +1132,15 @@ api_key? }` read and change `VoiceConfig`: `engine` is where speech is handled
 `ready`/`missing`/`installing`/`failed`/`unsupported`, bytes still to download,
 progress, `listen`/`speak`/`live`, the voices offered), `openai_key`,
 `openrouter_key`, `kept` and `kept_bytes`. `openrouter_voice` is a stock ElevenLabs
-voice ID, default `sarah`. Both key fields are read-only booleans and never keys.
+voice ID, default `sarah`. Omission on `save_voice` keeps the stored ID. An
+explicit empty string resets it to `sarah`. Both key fields are read-only booleans and never keys.
 `enabled`…`has_key` describe "another transcription service"
 (`api_key` is write-only, as before). An older app's `save_voice` (no
 `engine`) switches that service on (`service`) or off (back to `auto`).
 
 - `transcribe { audio, mime, engine?, language?, partial?, operation? }` → `Transcript { text,
-  engine }`. WAV is what the server's engine reads (Opus/AAC only if the
-  server has ffmpeg). `engine` may only be what the choice allows: the server's
+  engine }`. WAV is what the server's engine reads. Legacy compressed input is limited to recognized
+  WebM, Ogg and MP4 audio containers when FFmpeg is installed. `engine` may only be what the choice allows: the server's
   own engine wherever the server handles speech; `openai`/`service` only when
   chosen (`bad_request` otherwise, nothing sent). `partial: true` asks for the
   words so far: never kept, never sent to a paid service, and `busy` while the
@@ -1044,6 +1164,10 @@ voice ID, default `sarah`. Both key fields are read-only booleans and never keys
 - `delete_voice_recordings` → `VoiceConfig`.
 - `ServerInfo.voice` stays "the server can transcribe now" (older apps show
   their microphone by it); `ServerInfo.voice_engine` carries the choice.
+  `voice_changed { engine, voice, route_changed }` is broadcast after a saved
+  change. It carries no audio, transcription, URLs or keys. Current clients
+  release capture when the route changes or is turned off. Older clients
+  need updating to act on this event.
 - `openrouter` reuses an API-key credential only from a provider configured at
   the exact canonical HTTPS OpenRouter `/api/v1` address, or an eligible
   `OPENROUTER_API_KEY` saved in Passwords & keys. The dispatch address is fixed
@@ -1857,7 +1981,7 @@ connections never get the event). A scheduled one is sent once with
 | `clear_notifications { ids }` | `null`: forget these sent ones (scheduled ones stay); every device gets `notifications_seen { ids }` |
 | `get_notification_policy` | `NotificationPolicy` shared by devices |
 | `set_notification_policy { policy }` | the saved policy, preserving separately edited source rules |
-| `set_notification_source { key, level }` | saved policy, level is `page`, `digest`, `silent` or null to restore |
+| `set_notification_source { key, level, kind? }` | saved policy, level is `page`, `digest`, `silent` or null to restore. Optional kind narrows a source rule to one kind. Missing kind preserves whole-source behavior. Undo does not replay old pages |
 | `test_notification { delay_secs? }` | urgent `UserNotification`, up to an hour ahead, bypasses source and device opt-outs |
 | `notification_deliveries { id }` | `{ device_id, name, delivered }[]`, only accepted OS posts count |
 | `report_notification_delivery { ids }` | null, authenticated device's report, distinct from suppression acknowledgement |
@@ -2097,8 +2221,8 @@ Agents can't change it (no tool does).
 
 ## Whiteboards
 
-A whiteboard is a tile where an agent shows the user something (the
-`whiteboard` tool), or the user shows themselves (`create_board`).
+A whiteboard holds something an agent shows in the chat (`whiteboard`),
+or the user opens (`create_board`).
 `Whiteboard { id, session_id, title, content, version, created_at,
 updated_at, ask?, by_user, host? }` (`host`: the machine a web view runs on).
 The content is one of:
@@ -2108,10 +2232,23 @@ The content is one of:
 - `url`: a page the device can reach, e.g. a remote desktop;
 - `local { port, path }`: a web app on the server's loopback.
 
-An agent's board shows in its chat as a card (the `whiteboard` call); the
+An agent's board shows in its chat where it called `whiteboard show`. When the
+board isn't on screen in a tile and is `html`, `markdown` or `image`, the
+result's details say `inline: true` (`details.board = { id, title, kind,
+inline }`; a field added in batch 31, absent before): clients that know it
+draw the visual right there, the full width of the message column, sized to
+its content, with actions to open its tile (full screen on phones) and to
+save it; the latest such call for a board draws it, earlier ones point to it
+in one line, since a board has one current version. If the marker is absent,
+new clients may resolve a successful `show` to an agent-owned HTML, Markdown
+or image board in the same chat, provided the call didn’t request a tile. An
+explicit `inline: false` keeps the card, as do web pages and apps. Older
+clients show cards. The terminal shows one line. The
 server adds a board tile (`MosaicTile.board_id`) only when the agent asks for
-one explicitly (`whiteboard` `open: true`, an `ask` on an existing board, the
-`browser` tool's `show` or `needs_user`), right after the chat's tile. If the
+one explicitly (`whiteboard` `open: true`, the
+`browser` tool's `show` or `needs_user`), or when a question requires a web
+page or app. Questions about inline visuals stay in the chat. An opened tile
+goes right after the chat's tile. If the
 chat isn't in a mosaic, the tile goes at the end of the first mosaic, or a new
 "Main" mosaic is created. An agent's update of a board never brings back a tile
 the user closed. Closing the tile
@@ -2119,6 +2256,20 @@ keeps the board; `delete_board` removes it and its tiles, and deleting the chat
 removes its boards. Requests: `list_boards`, `get_board`, `create_board`,
 `delete_board`, `answer_board`, `board_fetch`, `board_link`. Events:
 `board_updated` and `board_removed`.
+
+`hello.light_events` advertises `negotiate_events`, a connection-local opt-in
+returning true. On opted-in connections, `board_updated` and `list_boards` replace
+image, HTML and markdown bodies larger than 32 KiB with an empty body and
+`content_ref: true`. The board id and version identify the body. `get_board`
+remains unchanged and returns the full body through the authenticated connection.
+Visible image and markdown views fetch it on demand, deduplicate in-flight reads,
+and ignore stale versions or replies from another server. HTML frames already
+fetch their page by id and version and need no duplicate body in the UI store.
+Offscreen references do not trigger downloads. A duplicate reference must not
+evict the same version's already fetched body. Without negotiation, the server
+continues sending the complete boards that older clients expect. New clients
+leave this off when an older server does not advertise support.
+
 
 `create_board { session_id, title, content, placed? }` → `Whiteboard` with
 `by_user: true` ("Shown by you"). Content is checked as for the agent's boards
@@ -2153,11 +2304,26 @@ Content is untrusted, and clients render it isolated:
   never reveal later content. Legacy permanent links are not accepted.
   Already loaded pages do not need a network request to keep displaying.
   The frame is `sandbox="allow-scripts"`. The
-  policy header is `tessera_proto::board::csp(origin)`: `CSP` with the page's
-  own origin named beside `'self'`, because WebKit matches `'self'` against
-  the sandboxed frame's opaque origin, plus `sandbox allow-scripts`, so the
-  page is sandboxed even opened on its own (the page's `<meta>` copy leaves
-  that out because browsers ignore it there). Before loading a board or
+  policy header is `tessera_proto::board::csp(origin)`: `CSP` (no network:
+  `default-src 'none'`, `connect-src 'none'`, pictures, fonts and media only
+  from `data:`/`blob:`, styles only inline) with scripts only inline and from
+  the libraries' folder on the page's own origin (`<origin>/board-lib/`, named
+  instead of `'self'`, which WebKit matches against the sandboxed frame's
+  opaque origin), plus `sandbox allow-scripts`, so the page is sandboxed even
+  opened on its own (the page's `<meta>` copy leaves that out because
+  browsers ignore it there). How the page is drawn comes from its query
+  (`tessera_proto::board::Look`): `theme=light` (else dark), `inline=1` (drawn
+  in the chat) and the app's colours as hex digits only (`bg`, `fg`, `muted`,
+  `faint`, `accent`, `surface`, `border`, `ok`, `warn`, `err`, `info`; given
+  to the page as `--tessera-<name>`, plus a chart palette `--tessera-c1…c6`)
+  and text size `fs` (11 to 24 px); anything else is ignored. An inline page
+  carries a small script that posts `{ tessera: "size", height }` to the app:
+  the only message the app takes from any frame, accepted only from that
+  frame's own window with origin `null`, a finite number, kept within 32 to
+  1600 px, and frozen when the page keeps growing with its frame. Nothing is
+  ever posted into a frame. A frame that loads a second page after it spoke
+  (it navigated itself) is removed. Frames of inline visuals exist only near
+  the visible part of the chat. Before loading a board or
   preview, every client pins its parent `frame-src` policy to the exact board
   origin and `/board/` and `/preview/` routes (`pinFrames`, a `<meta>` policy).
   A board's script-driven self-navigation cannot request another loopback
@@ -2165,7 +2331,9 @@ Content is untrusted, and clients render it isolated:
   subframes before sending requests on Linux, Windows and Android. Refused
   navigations never open the system browser. Pages may import bundled Three.js
   (import map
-  `three`, `three/addons/…`) and d3 (`/board-lib/d3.js`), served with
+  `three`, `three/addons/…`), d3 (`/board-lib/d3.js`) and Tessera's small
+  chart helper (`/board-lib/chart.js`: `chart(el, { type, labels, series })`
+  in the page's colours), served with
   `Access-Control-Allow-Origin: *` because module imports come from the opaque
   sandboxed origin.
 - **`local`:** shown as a web view; to open it in the browser, the apps run a

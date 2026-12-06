@@ -1,6 +1,6 @@
 // The real chat can receive its first recall while streaming. Loading or failing
 // its module must never suspend the transcript, discard the draft, or hide output.
-import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from './cdp.mjs';
+import { SHOTS, check, device, finish, mock, run, signIn, sleep, openLive, unfold, wsClient } from './cdp.mjs';
 
 const until = async (fn, label) => {
   for (let i = 0; i < 125; i++) {
@@ -59,6 +59,8 @@ run(async () => {
     })()`);
 
     await fixture(ws, 'stream');
+    // The call being written is in the running turn's live line: open it (the card mounts there).
+    check(await openLive(p), `${label}: the streaming recall's turn shows its live line`);
     await until(() => paused[0], 'streaming recall requests its module');
     await p.waitFor(`document.querySelector('.pane.focused .tool:not(.recall) .tool-name')?.textContent === 'recall'`);
     check(await intact(), `${label}: first streaming recall keeps neighboring DOM and the typed draft`);
@@ -126,6 +128,9 @@ run(async () => {
     const stored = (await ws.rpc('get_session', { session_id: f.id })).result;
     check(stored.entries.some(e => e.kind === 'tool_result' && e.call_id === f.call && e.details?.recall?.hits.length === 2), `${label}: recall fixture is persisted in the mock snapshot`);
     await p.reload();
+    // Loaded again, the finished turn is one line (batch 31): open it to reach the recall card.
+    await p.waitFor(`document.querySelector('.pane.focused .turn-fold-head')`, 15000);
+    await unfold(p);
     await p.waitFor(`document.querySelector('.pane.focused .recall-count')?.textContent === '2 matches'`, 15000);
     check(await p.eval(`document.querySelector('.pane.focused .msg-assistant[data-seq="2"]')?.textContent.includes('neighbor stays mounted') && document.querySelector('.pane.focused .composer textarea')?.value === 'Draft survives the recall module'`),
       `${label}: cold reload restores persisted recall, neighbor and draft without snapshot contamination`);

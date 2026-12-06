@@ -50,14 +50,19 @@ async fn case(
     old_key: Option<&str>,
     new_key: Option<&str>,
     replaces: bool,
+    proof: bool,
     late_hello: bool,
     client: DeviceClient,
 ) {
+    static TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _test = TEST.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let engine = Engine::open(Paths::at(dir.path()), Default::default())
         .await
         .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:18271")
+        .await
+        .unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let app = tessera_server::router(engine.clone(), None).unwrap();
     let server =
@@ -107,7 +112,7 @@ async fn case(
     .unwrap();
     engine
         .store()
-        .rename_device(&old_id, "Alex's desktop")
+        .rename_device(&old_id, "Owner's desktop")
         .unwrap();
     engine.store().set_device_notify(&old_id, false).unwrap();
     let private: SessionInfo = old
@@ -132,12 +137,14 @@ async fn case(
     if !late_hello {
         new.call(device_hello.clone()).await.unwrap();
     }
-    // retire_login intentionally leaves the old machine until its replacement arrives.
-    new.call(Request::RetireLogin {
-        token: old_token.clone(),
-    })
-    .await
-    .unwrap();
+    // Proof is pending until the replacement's node hello or later key report.
+    if proof {
+        new.call(Request::RetireLogin {
+            token: old_token.clone(),
+        })
+        .await
+        .unwrap();
+    }
     assert!(engine.store().login(&old_token).unwrap().is_some());
     let new_grant: MachineLoginGrant = new.call_as(Request::MachineLogin).await.unwrap();
     let new_machine = Client::connect(ServerConfig {
@@ -181,7 +188,7 @@ async fn case(
         );
         let devices = engine.store().devices(None).unwrap();
         let device = devices.iter().find(|d| d.id == new_id).unwrap();
-        assert_eq!(device.name, "Alex's desktop");
+        assert_eq!(device.name, "Owner's desktop");
         assert!(device.named && !device.notify);
         assert_eq!(
             engine.store().private_owner(&private.id),
@@ -208,12 +215,30 @@ async fn case(
         );
         assert!(engine.store().login(&old_token).unwrap().is_some());
         assert!(engine.store().login(&grant.token).unwrap().is_some());
+        assert_eq!(
+            engine.store().private_owner(&private.id),
+            Some(Some(old_id.clone()))
+        );
+        assert!(
+            new.call(Request::GetSession {
+                session_id: private.id.clone(),
+                since_seq: None
+            })
+            .await
+            .is_err(),
+            "an unproven login must not read the previous private chat"
+        );
+        let devices = engine.store().devices(None).unwrap();
+        let device = devices.iter().find(|d| d.id == new_id).unwrap();
+        assert!(!device.named && device.notify);
+        assert!(!replacement.paused && replacement.recent.is_empty());
     }
     machine.close();
     new_machine.close();
     old.close();
     new.close();
     server.abort();
+    let _ = server.await;
 }
 
 #[tokio::test]
@@ -222,6 +247,7 @@ async fn pairing_again_on_the_same_computer_replaces_its_machine() {
         Some(&"aa".repeat(16)),
         Some(&"aa".repeat(16)),
         true,
+        true,
         false,
         DeviceClient::App,
     )
@@ -229,6 +255,7 @@ async fn pairing_again_on_the_same_computer_replaces_its_machine() {
     case(
         Some(&"aa".repeat(16)),
         Some(&"aa".repeat(16)),
+        true,
         true,
         true,
         DeviceClient::App,
@@ -237,20 +264,37 @@ async fn pairing_again_on_the_same_computer_replaces_its_machine() {
 }
 
 #[tokio::test]
+async fn a_claimed_computer_key_alone_never_replaces_a_machine() {
+    for late in [false, true] {
+        case(
+            Some(&"aa".repeat(16)),
+            Some(&"aa".repeat(16)),
+            false,
+            false,
+            late,
+            DeviceClient::App,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn different_or_unknown_computers_are_never_merged() {
     case(
         Some(&"aa".repeat(16)),
         Some(&"bb".repeat(16)),
         false,
+        true,
         false,
         DeviceClient::App,
     )
     .await;
-    case(None, None, false, false, DeviceClient::App).await;
+    case(None, None, false, true, false, DeviceClient::App).await;
     case(
         Some(&"aa".repeat(16)),
         None,
         false,
+        true,
         false,
         DeviceClient::App,
     )
@@ -259,6 +303,7 @@ async fn different_or_unknown_computers_are_never_merged() {
         Some(&"aa".repeat(16)),
         Some("not-a-computer-key"),
         false,
+        true,
         false,
         DeviceClient::App,
     )
@@ -268,6 +313,7 @@ async fn different_or_unknown_computers_are_never_merged() {
         Some(&"aa".repeat(16)),
         Some(&"aa".repeat(16)),
         false,
+        true,
         false,
         DeviceClient::Terminal,
     )

@@ -18,7 +18,27 @@
 // see `park` / `adopt`, so nothing is rendered twice and nothing jumps).
 import type { Token, Tokens } from "marked";
 import { enhance, highlightInSteps, lexBlocks, lexInline, lexMarkdown, renderInline, renderMarkdownFragment, renderTokens } from "./markdown";
+import { onDemand } from "./onDemand";
 import { reducedMotion } from "./util";
+import type { Placement } from "./visuals";
+
+export const placedPart = onDemand(() => import("../components/board/InlineVisual"));
+const answerPart = onDemand(() => import("../components/chat/AnswerVisual"));
+const visualKind = (t: Token) => t.type === "code" && !(t as Tokens.Code).codeBlockStyle && /^(card|chart|visual)$/.test((t as Tokens.Code).lang?.trim() ?? "") ? (t as Tokens.Code).lang!.trim() : null;
+
+export const hasVisualFence = (text: string) => /(?:```|~~~)[ \t]*visual[ \t]*[\r\n]/.test(text);
+
+export function isVisualFence(t: Token, final: boolean) {
+  return visualKind(t) === "visual" && closedFence(t, final);
+}
+
+function visualSlot(kind: string) {
+  const el = document.createElement("div");
+  // Cards reserve their own rows; only charts use the fixed-height shell in markdown.css.
+  el.className = `answer-visual answer-${kind === "card" ? "cards" : kind}`;
+  el.setAttribute("aria-busy", "true");
+  return el;
+}
 
 /** How long freshly streamed words take to fade in (see `.fresh`). */
 const FADE_MS = 220;
@@ -64,7 +84,11 @@ export class StreamRenderer {
   private defs = false;
   private fade = new Fade();
 
-  constructor(root: HTMLElement) {
+  private placed = new Map<HTMLElement, { body: string; at?: number; token?: Token; dispose?: () => void }>();
+  private visualNumber = 0;
+  placement?: Placement;
+
+  constructor(root: HTMLElement, readonly answer = false) {
     this.root = root;
   }
 
@@ -74,13 +98,56 @@ export class StreamRenderer {
     if (text === this.src && final === this.complete) return;
     if (this.complete || !text.startsWith(this.src)) this.reset();
     // Nothing shown yet and the text is complete (a finished reply): one pass.
-    if (final && !this.src) return this.renderAll(text);
+    if (final && !this.src) {
+      this.renderAll(text);
+      return this.mountVisuals();
+    }
     if (!final) this.streamed = true;
     this.step(text, final);
     this.src = text;
     this.complete = final;
     // Link definitions apply to the whole text: render it whole, once.
     if (final && this.defs) this.renderAll(text);
+    this.mountVisuals();
+  }
+
+  /** A frame belongs to its chat and its mounted row, not the text-only park cache. */
+  disposeVisuals() {
+    if (!this.placed.size) return false;
+    for (const slot of this.placed.values()) slot.dispose?.();
+    this.placed.clear();
+    return true;
+  }
+
+  private mountVisuals() {
+    if (!this.placed.size) return;
+    for (const [el, slot] of this.placed) {
+      if (!this.root.contains(el)) {
+        slot.dispose?.();
+        this.placed.delete(el);
+        continue;
+      }
+      if (slot.dispose) continue;
+      const placement = this.placement!;
+      const draw = (part: ReturnType<typeof placedPart.get>) => {
+        if (this.placed.get(el) !== slot) return;
+        const fallback = () => slot.token ? blockNodes([slot.token]) : [];
+        if (part) slot.dispose = part.mountPlacedVisual(el, placement, slot.body, slot.at, fallback);
+        else el.replaceChildren(...fallback());
+      };
+      const part = placedPart.get();
+      if (part) draw(part);
+      else {
+        slot.dispose = () => {};
+        void placedPart.load().then(draw);
+      }
+    }
+  }
+
+  private boardSlot(body: string, token?: Token) {
+    const el = document.createElement("div");
+    this.placed.set(el, { body, token, at: token ? this.visualNumber++ : undefined });
+    return el;
   }
 
   /** Move what is shown to another (empty) root. */
@@ -91,6 +158,7 @@ export class StreamRenderer {
   }
 
   private reset() {
+    this.visualNumber = 0;
     this.root.replaceChildren();
     this.src = "";
     this.done = 0;
@@ -102,16 +170,47 @@ export class StreamRenderer {
   /** The whole text in one pass (a finished reply), keeping a selection inside it. */
   private renderAll(text: string) {
     const keep = saveSelection(Array.from(this.root.childNodes));
-    this.root.replaceChildren(renderMarkdownFragment(text));
+    this.visualNumber = 0;
+    this.root.replaceChildren(this.answer ? this.renderBlocks(lexMarkdown(text)) : renderMarkdownFragment(text));
     // Saved history needs the same bounded highlighting work as a settled stream.
     // Mounting a page of old replies must not colour every code block in one task.
-    enhance(this.root, false);
+    enhance(this.root, false, this.answer);
     highlightInSteps(Array.from(this.root.querySelectorAll<HTMLElement>(".code-block code")));
     if (keep) restoreSelection(keep, Array.from(this.root.childNodes));
     this.src = text;
     this.done = text.length;
     this.tail = null;
     this.complete = true;
+  }
+
+  private renderBlocks(blocks: Token[]): DocumentFragment {
+    const out = document.createDocumentFragment();
+    let from = 0;
+    for (let i = 0; i < blocks.length; i++) {
+      const t = blocks[i];
+      const kind = visualKind(t);
+      if (!kind) continue;
+      const code = t as Tokens.Code;
+      if (!closedFence(t, true) || (kind === "visual" ? !this.placement : code.text.length > 16_384)) continue;
+      if (i > from) out.append(renderTokens(blocks.slice(from, i)));
+      from = i + 1;
+      if (kind === "visual") {
+        out.append(this.boardSlot(code.text, t));
+        continue;
+      }
+      const slot = visualSlot(kind);
+      out.append(slot);
+      const draw = (m: ReturnType<typeof answerPart.get>) => {
+        if (!slot.parentNode) return;
+        if (m?.drawVisual(slot, kind, code.text)) slot.removeAttribute("aria-busy");
+        else slot.replaceWith(...blockNodes([t]));
+      };
+      const loaded = answerPart.get();
+      if (loaded) draw(loaded);
+      else void answerPart.load().then(draw);
+    }
+    if (from < blocks.length) out.append(renderTokens(from ? blocks.slice(from) : blocks));
+    return out;
   }
 
   private step(text: string, final: boolean) {
@@ -162,8 +261,8 @@ export class StreamRenderer {
     }
     if (blocks.length) {
       const box = document.createElement("div");
-      box.append(renderTokens(blocks));
-      enhance(box, false);
+      box.append(this.answer ? this.renderBlocks(blocks) : renderTokens(blocks));
+      enhance(box, false, this.answer);
       codes.push(...box.querySelectorAll<HTMLElement>(".code-block code"));
       const nodes = Array.from(box.childNodes);
       const tail = this.tail;
@@ -258,6 +357,29 @@ export class StreamRenderer {
     // The fence's first line (and its language) isn't complete yet: show nothing until it is.
     if (!t.raw.includes("\n")) {
       if (this.tail) this.dropTail();
+      return;
+    }
+    const kind = this.answer && visualKind(t);
+    if (kind === "visual" && this.placement) {
+      // A split closing line still belongs to the fence, not the id being held.
+      const body = t.text.slice(0, 257).replace(/\n {0,3}(?:`+|~+)?[ \t]*$/, "").trimEnd();
+      if (same?.lang === kind && same.code === body) return;
+      this.place({ start, kind: "block", lang: kind, nodes: [this.boardSlot(body)], code: body });
+      return;
+    }
+    if (kind && kind !== "visual") {
+      let live = same;
+      if (live?.lang !== kind) {
+        const slot = visualSlot(kind);
+        this.place(live = { start, kind: "block", lang: kind, nodes: [slot], box: slot });
+        // Fetch while the body is coming in; a closing fence can draw in the same frame.
+        const pending = live;
+        void answerPart.load().then((part) => {
+          if (this.tail === pending) part?.reserveShape(slot, kind, pending.code ?? "");
+        });
+      }
+      live.code = t.text;
+      answerPart.get()?.reserveShape(live.box!, kind, t.text);
       return;
     }
     const lang = t.lang ?? "";
@@ -397,11 +519,11 @@ function blockNodes(tokens: Token[]): Node[] {
 }
 
 /** A fenced code block whose closing fence (and the line break after it) has arrived. */
-function closedFence(t: Token): boolean {
+function closedFence(t: Token, eof = false): boolean {
   if (t.type !== "code" || (t as Tokens.Code).codeBlockStyle) return false;
   const m = /^ {0,3}(`{3,}|~{3,})/.exec(t.raw);
   if (!m) return false;
-  const close = new RegExp(`\\n {0,3}${m[1][0] === "`" ? "`" : "~"}{${m[1].length},}[ \\t]*\\n\\s*$`);
+  const close = new RegExp(`\\n {0,3}${m[1][0] === "`" ? "`" : "~"}{${m[1].length},}[ \\t]*${eof ? "(?:\\n\\s*)?" : "\\n\\s*"}$`);
   return close.test(t.raw);
 }
 
@@ -652,8 +774,8 @@ export function park(r: StreamRenderer, text: string) {
 }
 
 /** A parked renderer showing `text`, moved into `root` (or null). */
-export function adopt(text: string, root: HTMLElement): StreamRenderer | null {
-  const i = parked.findIndex((p) => p.text === text);
+export function adopt(text: string, root: HTMLElement, answer = false, placement = false): StreamRenderer | null {
+  const i = parked.findIndex((p) => p.text === text && p.r.answer === answer && !!p.r.placement === placement);
   if (i < 0) return null;
   const [p] = parked.splice(i, 1);
   p.r.moveTo(root);

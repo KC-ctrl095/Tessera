@@ -748,7 +748,7 @@ impl Inner {
                     .into(),
                 ),
             );
-            return ChildOutcome::err(self.child_result(&rt, &cancel, 0).0.unwrap_err(), stops);
+            return ChildOutcome::err(self.child_result(&rt).0.unwrap_err(), stops);
         }
         if writable_setup && let Err(e) = self.ensure_worktree(&rt, worktree_admission).await {
             rt.st.lock().running = false;
@@ -760,7 +760,7 @@ impl Inner {
                 crate::store::AttemptOutcome::Failed,
                 Some("the helper's worktree could not be set up safely.".into()),
             );
-            return ChildOutcome::err(self.child_result(&rt, &cancel, 0).0.unwrap_err(), stops);
+            return ChildOutcome::err(self.child_result(&rt).0.unwrap_err(), stops);
         }
         let (steps, minutes) = {
             let chat = rt.st.lock().info.parent_id.clone().unwrap_or_default();
@@ -796,6 +796,11 @@ impl Inner {
                     used: 0,
                     calls: HashMap::new(),
                     soft_deadline: after(0),
+                    warning: agents::HelperBudgetWarning {
+                        at_ms: (minutes != super::helper_limits::UNLIMITED)
+                            .then(|| now_ms().saturating_add(u64::from(minutes) * 54_000)),
+                        sent: false,
+                    },
                     wrapped: false,
                     closed: false,
                 });
@@ -829,7 +834,7 @@ impl Inner {
         if stopped_before_start {
             self.set_status(&rt, SessionStatus::Interrupted);
         }
-        let (mut result, mut finished) = self.child_result(&rt, &cancel, since);
+        let (mut result, mut finished) = self.child_result(&rt);
         // A model can end a successful turn without reporting its work.
         // One appended message keeps the same session, tool list, budget and
         // deadline. Never restart a stopped, failed or exhausted helper.
@@ -871,7 +876,7 @@ impl Inner {
                 author: Some("harness".into()),
             }).is_ok() {
                 self.clone().run(rt.clone(), cancel.clone()).await;
-                (result, finished) = self.child_result(&rt, &cancel, since);
+                (result, finished) = self.child_result(&rt);
             } else {
                 let mut st = rt.st.lock();
                 st.running = false;
@@ -904,7 +909,7 @@ impl Inner {
                         },
                     );
                     self.clone().run(rt.clone(), cancel.clone()).await;
-                    let (retry, finished) = self.child_result(&rt, &cancel, since);
+                    let (retry, finished) = self.child_result(&rt);
                     if !finished {
                         // Neither JSON inside stopped notes nor the earlier answer
                         // can turn an interrupted or failed retry into success.
@@ -942,14 +947,8 @@ impl Inner {
         }
     }
 
-    /// A subagent's answer from what it wrote after `since`, and whether it
-    /// ended with a final reply.
-    fn child_result(
-        &self,
-        rt: &Rt,
-        _cancel: &CancellationToken,
-        _since: u64,
-    ) -> (Result<String, String>, bool) {
+    /// A subagent's answer and evidence from its current persisted attempt.
+    fn child_result(&self, rt: &Rt) -> (Result<String, String>, bool) {
         let (id, attempt) = {
             let st = rt.st.lock();
             (st.info.id.clone(), st.internal.attempts.last().cloned())
@@ -962,7 +961,10 @@ impl Inner {
         let finished = terminal == Some(crate::store::AttemptOutcome::Completed);
         let current: Vec<_> = entries
             .iter()
-            .filter(|e| e.seq > attempt.as_ref().map_or(u64::MAX, |a| a.from_seq))
+            .filter(|e| {
+                e.seq > attempt.as_ref().map_or(u64::MAX, |a| a.from_seq)
+                    && e.seq <= attempt.as_ref().and_then(|a| a.to_seq).unwrap_or(u64::MAX)
+            })
             .cloned()
             .collect();
         let mut text = super::attempts::history(&entries, attempt.as_ref());
@@ -1552,6 +1554,7 @@ impl Inner {
         // Reports belong to their helper run, never a newer parent turn; a
         // turn starting meanwhile either reads it or takes it as steering.
         let report = Waiting {
+            voice: false,
             id: new_id(),
             content: vec![ContentPart::text(text)],
             author: Some(format!("subagent:{child}")),
@@ -1734,22 +1737,8 @@ impl Inner {
     /// Only that conversation's own subagents can be read this way.
     pub(super) fn subagent_report(&self, parent: &str, which: &str) -> Result<String, String> {
         let child = self.find_child(parent, which)?;
-        let attempt = self
-            .rt(&child)
-            .map_err(|e| e.message)?
-            .st
-            .lock()
-            .internal
-            .attempts
-            .last()
-            .cloned();
-        let entries = self.store.entries(&child, 0).map_err(|e| e.to_string())?;
-        let text = super::attempts::history(&entries, attempt.as_ref());
-        if attempt.and_then(|a| a.outcome) == Some(crate::store::AttemptOutcome::Completed) {
-            Ok(text)
-        } else {
-            Err(text)
-        }
+        let rt = self.rt(&child).map_err(|e| e.message)?;
+        self.child_result(&rt).0
     }
 
     /// `parent`'s own helpers still at work in the background (queued ones
@@ -1853,6 +1842,7 @@ impl Inner {
                 self.update_queue(&mut st, |st| {
                     let stops = st.turn_stops.clone();
                     st.steer.push(Waiting {
+                        voice: false,
                         id: new_id(),
                         content: vec![ContentPart::text(format!(
                             "[Message from the agent that started you] {}",
@@ -2123,19 +2113,21 @@ fn names_machine(lower: &str, machines: &[String]) -> bool {
     })
 }
 
-fn join_digest(why: String, digest: Option<String>) -> String {
-    match digest {
-        Some(d) => format!("{why}.\n\n{d}"),
-        None => why,
+fn join_digest(mut why: String, digest: Option<String>) -> String {
+    if let Some(d) = digest {
+        let at = why
+            .find("\n\n## Earlier report (historical)")
+            .unwrap_or(why.len());
+        why.insert_str(at, &format!("\n\n{d}"));
     }
+    why
 }
 
-/// What a subagent did, from its history (for when it wrote no report):
-/// files it changed, its last commands and how they ended.
+/// Bounded evidence, not an inferred final report or proof of disk state.
 fn activity_digest(entries: &[Entry]) -> Option<String> {
     let mut calls = 0usize;
-    let mut changed: Vec<String> = Vec::new();
-    // (call id, command, how it ended)
+    // (call id, path/command, observed result)
+    let mut files: Vec<(String, String, &str)> = Vec::new();
     let mut commands: Vec<(String, String, &str)> = Vec::new();
     for e in entries {
         match &e.body {
@@ -2152,14 +2144,12 @@ fn activity_digest(entries: &[Entry]) -> Option<String> {
                     calls += 1;
                     let arg = |k: &str| arguments.get(k).and_then(Value::as_str);
                     match name.as_str() {
-                        "edit" | "write" => {
-                            if let Some(path) = arg("path")
-                                && !changed.iter().any(|c| c == path)
-                            {
-                                changed.push(path.to_string());
+                        "edit" | "write" | "Edit" | "Write" | "MultiEdit" => {
+                            if let Some(path) = arg("path").or_else(|| arg("file_path")) {
+                                files.push((id.clone(), one_line(path, 200), "no result"));
                             }
                         }
-                        "bash" => {
+                        "bash" | "bash_readonly" | "Bash" => {
                             if let Some(c) = arg("command") {
                                 commands.push((id.clone(), one_line(c, 100), "no result"));
                             }
@@ -2174,14 +2164,19 @@ fn activity_digest(entries: &[Entry]) -> Option<String> {
                 details,
                 ..
             } => {
+                if let Some(f) = files.iter_mut().find(|(id, _, _)| id == call_id) {
+                    f.2 = if *is_error { "failed" } else { "ok" };
+                }
                 if let Some(c) = commands.iter_mut().find(|(id, _, _)| id == call_id) {
                     let code = details
                         .as_ref()
                         .and_then(|d| d.get("exit_code"))
                         .and_then(Value::as_i64);
                     c.2 = match (code, is_error) {
-                        (Some(0), _) | (None, false) => "ok",
-                        _ => "failed",
+                        (_, true) => "failed",
+                        (Some(0), false) => "ok",
+                        (Some(_), false) => "failed",
+                        (None, false) => "completion unverified",
                     };
                 }
             }
@@ -2192,12 +2187,19 @@ fn activity_digest(entries: &[Entry]) -> Option<String> {
         return None;
     }
     let mut out = format!("What its history shows ({calls} tool calls):");
-    if !changed.is_empty() {
-        let more = changed.len().saturating_sub(12);
-        changed.truncate(12);
-        out.push_str(&format!("\n- Changed: {}", changed.join(", ")));
+    if !files.is_empty() {
+        let more = files.len().saturating_sub(12);
+        let listed = files
+            .iter()
+            .rev()
+            .take(12)
+            .rev()
+            .map(|(_, path, how)| format!("{path} ({how})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!("\n- File tools: {listed}"));
         if more > 0 {
-            out.push_str(&format!(" (+{more} more)"));
+            out.push_str(&format!(" (+{more} earlier)"));
         }
     }
     let last: Vec<String> = commands
@@ -2208,7 +2210,7 @@ fn activity_digest(entries: &[Entry]) -> Option<String> {
         .map(|(_, c, how)| format!("`{c}` ({how})"))
         .collect();
     if !last.is_empty() {
-        out.push_str(&format!("\n- Last commands: {}", last.join("; ")));
+        out.push_str(&format!("\n- Last commands: {}", last.join(", ")));
     }
     out.push_str("\nCheck the actual state before relying on or redoing any of it.");
     Some(out)
@@ -3184,7 +3186,7 @@ mod tests {
                 .unwrap()
                 .contains("Older success.")
         );
-        let result = engine.0.child_result(&child, &cancel, 0);
+        let result = engine.0.child_result(&child);
         assert!(!result.1);
         assert!(result.0.unwrap_err().starts_with("This attempt timed out"));
     }
@@ -3367,6 +3369,7 @@ mod tests {
                 used: 0,
                 calls: HashMap::new(),
                 soft_deadline: Some(Instant::now() + Duration::from_secs(60)),
+                warning: Default::default(),
                 wrapped: false,
                 closed: false,
             });
@@ -3569,7 +3572,6 @@ mod tests {
         let child = engine.0.start_lock_order_test_child(parent);
         let stops = child.st.lock().next_turn_stops.clone().unwrap();
         child.st.lock().turn_stops = stops.clone();
-        let since = child.st.lock().info.last_seq;
         let attempt_id = engine.0.begin_attempt(&child);
         engine
             .0
@@ -3578,9 +3580,7 @@ mod tests {
         engine
             .0
             .end_attempt(&child, attempt_id.as_deref(), &super::super::Outcome::Done);
-        let (result, finished) = engine
-            .0
-            .child_result(&child, &CancellationToken::new(), since);
+        let (result, finished) = engine.0.child_result(&child);
         assert!(finished);
         let parent_id = parent.st.lock().info.id.clone();
         let child_id = child.st.lock().info.id.clone();
@@ -3642,6 +3642,7 @@ mod tests {
                 vec![ContentPart::text("fresh user message")],
                 Delivery::Auto,
                 vec![],
+                false,
             )
             .unwrap();
         let first = {
@@ -3811,15 +3812,99 @@ mod tests {
         ];
         let d = activity_digest(&entries).unwrap();
         assert!(d.contains("(4 tool calls)"), "{d}");
-        assert!(d.contains("Changed: /w/env.sh"), "{d}");
+        assert!(d.contains("File tools: /w/env.sh (no result)"), "{d}");
         assert!(
-            d.contains("`./build.sh` (ok); `./smoke-test.sh` (failed); `sleep 100` (no result)"),
+            d.contains("`./build.sh` (ok), `./smoke-test.sh` (failed), `sleep 100` (no result)"),
             "{d}"
         );
         assert_eq!(activity_digest(&[]), None);
         assert_eq!(
             join_digest("stopped before it wrote a report".into(), Some(d.clone())),
-            format!("stopped before it wrote a report.\n\n{d}")
+            format!("stopped before it wrote a report\n\n{d}")
         );
+    }
+
+    #[test]
+    fn digest_never_promotes_failed_writes_or_background_commands_to_success() {
+        let mut background = done(4, "bg", 0);
+        if let EntryBody::ToolResult { details, .. } = &mut background.body {
+            *details = Some(json!({"job_id":"job", "background":true}));
+        }
+        let mut inconsistent = done(6, "inconsistent", 0);
+        if let EntryBody::ToolResult { is_error, .. } = &mut inconsistent.body {
+            *is_error = true;
+        }
+        let entries = [
+            call(1, "write", "Write", json!({"file_path":"failed.txt"})),
+            done(2, "write", 1),
+            call(3, "bg", "Bash", json!({"command":"./check.sh"})),
+            background,
+            call(5, "inconsistent", "bash", json!({"command":"./other.sh"})),
+            inconsistent,
+        ];
+        let d = activity_digest(&entries).unwrap();
+        assert!(d.contains("failed.txt (failed)"), "{d}");
+        assert!(d.contains("`./check.sh` (completion unverified)"), "{d}");
+        assert!(d.contains("`./other.sh` (failed)"), "{d}");
+        assert!(!d.contains("Changed:") && !d.contains("(ok)"), "{d}");
+        let history = join_digest(
+            "Current.\n\n## Earlier report (historical)\nOld.".into(),
+            Some(d.clone()),
+        );
+        assert!(history.find(&d).unwrap() < history.find("## Earlier").unwrap());
+    }
+
+    #[test]
+    fn digest_file_paths_are_bounded_even_without_a_final_report() {
+        let entries: Vec<_> = (0..20)
+            .map(|i| {
+                call(
+                    i,
+                    &i.to_string(),
+                    "edit",
+                    json!({
+                        "path":format!("file-{i}-{}", "x".repeat(500))
+                    }),
+                )
+            })
+            .collect();
+        let d = activity_digest(&entries).unwrap();
+        assert!(d.contains("(20 tool calls)"));
+        assert!(d.contains("(+8 earlier)"));
+        assert!(d.len() < 3_000, "{} bytes", d.len());
+    }
+
+    #[tokio::test]
+    async fn fallback_report_stops_at_the_persisted_attempt_boundary() {
+        let (engine, _dir, parent) = super::super::test_support::engine().await;
+        let project = tempfile::tempdir().unwrap();
+        parent.st.lock().info.cwd = project.path().display().to_string();
+        let child = engine.0.start_lock_order_test_child(&parent);
+        let attempt = engine.0.begin_attempt(&child).unwrap();
+        engine
+            .0
+            .append(
+                &child,
+                call(0, "current", "edit", json!({"path":"current.txt"})).body,
+            )
+            .unwrap();
+        engine.0.set_attempt_outcome(
+            &child,
+            &attempt,
+            crate::store::AttemptOutcome::Exhausted,
+            None,
+        );
+        engine
+            .0
+            .append(
+                &child,
+                call(0, "late", "edit", json!({"path":"later.txt"})).body,
+            )
+            .unwrap();
+        let pid = parent.st.lock().info.id.clone();
+        let cid = child.st.lock().info.id.clone();
+        let text = engine.0.subagent_report(&pid, &cid).unwrap_err();
+        assert!(text.contains("current.txt (no result)"), "{text}");
+        assert!(!text.contains("later.txt"), "{text}");
     }
 }

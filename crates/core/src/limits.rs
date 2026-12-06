@@ -1,9 +1,8 @@
-//! A subscription's usage limits (the 5-hour and weekly windows of a ChatGPT
-//! or Claude plan) as the provider last reported them along with a reply:
-//! the ChatGPT backend in response headers (`llm::responses::codex_limits`),
-//! Claude Code in its `rate_limit_event` messages ([`from_claude`]). Nothing
-//! is ever requested just to learn them. Kept in `plan-limits.json` in the
-//! data directory, so they survive a restart.
+//! A subscription's current provider-reported windows, retained across
+//! restarts in `plan-limits.json`. ChatGPT reports them in response headers
+//! and its passive account usage check. Claude Code reports them in
+//! `rate_limit_event` messages ([`from_claude`]); no Claude chat is requested
+//! just to learn limits.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,6 +18,22 @@ const MINUTE_MS: u64 = 60_000;
 const WEEK_MS: u64 = 7 * 24 * 60 * MINUTE_MS;
 /// Only fresher times than this don't make a save on their own.
 const SAVE_EVERY_MS: u64 = MINUTE_MS;
+
+/// What one limit report covers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Report {
+    /// Every window the account has (the ChatGPT backend sends them all each
+    /// time): earlier ones not in it are gone. Empty clears them.
+    All,
+    /// The plan's 5-hour and weekly windows in full (Claude Code's
+    /// `unifiedWindows`), plus the one limiting now: a 5-hour window not in it
+    /// is gone (a plan without one), a model's own limit named earlier stays
+    /// until it resets.
+    Plan,
+    /// Only the windows it names (an older Claude Code names just the one
+    /// limiting it now).
+    Named,
+}
 
 #[derive(Default)]
 pub struct PlanLimits {
@@ -48,21 +63,24 @@ impl PlanLimits {
         }
     }
 
-    /// What `provider` just reported. `all`: these are all its windows (the
-    /// ChatGPT backend sends every one each time); otherwise they replace
-    /// only the windows of the same name (Claude Code names the one limiting
-    /// it now, which may be a model's own).
-    pub fn record(&self, provider: &str, windows: Vec<PlanLimit>, all: bool) {
-        if windows.is_empty() {
+    /// What `provider` just reported; `report` says what it covers. Callers
+    /// ignore messages that carry no limit report at all.
+    pub fn record(&self, provider: &str, windows: Vec<PlanLimit>, report: Report) {
+        if windows.is_empty() && report == Report::Named {
             return;
         }
-        let now = windows.iter().map(|w| w.updated_at).max().unwrap_or(0);
+        let now = windows
+            .iter()
+            .map(|w| w.updated_at)
+            .max()
+            .unwrap_or_else(crate::util::now_ms);
         let mut st = self.state.lock();
         let list = st.by_provider.entry(provider.to_string()).or_default();
         let before = list.clone();
-        if all {
+        if report == Report::All {
             *list = windows;
         } else {
+            let named: Vec<String> = windows.iter().map(|w| w.window.clone()).collect();
             for mut w in windows {
                 match list.iter_mut().find(|l| l.window == w.window) {
                     Some(l) => {
@@ -75,6 +93,11 @@ impl PlanLimits {
                     }
                     None => list.push(w),
                 }
+            }
+            if report == Report::Plan {
+                list.retain(|l| {
+                    (l.window != FIVE_HOUR && l.window != WEEKLY) || named.contains(&l.window)
+                });
             }
         }
         list.sort_by_key(rank);
@@ -100,22 +123,17 @@ impl PlanLimits {
         }
     }
 
-    /// `provider`'s limits to show at `now`: the 5-hour and weekly ones
-    /// always (one that has reset since says so by its time), others only
-    /// until they reset (they come up only while they are the limiting one).
+    /// Only windows that have not reset since the last report. An absent
+    /// window is unknown, not evidence that the account has no such limit.
     pub fn get(&self, provider: &str, now: u64) -> Vec<PlanLimit> {
         let st = self.state.lock();
         let Some(list) = st.by_provider.get(provider) else {
             return Vec::new();
         };
         list.iter()
-            .filter(|l| {
-                l.window == FIVE_HOUR
-                    || l.window == WEEKLY
-                    || match l.resets_at {
-                        Some(at) => at > now,
-                        None => now.saturating_sub(l.updated_at) < WEEK_MS,
-                    }
+            .filter(|l| match l.resets_at {
+                Some(at) => at > now,
+                None => now.saturating_sub(l.updated_at) < WEEK_MS,
             })
             .cloned()
             .collect()
@@ -190,6 +208,11 @@ pub fn from_claude(info: &Value, now: u64) -> Vec<PlanLimit> {
     let mut out: Vec<PlanLimit> = Vec::new();
     if let Some(windows) = info.get("unifiedWindows").and_then(Value::as_object) {
         for (kind, v) in windows {
+            // Providers may leave a named key present with a null value
+            // after removing that quota (not an empty usage bar).
+            if !v.is_object() {
+                continue;
+            }
             let Some((window, label)) = claude_window(kind) else {
                 continue;
             };
@@ -256,6 +279,15 @@ mod tests {
             resets_at: Some(resets_at),
             updated_at: at,
         }
+    }
+    #[test]
+    fn claude_weekly_only_ignores_a_null_five_hour_window() {
+        let info = json!({"status":"allowed", "rateLimitType":"seven_day",
+            "unifiedWindows":{"five_hour":null, "seven_day":{"utilization":0.4, "resetsAt":1_790_400_000u64}}});
+        let limits = from_claude(&info, NOW);
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].window, WEEKLY);
+        assert_eq!(limits[0].used_percent, Some(40.0));
     }
 
     #[test]
@@ -334,59 +366,107 @@ mod tests {
     }
 
     #[test]
-    fn kept_merged_and_saved_across_a_restart() {
+    fn a_plan_report_drops_a_missing_five_hour_window_and_survives_restart() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("plan-limits.json");
         let limits = PlanLimits::load(file.clone());
-        assert!(limits.get("claude-code", NOW).is_empty());
-        let reset5 = NOW + 3_600_000;
-        let reset7 = NOW + 3 * 86_400_000;
-        limits.record(
-            "claude-code",
-            vec![
-                limit(WEEKLY, 30.0, reset7, NOW),
-                limit(FIVE_HOUR, 10.0, reset5, NOW),
-            ],
-            false,
-        );
-        // A model's own limit joins them; the others stay.
-        let mut opus = limit("weekly_opus", 100.0, NOW + 86_400_000, NOW + 1000);
-        opus.label = "Weekly limit, Opus".into();
-        opus.status = Some(LimitStatus::Reached);
-        limits.record("claude-code", vec![opus], false);
-        let windows = |l: &PlanLimits, at: u64| -> Vec<String> {
-            l.get("claude-code", at)
+        let weekly = limit(WEEKLY, 30.0, NOW + WEEK_MS, NOW);
+        let windows = |l: &PlanLimits| -> Vec<String> {
+            l.get("claude-code", NOW)
                 .into_iter()
                 .map(|l| l.window)
                 .collect()
         };
-        assert_eq!(windows(&limits, NOW), [FIVE_HOUR, WEEKLY, "weekly_opus"]);
+        limits.record(
+            "claude-code",
+            vec![limit(FIVE_HOUR, 10.0, NOW + 1000, NOW), weekly.clone()],
+            Report::Plan,
+        );
+        // A model's own limit, named as the limiting one.
+        let mut opus = limit("weekly_opus", 100.0, NOW + 86_400_000, NOW);
+        opus.status = Some(LimitStatus::Reached);
+        limits.record("claude-code", vec![opus], Report::Named);
+        assert_eq!(windows(&limits), [FIVE_HOUR, WEEKLY, "weekly_opus"]);
+        // The plan lost its 5-hour limit: the next full report has none.
+        limits.record("claude-code", vec![weekly], Report::Plan);
+        assert_eq!(windows(&limits), [WEEKLY, "weekly_opus"]);
+        assert_eq!(windows(&PlanLimits::load(file)), [WEEKLY, "weekly_opus"]);
+        // An explicitly empty plan report clears the plan's windows.
+        limits.record("claude-code", Vec::new(), Report::Plan);
+        assert_eq!(windows(&limits), ["weekly_opus"]);
+        assert!(limits.get("other-account", NOW).is_empty());
+    }
+
+    #[test]
+    fn a_named_report_changes_only_its_own_window() {
+        let limits = PlanLimits::default();
+        let reset = NOW + 3_600_000;
+        limits.record(
+            "claude-code",
+            vec![
+                limit(FIVE_HOUR, 10.0, reset, NOW),
+                limit(WEEKLY, 30.0, NOW + WEEK_MS, NOW),
+            ],
+            Report::Plan,
+        );
+        let mut hit = limit(FIVE_HOUR, 95.0, reset, NOW + 1);
+        hit.status = Some(LimitStatus::Warning);
+        limits.record("claude-code", vec![hit], Report::Named);
+        // Nothing named is not a report.
+        limits.record("claude-code", Vec::new(), Report::Named);
+        let got = limits.get("claude-code", NOW);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].used_percent, Some(95.0));
+        // The warning holds while a full report repeats the same window.
+        limits.record(
+            "claude-code",
+            vec![
+                limit(FIVE_HOUR, 96.0, reset, NOW + 2),
+                limit(WEEKLY, 31.0, NOW + WEEK_MS, NOW + 2),
+            ],
+            Report::Plan,
+        );
+        assert_eq!(
+            limits.get("claude-code", NOW)[0].status,
+            Some(LimitStatus::Warning)
+        );
         // ChatGPT sends all of its windows each time.
         limits.record(
             "openai-codex",
-            vec![limit(FIVE_HOUR, 5.0, reset5, NOW)],
-            true,
+            vec![limit(FIVE_HOUR, 5.0, reset, NOW)],
+            Report::All,
         );
         limits.record(
             "openai-codex",
-            vec![limit("180m", 7.0, reset5, NOW + 5)],
-            true,
+            vec![limit("180m", 7.0, reset, NOW + 5)],
+            Report::All,
         );
-        assert_eq!(
-            limits
-                .get("openai-codex", NOW)
-                .iter()
-                .map(|l| l.window.as_str())
-                .collect::<Vec<_>>(),
-            ["180m"]
+        assert_eq!(limits.get("openai-codex", NOW)[0].window, "180m");
+        limits.record("openai-codex", Vec::new(), Report::All);
+        assert!(limits.get("openai-codex", NOW).is_empty());
+    }
+
+    #[test]
+    fn expired_windows_of_every_kind_are_dropped() {
+        let limits = PlanLimits::default();
+        limits.record(
+            "claude-code",
+            vec![
+                limit(FIVE_HOUR, 10.0, NOW + 1000, NOW),
+                limit(WEEKLY, 30.0, NOW + 2000, NOW),
+                limit("weekly_opus", 80.0, NOW + 3000, NOW),
+            ],
+            Report::Plan,
         );
-        // After a restart: the same.
-        let again = PlanLimits::load(file);
-        assert_eq!(windows(&again, NOW), [FIVE_HOUR, WEEKLY, "weekly_opus"]);
-        assert_eq!(again.get("claude-code", NOW)[0].used_percent, Some(10.0));
-        // Once a model's own limit has reset it goes; 5-hour and weekly stay,
-        // their time telling they have reset since.
-        assert_eq!(windows(&again, NOW + 2 * 86_400_000), [FIVE_HOUR, WEEKLY]);
+        assert_eq!(limits.get("claude-code", NOW + 1000).len(), 2);
+        assert_eq!(limits.get("claude-code", NOW + 2000).len(), 1);
+        assert!(limits.get("claude-code", NOW + 3000).is_empty());
+        limits.record(
+            "claude-code",
+            vec![limit(WEEKLY, 1.0, NOW + WEEK_MS, NOW + 4000)],
+            Report::Plan,
+        );
+        assert_eq!(limits.get("claude-code", NOW + 4000).len(), 1);
     }
 
     #[test]
@@ -403,26 +483,26 @@ mod tests {
         limits.record(
             "openai-codex",
             vec![limit(FIVE_HOUR, 5.0, reset, NOW)],
-            true,
+            Report::All,
         );
         assert_eq!(saved(), NOW);
         limits.record(
             "openai-codex",
             vec![limit(FIVE_HOUR, 5.0, reset, NOW + 1000)],
-            true,
+            Report::All,
         );
         assert_eq!(saved(), NOW, "only the time changed");
         assert_eq!(limits.get("openai-codex", NOW)[0].updated_at, NOW + 1000);
         limits.record(
             "openai-codex",
             vec![limit(FIVE_HOUR, 6.0, reset, NOW + 2000)],
-            true,
+            Report::All,
         );
         assert_eq!(saved(), NOW + 2000, "the share moved");
         limits.record(
             "openai-codex",
             vec![limit(FIVE_HOUR, 6.0, reset, NOW + 70_000)],
-            true,
+            Report::All,
         );
         assert_eq!(saved(), NOW + 70_000, "a minute later");
     }

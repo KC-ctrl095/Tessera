@@ -4,7 +4,7 @@
 // screen with acknowledged frames, the agent's browser steps as compact cards (in the background, with
 // pictures and "Watch"; "Show tile" once watched),
 // whiteboards in the same chrome, and on a phone: the keyboard for fields, touch, pinch.
-import { SHOTS, MOCK, check, device, finish, mock, run, signIn, sleep, wsClient, menuLabels } from "./cdp.mjs";
+import { SHOTS, MOCK, check, device, finish, mock, run, signIn, sleep, unfold, wsClient, menuLabels } from "./cdp.mjs";
 
 const ws = (p, js) => p.eval(`__mod('lib/workspace.ts').then(m => { ${js} })`);
 const A_SID = "ses_7d3a91e5c4b2";
@@ -280,6 +280,8 @@ run(async () => {
   await sleep(500);
   const agentBoards = (await probe.rpc("list_boards", { session_id: B_SID })).result.filter((x) => x.content.type === "url");
   check(agentBoards.length === 0, "the agent browses in the background: no web view", agentBoards.length);
+  // The finished turn is one line (batch 31); opened, its run of steps is folded as before.
+  await unfold(p, `[data-pane-id="${C}"]`);
   const fold = `[data-pane-id="${C}"] .steps-row`;
   check((await p.eval(`document.querySelectorAll('${fold} .tool-watch').length`)) === 1, "its folded steps offer Watch");
   await p.eval(`document.querySelector('${fold} .steps-head').click()`);

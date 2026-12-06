@@ -4,7 +4,7 @@ import type { Entry } from "../proto/Entry";
 import { truncate, tryParseJson } from "./util";
 import aliases from "./tool-presentation.json";
 import type { ToolResultEntry } from "./store";
-import { isMachineTool, machineCall, machineCallLine } from "./machines";
+import { isMachineTool, machineCallLine } from "./machines";
 
 export interface ToolPresentation {
   kind: string;
@@ -44,34 +44,24 @@ export interface ToolMeta {
   icon: IconName;
   /** Past-tense verb for group summaries, e.g. "Ran", "Edited". */
   verb: string;
-  /** Present tense for the live activity line, e.g. "Running", "Editing". */
-  doing: string;
   noun: [string, string];
 }
 
 const META: [RegExp, ToolMeta][] = [
-  [/^notify$/i, { icon: "bell", verb: "Sent", doing: "Notifying you:", noun: ["notification", "notifications"] }],
-  [/^share_file$/i, { icon: "download", verb: "Shared", doing: "Sharing", noun: ["file", "files"] }],
-  [/^machines?$/i, { icon: "laptop", verb: "Used", doing: "Working on", noun: ["machine step", "machine steps"] }],
-  [/^browser$/i, { icon: "globe", verb: "Took", doing: "Browsing", noun: ["browser step", "browser steps"] }],
-  [/^(bash|shell|sh|exec|run|terminal|command|powershell|job)/i, { icon: "terminal", verb: "Ran", doing: "Running", noun: ["command", "commands"] }],
-  [/^(edit|write|apply_patch|patch|str_replace|create|multi_edit|replace)/i, { icon: "pencil", verb: "Edited", doing: "Editing", noun: ["file", "files"] }],
-  [/^(read|view|cat|open)/i, { icon: "file", verb: "Read", doing: "Reading", noun: ["file", "files"] }],
-  [/^(grep|search|glob|find|ls|list|rg|recall)/i, { icon: "search", verb: "Searched", doing: "Searching", noun: ["time", "times"] }],
-  [/^(web|fetch|browse|http|url)/i, { icon: "globe", verb: "Browsed", doing: "Browsing", noun: ["page", "pages"] }],
-  // Claude Code's own subagent tool (its "task" is not Tessera's plan ledger).
-  [/^(Task|Agent)$/, { icon: "cornerDownRight", verb: "Delegated", doing: "Delegating", noun: ["task", "tasks"] }],
-  // Claude Code's question for the user (it comes as Tessera's question card).
-  [/^AskUserQuestion$/, { icon: "help", verb: "Asked", doing: "Asking you", noun: ["question", "questions"] }],
-  // Claude Code reading or stopping what it runs in the background (not its plan).
-  [/^(TaskOutput|TaskStop|BashOutput|KillShell)$/, { icon: "terminal", verb: "Checked", doing: "Checking", noun: ["background job", "background jobs"] }],
-  // Claude Code loading tools it keeps in reserve (its task tools, say): housekeeping.
-  [/^ToolSearch$/, { icon: "search", verb: "Loaded", doing: "Loading", noun: ["tool", "tools"] }],
-  [/^(task|plan|todo)/i, { icon: "listChecks", verb: "Updated", doing: "Updating the plan", noun: ["plan", "plans"] }],
-  [/^(memory|remember)/i, { icon: "bookmark", verb: "Updated", doing: "Saving to memory", noun: ["memory", "memories"] }],
-  [/^(message_bot|message|ask_bot|dm)/i, { icon: "at", verb: "Messaged", doing: "Messaging", noun: ["bot", "bots"] }],
-  [/^(agents?|subagent|delegate|spawn)$/i, { icon: "cornerDownRight", verb: "Delegated", doing: "Delegating", noun: ["task", "tasks"] }],
-  [/^(calendar|schedule)/i, { icon: "calendar", verb: "Checked", doing: "Checking", noun: ["calendar", "calendars"] }],
+  [/^notify$/i, { icon: "bell", verb: "Sent", noun: ["notification", "notifications"] }],
+  [/^share_file$/i, { icon: "download", verb: "Shared", noun: ["file", "files"] }],
+  [/^machines?$/i, { icon: "laptop", verb: "Used", noun: ["machine step", "machine steps"] }],
+  [/^browser$/i, { icon: "globe", verb: "Took", noun: ["browser step", "browser steps"] }],
+  [/^(bash|shell|sh|exec|run|terminal|command|powershell|job)/i, { icon: "terminal", verb: "Ran", noun: ["command", "commands"] }],
+  [/^(edit|write|apply_patch|patch|str_replace|create|multi_edit|replace)/i, { icon: "pencil", verb: "Edited", noun: ["file", "files"] }],
+  [/^(read|view|cat|open)/i, { icon: "file", verb: "Read", noun: ["file", "files"] }],
+  [/^(grep|search|glob|find|ls|list|rg|recall)/i, { icon: "search", verb: "Searched", noun: ["time", "times"] }],
+  [/^(web|fetch|browse|http|url)/i, { icon: "globe", verb: "Browsed", noun: ["page", "pages"] }],
+  [/^(task|plan|todo)/i, { icon: "listChecks", verb: "Updated", noun: ["plan", "plans"] }],
+  [/^(memory|remember)/i, { icon: "bookmark", verb: "Updated", noun: ["memory", "memories"] }],
+  [/^(message_bot|message|ask_bot|dm)/i, { icon: "at", verb: "Messaged", noun: ["bot", "bots"] }],
+  [/^(agents?|subagent|delegate|spawn)$/i, { icon: "cornerDownRight", verb: "Delegated", noun: ["task", "tasks"] }],
+  [/^(calendar|schedule)/i, { icon: "calendar", verb: "Checked", noun: ["calendar", "calendars"] }],
 ];
 
 /** A `note` call that makes a note: it gets a card of its own in the chat. */
@@ -82,25 +72,7 @@ export function makesNote(name: string, args: unknown): boolean {
 export function toolMeta(name: string): ToolMeta {
   name = toolPresentation(name, undefined).kind;
   for (const [re, m] of META) if (re.test(name)) return m;
-  return { icon: "wrench", verb: "Used", doing: "Using", noun: ["tool", "tools"] };
-}
-
-/** "Running cargo test", "Editing src/main.rs", "Messaging @forge" — for the live activity line. */
-export function toolActivity(name: string, args: unknown): { verb: string; detail: string } {
-  const p = toolPresentation(name, args);
-  name = p.kind;
-  args = p.args;
-  if (isMachineTool(name)) {
-    const c = machineCall(args);
-    return c.machine ? { verb: `On ${c.machine}:`, detail: c.text } : { verb: "Checking", detail: "your machines" };
-  }
-  const m = toolMeta(name);
-  const obj = argsObject(args);
-  const to = obj?.to ?? obj?.bot ?? obj?.handle ?? obj?.recipient;
-  if (/^(message_bot|message|ask_bot|dm)/i.test(name) && typeof to === "string") return { verb: m.doing, detail: "@" + to.replace(/^@/, "") };
-  const detail = toolSummary(name, args);
-  if (m.icon === "wrench") return { verb: "Using", detail: detail ? `${name} · ${detail}` : name };
-  return { verb: m.doing, detail };
+  return { icon: "wrench", verb: "Used", noun: ["tool", "tools"] };
 }
 
 const KEYS = ["command", "cmd", "path", "file_path", "file", "pattern", "query", "url", "goal", "target", "name", "description", "prompt"];

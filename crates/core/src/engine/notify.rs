@@ -34,47 +34,48 @@ use tessera_proto::{
 
 fn default_level(n: &NewNotification) -> (NotificationLevel, String) {
     use NotificationLevel::*;
-    let (level, reason) = if n.urgent {
+    let (level, reason) = if n.kind == "test" {
+        (Page, "you asked for a test alert")
+    } else if matches!(
+        n.kind.as_str(),
+        "approval" | "secret" | "question" | "sign_in"
+    ) {
+        (Page, "your answer or approval is needed")
+    } else if n.kind == "reminder" {
+        (Page, "a reminder you asked for")
+    } else if n.alert_reason == "security" {
+        (Page, "the sender reported a security incident")
+    } else if n.alert_reason == "owner_failure" || (n.kind == "error" && n.source == "chat") {
+        (Page, "work you started stopped and needs you")
+    } else if n.alert_reason == "requested" {
         (
             Page,
-            format!(
-                "{} marked this urgent",
-                if n.from.is_empty() {
-                    "Tessera"
-                } else {
-                    &n.from
-                }
-            ),
+            "the sender says you asked to be alerted for this result",
         )
-    } else if matches!(n.kind.as_str(), "approval" | "secret") {
-        (Page, "an approval is waiting".into())
-    } else if n.kind == "error" {
-        (Page, "work stopped and needs you".into())
-    } else if n.kind == "reminder" {
-        (Page, "a reminder you asked for".into())
     } else if n.kind == "helper" || (n.quiet && n.kind != "job") {
-        (Silent, "routine activity, kept without an alert".into())
-    } else if n.source == "bot"
-        || n.source == "job"
-        || matches!(n.kind.as_str(), "job" | "message" | "progress")
-    {
+        (Silent, "routine activity, kept without an alert")
+    } else {
         (
             Digest,
             if n.source == "job" || n.kind == "job" {
-                "a scheduled check finished"
+                "scheduled work goes in the digest unless you asked for an alert"
             } else {
-                "agents' updates go in the digest"
-            }
-            .into(),
+                "updates and finished replies go in the digest unless you asked for an alert"
+            },
         )
-    } else if n.kind == "finished" {
-        (Page, "a reply you asked for is ready".into())
-    } else if n.kind.is_empty() || n.kind == "test" {
-        (Page, "you asked for this alert".into())
-    } else {
-        (Silent, "routine status, kept without an alert".into())
     };
-    (level, reason)
+    (level, reason.into())
+}
+
+/// The minute of the day at `now` (ms) on this computer's clock, for quiet hours.
+fn local_minute(now: u64) -> u16 {
+    let tz = jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC);
+    let at = i64::try_from(now)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .unwrap_or_else(jiff::Timestamp::now)
+        .to_zoned(tz);
+    at.hour() as u16 * 60 + at.minute() as u16
 }
 
 fn quiet_at(policy: &NotificationPolicy, minute: u16) -> bool {
@@ -104,7 +105,14 @@ fn policy_level(
 ) -> (NotificationLevel, String) {
     let (mut level, mut reason) = default_level(n);
     if n.kind != "test" {
-        if let Some(rule) = policy.sources.iter().find(|r| r.key == n.source_key) {
+        if policy.preset == "inbox" {
+            return (NotificationLevel::Silent, "you chose inbox only".into());
+        }
+        for rule in policy
+            .sources
+            .iter()
+            .filter(|r| r.key == n.source_key && r.kind.as_deref().is_none_or(|k| k == n.kind))
+        {
             let capped = cap_level(level, rule.level);
             if capped != level {
                 reason = if capped == NotificationLevel::Silent {
@@ -296,6 +304,9 @@ impl Inner {
         match req {
             Request::GetNotificationPolicy => to_value(self.notification_policy().map_err(bad)?),
             Request::SetNotificationPolicy { mut policy } => {
+                if !matches!(policy.preset.as_str(), "" | "important" | "inbox") {
+                    return Err(bad("choose Important only or Inbox only"));
+                }
                 if policy.daily_at.len() > 4
                     || policy.daily_at.iter().any(|m| *m >= 1440)
                     || policy.quiet_from >= 1440
@@ -304,7 +315,11 @@ impl Inner {
                     return Err(bad("choose valid times, at most four a day"));
                 }
                 let _gate = self.notification_gate.lock();
-                policy.sources = self.notification_policy().map_err(bad)?.sources;
+                let previous = self.notification_policy().map_err(bad)?;
+                if policy.preset.is_empty() {
+                    policy.preset = previous.preset;
+                }
+                policy.sources = previous.sources;
                 self.store
                     .kv_set(
                         "notification_policy",
@@ -317,8 +332,11 @@ impl Inner {
                 self.sched.notify_one();
                 to_value(policy)
             }
-            Request::SetNotificationSource { key, level } => {
+            Request::SetNotificationSource { key, level, kind } => {
                 let _gate = self.notification_gate.lock();
+                if kind.as_ref().is_some_and(|k| k.len() > 80) {
+                    return Err(bad("notification kind is too long"));
+                }
                 let mut policy = self.notification_policy().map_err(bad)?;
                 let item = self
                     .visible_notifications(
@@ -337,13 +355,14 @@ impl Inner {
                             .map(|r| r.name.clone())
                     })
                     .ok_or_else(|| bad("no such notification source"))?;
-                policy.sources.retain(|r| r.key != key);
+                policy.sources.retain(|r| r.key != key || r.kind != kind);
                 if let Some(level) = level {
                     if policy.sources.len() >= 500 {
                         return Err(bad("too many source choices"));
                     }
                     policy.sources.push(NotificationSourceRule {
                         key: key.clone(),
+                        kind: kind.clone(),
                         name,
                         level,
                     });
@@ -352,7 +371,12 @@ impl Inner {
                         .notifications(INBOX_MAX)
                         .map_err(internal)?
                         .into_iter()
-                        .filter(|n| !n.private && n.sent && n.source_key == key)
+                        .filter(|n| {
+                            !n.private
+                                && n.sent
+                                && n.source_key == key
+                                && kind.as_deref().is_none_or(|k| k == n.kind)
+                        })
                     {
                         n.level = cap_level(n.level, level);
                         n.quiet = n.level != NotificationLevel::Page;
@@ -431,6 +455,7 @@ impl Inner {
                 to_value(self.device_list(device)?)
             }
             Request::ListNotifications | Request::ListNotificationInbox => {
+                self.migrate_notification_clutter().map_err(bad)?;
                 let limit = if matches!(req, Request::ListNotificationInbox) {
                     INBOX_MAX
                 } else {
@@ -468,6 +493,8 @@ impl Inner {
                         session_id: session_id.clone(),
                         source_key,
                         from,
+                        // Keep the legacy explicit-send shape for older clients.
+                        alert_reason: "requested".into(),
                         due_at: now_ms() + delay,
                         ..Default::default()
                     })
@@ -700,6 +727,57 @@ impl Inner {
             .unwrap_or_default()
     }
 
+    fn migrate_notification_clutter(&self) -> Result<(), String> {
+        let _gate = self.notification_gate.lock();
+        if self
+            .store
+            .kv_get("notification_strict_v31")
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let policy = self.notification_policy()?;
+        let mut withdrawn = Vec::new();
+        for mut n in self
+            .store
+            .notifications(INBOX_MAX)
+            .map_err(|e| e.to_string())?
+        {
+            if !n.sent || n.quiet || matches!(n.kind.as_str(), "digest" | "test") {
+                continue;
+            }
+            let check = NewNotification {
+                kind: n.kind.clone(),
+                source: n.source.clone(),
+                source_key: n.source_key.clone(),
+                alert_reason: n.alert_reason.clone(),
+                urgent: n.urgent,
+                ..Default::default()
+            };
+            let (level, reason) = policy_level(&check, &policy, 720);
+            if level != NotificationLevel::Page {
+                n.level = level;
+                n.quiet = true;
+                n.urgent = false;
+                n.reason = reason;
+                self.store
+                    .update_notification_policy(&n)
+                    .map_err(|e| e.to_string())?;
+                withdrawn.push(n.id);
+            }
+        }
+        self.store
+            .kv_set("notification_strict_v31", "1")
+            .map_err(|e| e.to_string())?;
+        if !withdrawn.is_empty() {
+            let _ = self
+                .events
+                .send(Event::NotificationsSeen { ids: withdrawn });
+        }
+        Ok(())
+    }
+
     fn notification_policy(&self) -> Result<NotificationPolicy, String> {
         self.store
             .kv_get("notification_policy")
@@ -716,6 +794,9 @@ impl Inner {
     }
 
     fn apply_notification_policy(&self, n: &mut NewNotification) -> Result<(), String> {
+        // Urgency is not permission to page. Legacy routine urgent flags stay quiet.
+        n.urgent = n.alert_reason == "security"
+            || (n.urgent && (n.alert_reason == "requested" || n.kind == "test"));
         if n.source.is_empty() {
             if n.kind == "helper" {
                 n.source = "helper".into();
@@ -725,7 +806,8 @@ impl Inner {
                     n.source = "job".into();
                     n.source_key = job;
                 } else {
-                    let bot = if matches!(n.kind.as_str(), "" | "message" | "progress") {
+                    let bot = if matches!(n.kind.as_str(), "" | "message" | "progress" | "reminder")
+                    {
                         self.rt(session)
                             .ok()
                             .and_then(|rt| self.speaker_id(&rt.st.lock()))
@@ -792,8 +874,7 @@ impl Inner {
         // A reply the user is watching on some device (focused there in the
         // last 45 s) needs no alert on another: they have it already. Only
         // replies: approvals and urgent news stay each device's own.
-        if n.level == NotificationLevel::Page
-            && n.kind == "finished"
+        if n.kind == "finished"
             && !n.urgent
             && n.session_id
                 .as_deref()
@@ -801,6 +882,25 @@ impl Inner {
         {
             n.level = NotificationLevel::Silent;
             n.reason = "you were watching this chat".into();
+        }
+        // Security checks can run every few minutes, and any chat can claim an
+        // incident. One phone interruption per source in four hours, persisted
+        // across restarts. Every report stays in the inbox.
+        if n.level == NotificationLevel::Page
+            && n.alert_reason == "security"
+            && n.due_at <= now_ms()
+        {
+            let last = self
+                .store
+                .kv_get(&format!("notify_security:{}", n.source_key))
+                .map_err(|e| e.to_string())?
+                .and_then(|s| s.parse::<u64>().ok());
+            if last.is_some_and(|t| now_ms().saturating_sub(t) < 4 * 3_600_000) {
+                n.level = NotificationLevel::Digest;
+                n.reason =
+                    "this source already alerted you to security news in the last four hours"
+                        .into();
+            }
         }
         n.quiet = n.level != NotificationLevel::Page;
         Ok(())
@@ -814,11 +914,29 @@ impl Inner {
             .map_err(|e| e.to_string())?
             .and_then(|v| v.parse::<u64>().ok());
         if next.is_some_and(|at| at <= now) {
-            if let Some(notification) = self
+            if let Some(mut notification) = self
                 .store
                 .assemble_notification_digest(now)
                 .map_err(|e| e.to_string())?
             {
+                let (level, reason) = policy_level(
+                    &NewNotification {
+                        kind: "digest".into(),
+                        source: "system".into(),
+                        source_key: notification.source_key.clone(),
+                        ..Default::default()
+                    },
+                    &policy,
+                    local_minute(now),
+                );
+                if level == NotificationLevel::Silent {
+                    notification.level = level;
+                    notification.quiet = true;
+                    notification.reason = reason;
+                    self.store
+                        .update_notification_policy(&notification)
+                        .map_err(|e| e.to_string())?;
+                }
                 let _ = self.events.send(Event::Notification { notification });
                 self.inbox_changed();
             }
@@ -951,6 +1069,14 @@ impl Inner {
         else {
             return Ok(None);
         };
+        if stored.sent && !stored.quiet && stored.alert_reason == "security" {
+            self.store
+                .kv_set(
+                    &format!("notify_security:{}", stored.source_key),
+                    &now_ms().to_string(),
+                )
+                .map_err(|e| e.to_string())?;
+        }
         if stored.sent && !stored.urgent && !stored.quiet {
             let viewers = self
                 .notification_presence
@@ -1053,14 +1179,16 @@ impl Inner {
                 session_id: Some(id),
                 due_at: now_ms(),
                 kind: kind_of_long_work(title).into(),
-                quiet,
-                // Identical words in a later turn are still a new awaited
-                // reply. The delivery policy withdraws the older revision.
-                replace: if kind_of_long_work(title) == "finished" {
-                    crate::store::Replace::New
+                alert_reason: if kind_of_long_work(title) == "error" {
+                    "owner_failure"
                 } else {
-                    crate::store::Replace::Unread
-                },
+                    ""
+                }
+                .into(),
+                quiet,
+                // A later turn replaces the unread finished item with a new
+                // revision, even when its reply has the same words.
+                replace: crate::store::Replace::Unread,
                 ..Default::default()
             },
             window,
@@ -1084,6 +1212,24 @@ impl Inner {
             return None;
         }
         let private = self.store.is_private(session);
+        let failed_owner_work = kind == "error"
+            && (self
+                .store
+                .kv_get(&format!("job_manual:{session}"))
+                .ok()
+                .flatten()
+                .is_some()
+                || self
+                    .store
+                    .entries(session, 0)
+                    .unwrap_or_default()
+                    .iter()
+                    .rev()
+                    .find_map(|e| match &e.body {
+                        EntryBody::User { author, .. } => Some(author.is_none()),
+                        _ => None,
+                    })
+                    .unwrap_or(false));
         let n = NewNotification {
             title: title.into(),
             body: if private { String::new() } else { body },
@@ -1091,6 +1237,12 @@ impl Inner {
             session_id: Some(session.to_string()),
             due_at: now_ms(),
             kind: kind.into(),
+            alert_reason: if failed_owner_work {
+                "owner_failure"
+            } else {
+                ""
+            }
+            .into(),
             quiet: !matches!(kind, "approval" | "finished" | "error"),
             replace,
             ..Default::default()
@@ -1154,6 +1306,9 @@ impl Inner {
         session_id: &str,
         n: crate::tools::notify::Outgoing,
     ) -> Result<crate::tools::notify::Sent, String> {
+        if !matches!(n.reason.as_str(), "" | "requested" | "security") {
+            return Err("Choose requested only for an alert the owner asked for, or security for a real incident.".into());
+        }
         let now = now_ms();
         let session = self.root_session(session_id);
         let key = format!(
@@ -1177,11 +1332,12 @@ impl Inner {
             from: self.notification_sender(&session),
             session_id: Some(session.clone()),
             urgent: n.urgent,
+            alert_reason: n.reason.clone(),
             due_at: n.at.unwrap_or(now),
             source_key: self.job_notification_source(&session),
             // A reminder (`at`, later) is something the user asked for: it
             // alerts like urgent news; other updates go in the digest.
-            kind: if n.urgent {
+            kind: if n.urgent && !n.reason.is_empty() {
                 ""
             } else if n.at.is_some_and(|at| at > now.saturating_add(30_000)) {
                 "reminder"
@@ -1233,6 +1389,9 @@ impl Inner {
     /// Send the scheduled notifications whose time has come (late ones too:
     /// the server may have been off).
     pub(super) fn deliver_due_notifications(&self) {
+        if let Err(error) = self.migrate_notification_clutter() {
+            tracing::warn!(%error, "notification cleanup failed");
+        }
         let _policy = self.notification_gate.lock();
         let now = now_ms();
         let Ok(due) = self.store.take_due_notifications(now) else {
@@ -1250,6 +1409,7 @@ impl Inner {
                     source_key: notification.source_key.clone(),
                     kind: notification.kind.clone(),
                     urgent: notification.urgent,
+                    alert_reason: notification.alert_reason.clone(),
                     due_at: now,
                     ..Default::default()
                 };
@@ -1260,6 +1420,12 @@ impl Inner {
                 notification.level = policy.level;
                 notification.reason = policy.reason;
                 notification.quiet = policy.quiet;
+                if !notification.quiet && notification.alert_reason == "security" {
+                    let _ = self.store.kv_set(
+                        &format!("notify_security:{}", notification.source_key),
+                        &now.to_string(),
+                    );
+                }
                 let _ = self.store.update_notification_policy(&notification);
                 if !notification.quiet {
                     let _ = self.events.send(Event::Notification {
@@ -1281,6 +1447,7 @@ impl Inner {
         device: Option<&str>,
     ) -> Result<PendingNotifications, ApiError> {
         let now = now_ms();
+        self.migrate_notification_clutter().map_err(bad)?;
         let on = device.is_none_or(|d| self.store.device_notify(d).unwrap_or(true));
         let (new, seen) = match device {
             Some(d) => (
@@ -1685,6 +1852,89 @@ mod tests {
         assert!(e.0.notification_delivery(&again, Some("phone")));
     }
 
+    /// Reminders an agent sets are no way around the cap: when they come due
+    /// they count like any other page, and quiet hours keep them for the digest.
+    #[tokio::test]
+    async fn an_agents_reminders_are_capped_and_wait_out_quiet_hours() {
+        let (e, _dir, rt) = super::super::test_support::engine().await;
+        let id = rt.st.lock().info.id.clone();
+        let mut levels = Vec::new();
+        for i in 0..14 {
+            let mut n = NewNotification {
+                title: format!("Reminder {i}"),
+                body: "Different text each time.".into(),
+                kind: "reminder".into(),
+                session_id: Some(id.clone()),
+                due_at: now_ms(),
+                ..Default::default()
+            };
+            e.0.apply_notification_policy(&mut n).unwrap();
+            levels.push(n.level);
+        }
+        assert!(
+            levels[..MAX_PER_HOUR]
+                .iter()
+                .all(|l| *l == NotificationLevel::Page),
+            "{levels:?}"
+        );
+        assert!(
+            levels[MAX_PER_HOUR..]
+                .iter()
+                .all(|l| *l == NotificationLevel::Digest),
+            "{levels:?}"
+        );
+        let quiet = NotificationPolicy {
+            quiet: true,
+            quiet_from: 22 * 60,
+            quiet_to: 7 * 60,
+            ..Default::default()
+        };
+        let reminder = NewNotification {
+            kind: "reminder".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy_level(&reminder, &quiet, 3 * 60).0,
+            NotificationLevel::Digest
+        );
+        assert_eq!(
+            policy_level(&reminder, &quiet, 12 * 60).0,
+            NotificationLevel::Page
+        );
+    }
+
+    /// Any chat can claim a security incident; it still interrupts the owner
+    /// at most once in four hours per source.
+    #[tokio::test]
+    async fn a_chats_security_alerts_page_once_in_four_hours() {
+        let (e, _dir, rt) = super::super::test_support::engine().await;
+        let id = rt.st.lock().info.id.clone();
+        let mut levels = Vec::new();
+        for i in 0..3 {
+            let sent =
+                e.0.tool_notify(
+                    &id,
+                    crate::tools::notify::Outgoing {
+                        title: format!("Incident {i}"),
+                        body: "Different text each time.".into(),
+                        urgent: true,
+                        reason: "security".into(),
+                        at: None,
+                    },
+                )
+                .unwrap();
+            levels.push(sent.level);
+        }
+        assert_eq!(
+            levels,
+            [
+                NotificationLevel::Page,
+                NotificationLevel::Digest,
+                NotificationLevel::Digest
+            ]
+        );
+    }
+
     /// A runaway or misled agent can't ring every device all night: its
     /// pages are capped per source and hour, the rest kept in the digest.
     #[tokio::test]
@@ -1700,6 +1950,7 @@ mod tests {
                         title: format!("Alert {i}"),
                         body: "Different text each time.".into(),
                         urgent: true,
+                        reason: "requested".into(),
                         at: None,
                     },
                 )

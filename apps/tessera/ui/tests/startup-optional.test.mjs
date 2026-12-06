@@ -16,7 +16,9 @@ const cases = [
   ['src/components/NotificationBell.tsx', './NotificationInbox', 'src/components/NotificationInbox.tsx'],
   ['src/components/notes/NotesList.tsx', './NotesListViews', 'src/components/notes/NotesListViews.tsx'],
   ['src/components/Snippet.tsx', '../lib/snippet', 'src/lib/snippet.ts'],
-  ['src/lib/voice-host.ts', './voice/conversation', 'src/lib/voice/conversation.ts'],
+  ['src/lib/voice-host.ts', './voice/host', 'src/lib/voice/host.ts'],
+  ['src/lib/voice/host.ts', './conversation', 'src/lib/voice/conversation.ts'],
+  ['src/components/chat/Pickers.tsx', './ModelMenu', 'src/components/chat/ModelMenu.tsx'],
 ];
 const resolver = async (specifier, owner) => {
   const path = absolute(dirname(owner), specifier);

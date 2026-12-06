@@ -184,9 +184,8 @@ impl Tool for Read {
         "read"
     }
     fn description(&self) -> String {
-        "Read text files as `[path#TAG]` plus numbered `N:content` lines (the TAG and numbers are what `edit` \
-         takes), view an image, or list a directory. `offset` (1-based) and `limit` (default 1000) page \
-         through large files."
+        "Read text files as `[path#TAG]` and `N:text` for `edit`, show images or list folders. \
+         Page with `offset` (1-based) and `limit` (1000). `column` pages one text line."
             .into()
     }
     fn schema(&self) -> Value {
@@ -196,7 +195,8 @@ impl Tool for Read {
                 "path": {"type": "string"},
                 "paths": {"type": "array", "items": {"type": "string"}},
                 "offset": {"type": "integer"},
-                "limit": {"type": "integer"}
+                "limit": {"type": "integer"},
+                "column": {"type": "integer", "minimum": 1}
             }
         })
     }
@@ -233,6 +233,11 @@ impl Tool for Read {
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             let paths = read_paths(&args);
+            if args.get("column").is_some()
+                && (paths.len() != 1 || !opt_u64(&args, "column").is_some_and(|n| n > 0))
+            {
+                return ToolOutput::error("Give one path and a positive integer column.");
+            }
             // Stop where the engine would cut the result (losing its middle):
             // the rest is a `Continue with offset` away.
             let max_bytes = (2 * ctx.host.tool_output_limit(&ctx.session_id))
@@ -515,6 +520,10 @@ async fn read_opened(
     max_bytes: usize,
 ) -> (ToolOutput, Option<Shown>) {
     let OpenedRead { path, opened, meta } = r;
+    let column = opt_u64(args, "column");
+    if column.is_some() && (!meta.is_file() || is_image(&path).is_some()) {
+        return (ToolOutput::error("Column reads need a text file."), None);
+    }
     if meta.is_dir() {
         let result = list_dir(&opened.listing_path(), &path, ctx, max_bytes).await;
         if let Err(e) = opened.check_path() {
@@ -581,11 +590,24 @@ async fn read_opened(
     }
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let offset = opt_u64(args, "offset").unwrap_or(1).max(1) as usize;
+    let secrets = ctx.host.secrets();
+    let policy = (&secrets[..], ctx.host.redact_patterns());
+    if let Some(column) = column {
+        // An excerpt is not a full line the model can replace by line number.
+        return (read_columns(&text, offset, column, max_bytes, policy), None);
+    }
     let limit = opt_u64(args, "limit")
         .map(|l| l as usize)
         .unwrap_or(DEFAULT_LIMIT)
         .clamp(1, 20_000);
-    let view = render_view_within(&ctx.display(&path), &text, offset, limit, max_bytes);
+    let view = render_view_within(
+        &ctx.display(&path),
+        &text,
+        offset,
+        limit,
+        max_bytes,
+        Some(policy),
+    );
     let shown = Shown {
         path,
         tag: view.tag,
@@ -593,6 +615,60 @@ async fn read_opened(
         lines: view.shown,
     };
     (ToolOutput::text(view.text), Some(shown))
+}
+
+/// Both ordinary reads and explicit column reads use the same coordinate
+/// space: the complete line after redaction, not a slice of the raw file.
+fn clean_line(line: &str, (secrets, patterns): (&[String], bool)) -> (String, usize) {
+    let (visible, hidden) = crate::scan::strip_hidden(line);
+    (super::redaction::text(&visible, secrets, patterns), hidden)
+}
+
+fn note_removed(out: &mut String, hidden: usize) {
+    if hidden > 0 {
+        out.push_str(&format!(
+            "\n[Tessera removed {hidden} hidden character{} from this output.]",
+            if hidden == 1 { "" } else { "s" }
+        ));
+    }
+}
+
+fn read_columns(
+    text: &str,
+    offset: usize,
+    column: u64,
+    max_bytes: usize,
+    policy: (&[String], bool),
+) -> ToolOutput {
+    let Some(line) = text.lines().nth(offset - 1) else {
+        return ToolOutput::error(format!("There is no line {offset}."));
+    };
+    let (line, hidden) = clean_line(line, policy);
+    let Some((start, _)) = usize::try_from(column - 1)
+        .ok()
+        .and_then(|index| line.char_indices().nth(index))
+    else {
+        return ToolOutput::error(format!("Column {column} is past the end of line {offset}."));
+    };
+    let remaining = &line[start..];
+    // Match the default maximum payload per line, leaving room for the
+    // heading and cursor even when the request has a small output budget.
+    let end = crate::util::floor_char(
+        remaining,
+        MAX_LINE
+            .min(max_bytes.saturating_sub(160))
+            .min(remaining.len()),
+    );
+    let page = &remaining[..end];
+    let mut out = format!("Line {offset} from column {column}:\n{page}");
+    if end < remaining.len() {
+        let next = column + page.chars().count() as u64;
+        out.push_str(&format!(
+            "\n[… Continue with offset={offset}, column={next}]"
+        ));
+    }
+    note_removed(&mut out, hidden);
+    ToolOutput::text(out)
 }
 
 struct View {
@@ -608,7 +684,7 @@ pub fn render_lines(display: &str, text: &str, offset: usize, limit: usize) -> S
 }
 
 fn render_view(display: &str, text: &str, offset: usize, limit: usize) -> View {
-    render_view_within(display, text, offset, limit, MAX_READ_BYTES)
+    render_view_within(display, text, offset, limit, MAX_READ_BYTES, None)
 }
 
 /// [`render_view`] showing at most about `max_bytes` of lines.
@@ -618,6 +694,7 @@ fn render_view_within(
     offset: usize,
     limit: usize,
     max_bytes: usize,
+    policy: Option<(&[String], bool)>,
 ) -> View {
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len();
@@ -640,12 +717,26 @@ fn render_view_within(
     }
     let mut out = String::new();
     let mut last = offset - 1;
-    for (i, line) in lines.iter().enumerate().skip(offset - 1).take(limit) {
-        let numbered = format!("{}:{}\n", i + 1, clip_line(line));
+    let mut hidden_count = 0;
+    for (i, raw) in lines.iter().enumerate().skip(offset - 1).take(limit) {
+        let clean = policy.map(|p| clean_line(raw, p));
+        let (line, hidden) = clean.as_ref().map_or((*raw, 0), |(s, n)| (s.as_str(), *n));
+        let numbered = if policy.is_some() && line.len() > MAX_LINE {
+            let prefix = &line[..crate::util::floor_char(line, MAX_LINE)];
+            format!(
+                "{}:{prefix}… [read offset={}, column={}]\n",
+                i + 1,
+                i + 1,
+                prefix.chars().count() + 1
+            )
+        } else {
+            format!("{}:{}\n", i + 1, clip_line(line))
+        };
         if !out.is_empty() && out.len() + numbered.len() > max_bytes {
             break;
         }
         out.push_str(&numbered);
+        hidden_count += hidden;
         last = i + 1;
     }
     let range = if offset == 1 && last == total {
@@ -661,6 +752,7 @@ fn render_view_within(
             last + 1
         ));
     }
+    note_removed(&mut result, hidden_count);
     View {
         text: result,
         tag,

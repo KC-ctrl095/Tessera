@@ -286,7 +286,7 @@ pub(crate) async fn notifications_get(app: AppHandle) -> Result<NotificationsSta
 }
 
 /// Save the settings. Turning notifications on is when the system
-/// permission is asked; choosing "always" offers the battery exemption.
+/// permission is asked. Background live connections have a fixed budget.
 #[tauri::command]
 pub(crate) async fn notifications_set(
     app: AppHandle,
@@ -300,9 +300,6 @@ pub(crate) async fn notifications_set(
     n.apply_settings(settings.clone()).await?;
     if settings.enabled && (!before.enabled || !asked) {
         ensure_permission(&app).await;
-    }
-    if settings.keep_alive == KeepAlive::Always && before.keep_alive != KeepAlive::Always {
-        os::request_battery_exemption(&app).await;
     }
     if settings.enabled != before.enabled {
         os::configure_pull(&app, settings.enabled).await;
@@ -343,15 +340,6 @@ pub(crate) fn notifications_take_opened(notifier: State<'_, Notifier>) -> Option
     let mut i = notifier.inner.lock();
     let (session, at) = i.opened.take()?;
     (at.elapsed() < OPEN_TTL).then_some(session)
-}
-
-#[cfg(mobile)]
-#[tauri::command]
-pub(crate) async fn battery_optimization_request(
-    app: AppHandle,
-) -> Result<NotificationsState, String> {
-    os::request_battery_exemption(&app).await;
-    Ok(state(&app).await)
 }
 
 #[cfg(mobile)]

@@ -2,7 +2,7 @@
 // the server, sign in once there, Tessera's tools come built in) without ever asking for a Claude login, and a
 // chat run by Claude Code shows Tessera's tools as their own cards (never `mcp__…`), with Claude Code's own
 // subagent as a subagent card.
-import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
+import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient, unfold, openLive } from "./cdp.mjs";
 
 const CHAT = "ses_cc4b2e81d9f3"; // "Homelab sweep on Claude" (dev/mock-server.mjs, CLAUDE-CODE)
 
@@ -106,9 +106,10 @@ run(async () => {
 
   // ── A chat run by Claude Code: Tessera's tools as their own cards ──
   await p.eval(`__mod('lib/workspace.ts').then((m) => m.openSession('${CHAT}', { pane: m.workspace.focused() }))`);
-  await p.waitFor(`document.querySelector('.pane.focused .tool, .pane.focused .steps')`, 8000);
+  await p.waitFor(`document.querySelector('.pane.focused .turn-fold-head, .pane.focused .tool, .pane.focused .steps')`, 8000);
   await sleep(600);
-  // Open folded runs of steps so every card is on screen.
+  // Open finished turns (folded since batch 31) and their runs of steps so every card is on screen.
+  await unfold(p);
   await p.eval(`[...document.querySelectorAll('.pane.focused .steps-head[aria-expanded="false"]')].forEach((b) => b.click())`);
   await sleep(500);
   const names = await p.eval(`[...document.querySelectorAll('.pane.focused .tool-name')].map((e) => e.textContent.trim())`);
@@ -127,6 +128,7 @@ run(async () => {
   await p.eval(`[...document.querySelectorAll('.pane.focused .subagents .subagent')].find((x) => /Check the backups/.test(x.textContent)).querySelector('.subagent-actions .btn').click()`);
   await p.waitFor(`document.querySelector('.pane.focused .dm-note')`, 6000).catch(() => {});
   await sleep(600);
+  await unfold(p);
   const child = await p.eval(`({ title: document.querySelector('.pane.focused .pane-head')?.textContent ?? '', note: document.querySelector('.pane.focused .dm-note')?.textContent ?? null, composer: !!document.querySelector('.pane.focused .composer textarea'), tools: [...document.querySelectorAll('.pane.focused .tool-name')].map((e) => e.textContent.trim()) })`);
   check(/Check the backups/.test(child.title) && child.tools.includes("bash"), "…its chat opens: what it was asked and what it ran", child);
   check(!!child.note && /A helper/.test(child.note) && !child.composer, "…watch only: a note instead of the message box, pointing to the main chat", child);
@@ -193,6 +195,8 @@ run(async () => {
         await p.shot(`${SHOTS}/claude-bridge-helpers-failure.png`);
         throw e;
       }
+      // The call card is among the running turn's steps, in its live line: open it.
+      await openLive(p, ".pane.focused", 12000);
       await p.waitFor(`document.querySelectorAll('.pane.focused .subagents .subagent').length === 2`, 12000);
       const snap = (await probe.rpc("get_session", { session_id: chat.id })).result;
       const kids = snap.children;

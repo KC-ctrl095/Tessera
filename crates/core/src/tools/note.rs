@@ -21,11 +21,9 @@ impl Tool for Note {
         "note"
     }
     fn description(&self) -> String {
-        "The user's notes: markdown documents they keep. `list`, `read`, `create` \
-         (`title`, `content`), `edit` (exact `find` → `replace`), `update` (`content` replaces: pass the `version` \
-         you read; or `append`), `image` (a picture file at `path` added to note `id`, or kept for you to place). \
-         `show: true` opens it on screen, only if asked. Notes link to each other with [[Title]]; their pictures are \
-         `![alt](assets/<name>)`, keep those as they are. Write one when asked or clearly worth keeping."
+        "Markdown notes. Prefer updating a note. Create if asked or clearly worth keeping. \
+         `edit`: exact find/replace. `update`: content plus read version, or append. `image`: path, optional id. \
+         `show: true` opens it on screen, only if asked. Keep [[Title]] links and assets/<name> pictures."
             .into()
     }
     fn schema(&self) -> Value {

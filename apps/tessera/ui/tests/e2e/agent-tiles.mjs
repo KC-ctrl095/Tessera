@@ -7,9 +7,9 @@
 //     and never takes the user to another mosaic;
 //   · a sign-in only the user can do (`needs_user`) puts the page on screen with the reason, Done and
 //     I can't, also in the chat, and the agent waits for it;
-//   · a note or a whiteboard the agent makes on its own is a card in the chat with "Open" (an image shows
-//     in the chat itself), no tile until opened.
-import { SHOTS, MOCK, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
+//   · a note the agent makes on its own is a card in the chat with "Open"; a visual or an image is drawn
+//     in the chat itself; no tile until opened.
+import { SHOTS, MOCK, check, device, finish, mock, run, signIn, sleep, wsClient, unfold } from "./cdp.mjs";
 
 const ws = (p, js) => p.eval(`__mod('lib/workspace.ts').then(m => { ${js} })`);
 const B_SID = "ses_5a3e8f10c2d9";
@@ -66,7 +66,8 @@ run(async () => {
   check((await boards()).filter((b) => b.content.type === "url").length === urls0, "the agent's browsing made no web view");
   check((await order(p)).length === tiles0, "…and no tile came up", { before: tiles0, after: (await order(p)).length });
   check(!(await serverTiles(probe)).some((t) => t.board_id), "…nor in the synced layout");
-  // The finished steps fold; the fold keeps the latest picture and Watch in view.
+  // The finished turn folds into one line (batch 31); opened, its folded steps keep the latest picture and Watch in view.
+  await unfold(p, `[data-pane-id="${C}"]`);
   const folded = await p.eval(`(() => { const r = [...document.querySelectorAll('${sel(".steps-row")}')].pop(); return r ? { thumb: !!r.querySelector('.tool-thumb img'), watch: r.querySelector('.tool-watch')?.textContent.trim() ?? null } : null; })()`);
   check(!!folded && folded.thumb && /Watch/.test(folded.watch ?? ""), "the folded steps show the page's picture and Watch", folded);
   await p.eval(`[...document.querySelectorAll('${sel(".steps-head")}')].pop().click()`);
@@ -101,7 +102,7 @@ run(async () => {
   await sleep(500);
   const shown = (await boards()).filter((b) => b.content.type === "url" && b.session_id === B_SID && /example\.org/.test(b.content.url));
   check(shown.length === 1 && !shown[0].by_user, "“show me” puts the agent's page up", shown.map((b) => b.content.url));
-  check((await order(p)).length === n1 + 1 && (await boardPanes(p, shown[0]?.id)).length === 1, "…in one tile beside the chat", { n1, now: (await order(p)).length });
+  check((await order(p)).length === n1 + 1 && (await boardPanes(p, shown[0]?.id)).length === 1, "…in one tile beside the chat", { n1, now: (await order(p)).length, panes: await ws(p, `return m.workspace.order().map(id => m.workspace.panes[id].content)`), boards: (await boards()).map((b) => [b.id, b.content.url ?? b.content.type, !!b.by_user]) });
 
   // ── a sign-in only the user can do ─────────────────────────────────────
   console.log("— handed over to sign in");
@@ -145,17 +146,18 @@ run(async () => {
   await sleep(400);
   check((await boards()).length === nb0 + 1, "the agent made a whiteboard");
   check((await tilesOfKind(p, "whiteboard")) === wb0, "…without a tile");
-  const bcard = await p.eval(`[...document.querySelectorAll('${sel(".board-card")}')].filter(c => !c.classList.contains('note-card')).pop()?.textContent ?? ''`);
-  check(/Open/.test(bcard) && !/Tile closed/.test(bcard), "…a card with Open", bcard);
+  // A visual is drawn right in the chat (inline-visuals has the details), with Full screen to open its tile.
+  const drawn = await waitFor(() => p.eval(`(() => { const v = [...document.querySelectorAll('${sel(".ivis")}')].pop(); return v && v.querySelector('iframe.ivis-frame') && v.querySelector('[aria-label="Visual options"]') ? v.querySelector('.ivis-title').textContent : null; })()`), 6000);
+  check(!!drawn, "…drawn in the chat, with Full screen", drawn);
   await send(p, C, "illustrate it with an image");
   await idle(probe, B_SID);
   await sleep(500);
   check((await tilesOfKind(p, "whiteboard")) === wb0, "an image the agent shares opens no tile");
-  const inline = await p.eval(`(() => { const i = [...document.querySelectorAll('${sel(".board-inline-image img")}')].pop(); return i ? { w: i.getBoundingClientRect().width, loaded: i.complete && i.naturalWidth > 0 } : null; })()`);
+  const inline = await p.eval(`(() => { const i = [...document.querySelectorAll('${sel(".ivis-image img")}')].pop(); return i ? { w: i.getBoundingClientRect().width, loaded: i.complete && i.naturalWidth > 0 } : null; })()`);
   check(!!inline && inline.w > 100 && inline.loaded, "…it shows in the chat itself", inline);
   await p.shot(`${SHOTS}/agent-tiles-cards-desktop.png`, await p.eval(`(() => { const r = document.querySelector('[data-pane-id="${C}"]').getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`));
   if (inline) {
-    await p.eval(`[...document.querySelectorAll('${sel(".board-inline-image")}')].pop().click()`);
+    await p.eval(`[...document.querySelectorAll('${sel(".ivis-image")}')].pop().click()`);
     // The viewer is its own chunk, loaded the first time.
     const viewer = await waitFor(() => p.eval(`!!document.querySelector('.lightbox-view, .lightbox')`), 6000);
     check(!!viewer, "a tap views it full size");
@@ -205,8 +207,14 @@ run(async () => {
   await sleep(500);
   check((await boards()).filter((b) => b.content.type === "url").length === urlsBefore, "on the phone too, browsing makes no web view");
   check((await order(ph)).length === before && (await ws(ph, `return m.workspace.focused()`)) === PC, "…and the phone stays on the chat", { before, now: (await order(ph)).length });
+  // Finished turns fold into one line (batch 31): opened, their step groups keep their pictures.
+  await unfold(ph, `[data-pane-id="${PC}"]`);
+  await sleep(300);
   check((await ph.eval(`document.querySelectorAll('[data-pane-id="${PC}"] .tool-thumb img').length`)) >= 3, "…steps with pictures");
   await ph.shot(`${SHOTS}/agent-tiles-steps-phone.png`);
+  // Opening the turns moved things: bring Watch into view and let the rows settle before tapping it.
+  await ph.eval(`[...document.querySelectorAll('[data-pane-id="${PC}"] .tool-watch')].at(-1)?.scrollIntoView({ block: 'center' })`);
+  await sleep(600);
   bx = await visBox(`[data-pane-id="${PC}"] .tool-watch`);
   check(!!bx, "…and Watch on the latest");
   if (bx) await ph.tap(bx.cx, bx.cy);

@@ -39,7 +39,7 @@ export function AgentMessagesCard() {
   /** Its name, and what it is when another one has the same name (a computer's app and terminal). */
   const label = (d: DeviceInfo) => ((devices() ?? []).some((x) => x.id !== d.id && x.name === d.name) ? `${d.name} · ${ROLE[clientOf(d)].label}` : d.name);
   const closedHelp = isTauriMobile
-    ? "Ask an agent to “let me know when…” or “remind me at…”. With Tessera closed they arrive within about 15 minutes (Android checks in the background); while it's open, or with “Stay connected: always”, at once."
+    ? "Ask an agent to “let me know when…” or “remind me at…”. With Tessera closed Android checks about every 15 minutes, sometimes later in deep sleep. A running chat keeps a brief live connection for up to 5 minutes after you leave."
     : "Ask an agent to “let me know when…” or “remind me at…”. Each device below shows them as a notification.";
   return (
     <Card>
@@ -179,7 +179,7 @@ export function SendTest(props: { here?: () => void }) {
         toast({
           level: "info",
           title: "Scheduled",
-          message: isTauriMobile ? "Close Tessera now: the message arrives in about a minute." : "The message arrives in about a minute.",
+          message: isTauriMobile ? "Close Tessera now. Android will check for the test in the background. Deep sleep can delay it." : "The message arrives in about a minute.",
         });
     } catch (e) {
       toastError(e, "Could not send a test");
@@ -212,7 +212,7 @@ export function SendTest(props: { here?: () => void }) {
       </button>
       <Show when={testId()}>
         <div class="setting-help" role="status">
-          <p>Test sent through the real alert path, even to devices turned off here. Phone permissions and Do Not Disturb still apply. A closed Android app checks within about 15 minutes, sometimes later in deep sleep. Delivered means the device accepted the alert, not that you read it.</p>
+          <p>A test can reach a connected device even with alerts Off. A closed Android app with alerts Off only checks for a test it received while connected. Android permissions and Do Not Disturb still apply. Background checks run about every 15 minutes, sometimes later in deep sleep. Delivered means the device accepted the alert, not that you read it.</p>
           <For each={reports()}>{(d) => <p>{d.name} · {d.delivered ? "Delivered to this device" : "Waiting for a device report"}</p>}</For>
         </div>
       </Show>

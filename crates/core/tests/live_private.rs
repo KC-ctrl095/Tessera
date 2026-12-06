@@ -69,7 +69,7 @@ async fn private_chat_searches_the_web_and_leaves_nothing_behind() {
     )
     .unwrap();
     let started = std::time::Instant::now();
-    e.handle(Request::Send { session_id: s.id.clone(), content: vec![ContentPart::text("What's the latest stable Rust release and when did it come out? Search the web and cite your source. Also: what's my name?")], delivery: Delivery::Auto, attachments: Vec::new() }, None).await.unwrap();
+    e.handle(Request::Send { voice: None, session_id: s.id.clone(), content: vec![ContentPart::text("What's the latest stable Rust release and when did it come out? Search the web and cite your source. Also: what's my name?")], delivery: Delivery::Auto, attachments: Vec::new() }, None).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     tokio::time::timeout(Duration::from_secs(600), e.wait_idle(&s.id))
         .await

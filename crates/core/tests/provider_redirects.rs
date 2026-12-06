@@ -115,6 +115,7 @@ async fn redirected_completions_fail_plainly_without_contacting_the_destination(
             r.engine
                 .handle(
                     Request::Send {
+                        voice: None,
                         session_id: session.id.clone(),
                         content: vec![ContentPart::text("hello")],
                         delivery: Delivery::Auto,

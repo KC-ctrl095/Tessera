@@ -33,7 +33,8 @@ run(async () => {
         await p.waitFor(`document.querySelector('.tile-opts .opt-model')`, 5000);
         await p.click('.tile-opts .opt-model');
       }
-      await p.waitFor(`document.querySelector('.model-menu')`, 4000);
+      // The list loads on first use: wait for it, not its placeholder.
+      await p.waitFor(`document.querySelector('.model-menu') && !document.querySelector('.model-menu')?.textContent.includes('Loading models')`, 4000);
       check(await p.eval(`[...document.querySelectorAll('.model-menu .model-item')].every(b => b.disabled) && !document.querySelector('.model-menu .model-item.selected')`), `${prefix}: picker cannot select a signed-out model`);
       check(await p.eval(`document.querySelector('.model-menu')?.textContent.includes('Connect an AI account') && [...document.querySelectorAll('.model-menu .link-btn')].some(b=>b.textContent.trim()==='Sign in')`), `${prefix}: picker explains how to connect`);
       await p.shot(`${SHOTS}/fresh-picker-${tag}-${theme}.png`);

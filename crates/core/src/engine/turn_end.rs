@@ -23,6 +23,7 @@ impl RtState {
         let done = matches!(outcome, Outcome::Done) && !cancelled && ending_live;
         self.cancel = None;
         self.streaming = None;
+        self.internal.turn_human = None;
         // A failed history write is still accepted work, not a delivered entry.
         let pending = std::mem::take(&mut self.delivering);
         for (q, w) in pending.into_iter().rev() {
@@ -125,6 +126,7 @@ mod tests {
                 vec![ContentPart::text("after idle")],
                 Delivery::Auto,
                 vec![],
+                false,
             )
             .unwrap();
         assert!(rt.st.lock().running);
@@ -249,6 +251,7 @@ mod tests {
                 vec![ContentPart::text("late pre-Stop followup")],
                 Delivery::Auto,
                 vec![],
+                false,
             )
             .unwrap();
         crate::node::StopLatch::stop(&engine.0.paths, 0).unwrap();
@@ -318,6 +321,7 @@ mod tests {
                 vec![ContentPart::text("fresh send now")],
                 Delivery::Interrupt,
                 vec![],
+                false,
             )
             .unwrap();
         let here = engine.0.here_now();
@@ -358,6 +362,7 @@ mod tests {
                 vec![ContentPart::text("old followup")],
                 Delivery::Auto,
                 vec![],
+                false,
             )
             .unwrap();
         crate::node::StopLatch::stop(&engine.0.paths, 0).unwrap();
@@ -370,6 +375,7 @@ mod tests {
                 vec![ContentPart::text("fresh followup")],
                 Delivery::Auto,
                 vec![],
+                false,
             )
             .unwrap();
         let here = engine.0.here_now();

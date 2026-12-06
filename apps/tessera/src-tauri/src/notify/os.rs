@@ -37,6 +37,9 @@ pub(super) async fn run(app: AppHandle, mut rx: tokio::sync::mpsc::UnboundedRece
                     .inner
                     .lock()
                     .accepted(&note, accepted);
+                if accepted && note.test {
+                    test_complete(&app, note.when.unwrap_or_default()).await;
+                }
                 if let Some(Action::Ack(ack)) = ack {
                     super::ack(&app, &ack);
                 }
@@ -45,8 +48,19 @@ pub(super) async fn run(app: AppHandle, mut rx: tokio::sync::mpsc::UnboundedRece
             Action::Withdraw(key) => withdraw(&app, &key).await,
             Action::Service(s) => service(&app, s).await,
             Action::Ack(ack) => super::ack(&app, &ack),
-            Action::WakeAt(at) => wake_at(&app, at).await,
+            Action::WakeAt(at, test) => wake_at(&app, at, test).await,
+            Action::TestComplete(at) => test_complete(&app, at).await,
         }
+    }
+}
+
+#[cfg(desktop)]
+async fn test_complete(_app: &AppHandle, _at: u64) {}
+
+#[cfg(mobile)]
+async fn test_complete(app: &AppHandle, at: u64) {
+    if reachable(app) {
+        let _ = app.background().test_complete(at).await;
     }
 }
 
@@ -136,7 +150,7 @@ async fn service(_app: &AppHandle, _s: Service) {}
 
 /// Connected while open, and nothing runs while closed: nothing to wake.
 #[cfg(desktop)]
-async fn wake_at(_app: &AppHandle, _at: u64) {}
+async fn wake_at(_app: &AppHandle, _at: u64, _test: bool) {}
 
 #[cfg(desktop)]
 pub(super) async fn configure_pull(_app: &AppHandle, _enabled: bool) {}
@@ -151,9 +165,6 @@ pub(super) async fn status(_app: &AppHandle) -> (Permission, Option<bool>) {
 pub(super) async fn request_permission(_app: &AppHandle) -> Permission {
     Permission::Granted
 }
-
-#[cfg(desktop)]
-pub(super) async fn request_battery_exemption(_app: &AppHandle) {}
 
 // ---- Android -------------------------------------------------------------
 
@@ -228,18 +239,18 @@ pub(super) async fn post(app: &AppHandle, note: &Note) -> bool {
     }
 }
 
-/// Wakes up even with the app closed (an alarm, then a background check).
+/// An inexact scheduled job fetches it, including with the activity closed.
 #[cfg(mobile)]
-async fn wake_at(app: &AppHandle, at: u64) {
+async fn wake_at(app: &AppHandle, at: u64, test: bool) {
     if reachable(app) {
-        let _ = app.background().wake_at(at).await;
+        let _ = app.background().wake_at(at, test).await;
     }
 }
 
-/// Keep the background receiver armed so an explicit server test can reach
-/// a closed app with alerts off. Normal posts still obey the master switch.
+/// Alerts Off cancels all background checks. A pending explicit test arms
+/// one bounded check through wake_at instead of a permanent periodic poll.
 #[cfg(mobile)]
-pub(super) async fn configure_pull(app: &AppHandle, _enabled: bool) {
+pub(super) async fn configure_pull(app: &AppHandle, enabled: bool) {
     if !reachable(app) {
         return;
     }
@@ -248,7 +259,7 @@ pub(super) async fn configure_pull(app: &AppHandle, _enabled: bool) {
     };
     if let Err(e) = app
         .background()
-        .configure_pull(&dir.display().to_string(), true)
+        .configure_pull(&dir.display().to_string(), enabled)
         .await
     {
         tracing::warn!("background check not set up: {e}");
@@ -295,13 +306,6 @@ pub(super) async fn request_permission(app: &AppHandle) -> Permission {
     match app.background().request_permission().await {
         Ok(s) => Permission::parse(&s.permission),
         Err(_) => Permission::Prompt,
-    }
-}
-
-#[cfg(mobile)]
-pub(super) async fn request_battery_exemption(app: &AppHandle) {
-    if reachable(app) {
-        let _ = app.background().request_battery_exemption().await;
     }
 }
 

@@ -27,7 +27,7 @@
   border: 0;
   border-radius: var(--r-sm);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   color: var(--text);
   font: inherit;
 }

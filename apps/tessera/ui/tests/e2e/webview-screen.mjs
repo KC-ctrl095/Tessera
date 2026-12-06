@@ -35,7 +35,9 @@ run(async () => {
   await p.viewport(1440, 900);
   await signIn(p, "Desktop");
   const list = await call(p, "mock_machines", { me: { name: "Desktop" } });
-  const me = (Array.isArray(list) ? list : []).find((m) => m.name === "Desktop");
+  // The fixture list already includes a Desktop. mock_machines appends this
+  // newly paired device, so select that one rather than the seeded machine.
+  const me = (Array.isArray(list) ? list : []).findLast((m) => m.name === "Desktop");
   await ws(p, `m.openSession('${A_SID}', { pane: m.workspace.focused() })`);
   await sleep(600);
   await p.click(`.topbar .tb-new-more`);
@@ -86,7 +88,7 @@ run(async () => {
   // ── a page that wants a "prove you're a person" check: the tile says so, with the way out ──
   await probe.rpc("mock_browser_check", { board_id: B.id, check: true });
   const banner = await waitFor(() => p.eval(`(() => { const b = document.querySelector('[data-pane-id="${W}"] .wv-check'); return b && b.getClientRects().length ? { text: b.textContent, buttons: [...b.querySelectorAll('button')].map((x) => x.textContent.trim() || x.getAttribute('aria-label')) } : null; })()`));
-  check(!!banner && /check you're a person/.test(banner.text) && banner.buttons.includes("Show on Desktop's screen"), "a check on the page: the tile says so and offers the screen", banner);
+  check(!!banner && /live page/.test(banner.text) && banner.buttons.includes("Continue on page") && banner.buttons.includes("Show on Desktop's screen"), "a check offers the live page first and the machine screen optionally", banner);
   for (const theme of ["dark", "light"]) {
     await p.theme(theme);
     await sleep(200);
@@ -103,7 +105,7 @@ run(async () => {
   check(!(await p.eval(`!!document.querySelector('[data-pane-id="${W}"] .wv-check')`)), "the hint can be dismissed");
   await probe.rpc("mock_browser_check", { board_id: B.id, check: false });
 
-  // ── a web view on the server: no screen there, said plainly ──
+  // ── a server web view keeps the check on the same live phone page ──
   const m = await device();
   await m.viewport(344, 882, true, 2.625);
   await signIn(m, "Phone");
@@ -113,29 +115,31 @@ run(async () => {
   await waitFor(() => m.eval(`!!document.querySelector('[data-pane-id="${P}"] button[aria-label="Web view options"]')`));
   await openMenu(m, P);
   const phoneItems = await menuItems(m);
-  check(phoneItems.some((i) => /Finish a check yourself/.test(i.label)) && !phoneItems.some((i) => /screen/.test(i.label)), "on the server's web view: “Finish a check yourself…”", phoneItems.map((i) => i.label));
-  await m.clickText(".menu-item", "Finish a check yourself");
-  await sleep(500);
-  const d = await m.eval(`document.querySelector('.dialog-body') ? { body: document.querySelector('.dialog-text')?.textContent ?? '', ok: document.querySelector('.dialog-actions button[type=submit]')?.textContent.trim() ?? '' } : null`);
-  check(!!d && /no screen/.test(d.body) && /your own browser/.test(d.body) && /Web views here/.test(d.body) && /Open in your browser/.test(d.ok), "it says why not, and what works instead", d);
+  check(phoneItems.some((i) => /Continue on live page/.test(i.label)) && !phoneItems.some((i) => /screen/.test(i.label)), "the server view offers the live page without an unrelated browser", phoneItems.map((i) => i.label));
+  await m.clickText(".menu-item", "Continue on live page");
+  await sleep(300);
+  check(!(await m.eval(`!!document.querySelector('.dialog-body')`)), "continuing does not put a blocking explanation over the page");
   for (const theme of ["dark", "light"]) {
     await m.theme(theme);
     await sleep(200);
     await m.shot(`${SHOTS}/webview-screen-server-cover-${theme}.png`);
   }
-  check(await m.eval(`document.documentElement.scrollWidth <= innerWidth + 1`), "the explanation fits the cover screen");
-  await m.click(".dialog-actions .btn-ghost");
+  check(await m.eval(`document.documentElement.scrollWidth <= innerWidth + 1`), "the live page fits the cover screen");
   await sleep(300);
   // A check on a page there: the hint offers to finish it yourself, and fits the cover screen.
   await waitFor(() => m.eval(`!!document.querySelector('[data-pane-id="${P}"] .wv-canvas.shown')`));
   await probe.rpc("mock_browser_check", { board_id: made.id, check: true });
-  const hint = await waitFor(() => m.eval(`(() => { const b = document.querySelector('[data-pane-id="${P}"] .wv-check'); if (!b || !b.getClientRects().length) return null; const r = b.getBoundingClientRect(); return { fits: r.right <= innerWidth + 1 && r.left >= 0, buttons: [...b.querySelectorAll('button')].map((x) => x.textContent.trim()) }; })()`));
-  check(!!hint && hint.fits && hint.buttons.includes("Finish it yourself"), "on the server's web view: “Finish it yourself”, and it fits the cover screen", hint);
+  const hint = await waitFor(() => m.eval(`(() => { const b = document.querySelector('[data-pane-id="${P}"] .wv-check'); if (!b || !b.getClientRects().length) return null; const r = b.getBoundingClientRect(); return { fits: r.right <= innerWidth + 1 && r.left >= 0, taps: [...b.querySelectorAll('button')].every(x => { const r = x.getBoundingClientRect(); return r.width >= 44 && r.height >= 44; }), buttons: [...b.querySelectorAll('button')].map((x) => x.textContent.trim()) }; })()`));
+  check(!!hint && hint.fits && hint.taps && hint.buttons.includes("Continue on page"), "the server's live check can be continued on the phone and fits the cover screen", hint);
   for (const theme of ["dark", "light"]) {
     await m.theme(theme);
     await sleep(200);
     await m.shot(`${SHOTS}/webview-screen-check-cover-${theme}.png`);
   }
+  await m.clickText(`[data-pane-id="${P}"] .wv-check button`, "Continue on page");
+  await sleep(200);
+  const continued = await m.eval(`({ hint: !!document.querySelector('[data-pane-id="${P}"] .wv-check'), dialog: !!document.querySelector('[role="alertdialog"]'), live: !!document.querySelector('[data-pane-id="${P}"] .wv-canvas.shown') })`);
+  check(!continued.hint && !continued.dialog && continued.live, "one tap leaves the same live page ready for the owner, without an external browser or restart", continued);
   const e = await call(m, "browser_show_on_screen", { board_id: made.id, show: true });
   check(/no screen to show it on/.test(e?.error ?? ""), "and the server refuses it there too", e);
   await m.close();

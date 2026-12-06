@@ -186,7 +186,7 @@ run(async () => {
       const heads = await p.eval(`(() => { ${SEEN}
         const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
         const meet = (a, b) => a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5;
-        const dots = document.querySelector('.workspace > .ws-dots');
+        const dots = document.querySelector('.workspace > .ws-dots, .topbar > .ws-dots');
         const out = [];
         for (const pane of document.querySelectorAll('.pane')) {
           const r = pane.getBoundingClientRect();
@@ -245,7 +245,8 @@ run(async () => {
       await ws(p, `m.focusPane(m.paneShowing('${AUDIT}'))`);
       await sleep(300);
       await p.click(`.pane.focused .title-menu`);
-      await p.waitFor(`document.querySelector('.tile-opts')`, 3000);
+      // The loading placeholder is also a .tile-opts. Check the controls once the sheet itself is there.
+      await p.waitFor(`document.querySelector('.tile-opts:not(.tile-opts-loading)')`, 3000);
       const sheet = await p.eval(`(() => { const o = document.querySelector('.tile-opts'); return { model: o.querySelector('.opt-model .opt-line-value')?.textContent ?? null, perm: !!o.querySelector('.perm-seg'), rename: [...o.querySelectorAll('.act-btn')].some((b) => b.textContent.includes('Rename')), close: [...o.querySelectorAll('.act-btn')].some((b) => b.textContent.includes('Close')) }; })()`);
       check(!!sheet.model && sheet.perm && sheet.rename && sheet.close, `${tag}: tapping the title opens model, permission, rename and close`, sheet);
       await p.shot(`${SHOTS}/phone-header-sheet-${tag}.png`);

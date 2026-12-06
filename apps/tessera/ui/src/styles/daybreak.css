@@ -14,7 +14,7 @@
   height: 20px;
   border-radius: var(--r-sm);
   background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   transition: background var(--t) var(--ease);
   pointer-events: none;
 }

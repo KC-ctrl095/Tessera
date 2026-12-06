@@ -432,8 +432,8 @@ async fn long_turns_check_in_at_the_step_limit_instead_of_stopping() {
 }
 
 #[tokio::test]
-async fn a_turn_going_in_circles_pauses_at_the_step_limit() {
-    let script: Vec<Reply> = (0..12)
+async fn a_turn_going_in_circles_gets_time_to_recover_before_pausing() {
+    let script: Vec<Reply> = (0..32)
         .map(|_| {
             Reply::Tools(vec![(
                 "bash".into(),
@@ -449,10 +449,10 @@ async fn a_turn_going_in_circles_pauses_at_the_step_limit() {
     let n = notices(&entries);
     assert!(
         n.iter()
-            .any(|t| t.starts_with("Paused after 4 steps") && t.contains("going in circles")),
+            .any(|t| t.starts_with("Paused after 21 steps") && t.contains("unchanged results")),
         "{n:?}"
     );
-    assert_eq!(h.mock.agent_requests().len(), 4);
+    assert_eq!(h.mock.agent_requests().len(), 21);
     assert_eq!(h.info(&s.id).await.status, SessionStatus::Idle);
 }
 

@@ -14,7 +14,7 @@
   padding: 3px;
 }
 :root[data-touch] .tile-opts .opt-line {
-  min-height: 34px;
+  min-height: 44px;
   gap: 7px;
 }
 :root[data-touch] .tile-opts .opt-hint {

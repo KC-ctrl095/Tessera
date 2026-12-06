@@ -40,7 +40,7 @@ pub(crate) use remote::MEMORY_HIGH;
 mod r5_tests;
 #[cfg(test)]
 pub(crate) use tab::NO_KEYS_JS;
-pub(crate) use tab::{as_agent, on_run};
+pub(crate) use tab::{as_agent, network, on_run};
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -94,6 +94,8 @@ pub struct BrowserConfig {
     /// How fast this server draws, as sharp frames a second (1–60), instead
     /// of measuring it when the browser first starts.
     pub speed: Option<f64>,
+    /// Exact origins agents may open on private networks without asking.
+    pub private_sites: Vec<String>,
 }
 
 impl Default for BrowserConfig {
@@ -112,6 +114,7 @@ impl Default for BrowserConfig {
             quality: BrowserQuality::Auto,
             virtual_screens: true,
             speed: None,
+            private_sites: Vec::new(),
         }
     }
 }
@@ -125,6 +128,15 @@ pub fn installed(path: Option<&str>) -> bool {
 /// What the browser needs from the engine.
 pub trait Host: Send + Sync {
     fn browser_config(&self) -> BrowserConfig;
+    /// Agent main-frame navigation to a private destination, including redirects.
+    fn approve_private_site(
+        &self,
+        _session: &str,
+        _call: &str,
+        _site: &str,
+    ) -> futures::future::BoxFuture<'static, Result<(), String>> {
+        Box::pin(async { Err("Private network browsing needs approval in this chat.".into()) })
+    }
     /// Where a web view board points, or why it has no tab.
     fn board_target(&self, board_id: &str) -> Result<BoardTarget, String>;
     /// The tab of a board moved to `url`: remember it (no version bump).
@@ -278,8 +290,8 @@ struct ClosedTab {
 }
 
 /// The running browser: a child process here, or a machine's.
-// Windows' pipe handles make the local one bigger; there is one per browser.
-#[cfg_attr(windows, allow(clippy::large_enum_variant))]
+// The local one is bigger (its private temp folder, and Windows' pipe handles); there is one per browser.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Proc {
     Local(process::Process),
     Remote(remote::Run),
@@ -400,6 +412,7 @@ impl Launcher {
     async fn launch(
         &self,
         profile: &Path,
+        downloads: &Path,
         headless: bool,
         scale: Option<f64>,
         profile_gate: Arc<tokio::sync::Mutex<()>>,
@@ -420,9 +433,10 @@ impl Launcher {
                 );
                 // The launch future owns its Process before its first await;
                 // cancellation drops that owner into the whole-bundle reaper.
-                let (p, events) = process::launch(&owned_bin, &profile, headless, scale, lease)
-                    .await
-                    .map_err(remote::StartupFailure::unexpected)?;
+                let (p, events) =
+                    process::launch(&owned_bin, &profile, downloads, headless, scale, lease)
+                        .await
+                        .map_err(remote::StartupFailure::unexpected)?;
                 Ok((Proc::Local(p), events, render::key(bin)))
             }
             Launcher::Remote(r) => {
@@ -1175,6 +1189,7 @@ impl Browser {
             headless: cfg.headless,
             tabs: tabs as u32,
             quality: cfg.quality,
+            private_sites: cfg.private_sites,
             speed: speed.map(|k| (render::fps(k) * 10.0).round() / 10.0),
         }
     }
@@ -1259,6 +1274,7 @@ impl Browser {
         let result = launcher
             .launch(
                 &self.0.profile,
+                &self.0.downloads,
                 headless,
                 scale,
                 self.0.profile_gate.clone(),
@@ -2918,7 +2934,7 @@ while True:
             .expect("admission cannot block Stop");
         assert!(b.0.profile_gate.try_lock().is_err());
         let error = Launcher::Local("/must-not-launch".into())
-            .launch(tmp.path(), true, None, b.0.profile_gate.clone())
+            .launch(tmp.path(), tmp.path(), true, None, b.0.profile_gate.clone())
             .await
             .err()
             .unwrap();

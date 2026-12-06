@@ -57,6 +57,7 @@ async fn a_model_draws_a_whiteboard_that_renders() {
     engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text(prompt)],
                 delivery: Delivery::Auto,

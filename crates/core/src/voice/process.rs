@@ -1,5 +1,5 @@
 //! Bound private speech subprocesses, including their pipes and descendants.
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
@@ -62,6 +62,46 @@ async fn bounded(mut pipe: impl AsyncRead + Unpin, cap: usize) -> std::io::Resul
     }
 }
 
+pub(super) fn check_files(
+    tmp: &Path,
+    limits: Limits,
+    check: &(dyn Fn(u64) -> Result<(), String> + Sync),
+) -> std::io::Result<()> {
+    let used = folder_bytes(tmp, &mut 4096)?;
+    check(used).map_err(std::io::Error::other)?;
+    if used > limits.files {
+        return Err(std::io::Error::other(
+            "speech engine files are larger than allowed",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn watch_files(
+    tmp: &Path,
+    limits: Limits,
+    check: &(dyn Fn(u64) -> Result<(), String> + Sync),
+) -> std::io::Error {
+    let mut interval = tokio::time::interval(Duration::from_millis(50));
+    loop {
+        interval.tick().await;
+        if let Err(error) = check_files(tmp, limits, check) {
+            return error;
+        }
+    }
+}
+
+pub(super) struct Child {
+    tree: Option<Tree>,
+    pub process: tokio::process::Child,
+}
+
+impl Child {
+    pub async fn stop(&mut self) {
+        self.tree.take();
+        let _ = self.process.kill().await;
+    }
+}
 fn folder_bytes(path: &Path, remaining: &mut usize) -> std::io::Result<u64> {
     let mut size = 0u64;
     for entry in std::fs::read_dir(path)? {
@@ -96,17 +136,15 @@ pub(super) async fn run(
     .await
 }
 
-pub(super) async fn run_checked(
+pub(super) fn spawn(
     bin: &Path,
     args: &[String],
-    stdin: Option<String>,
     tmp: &Path,
     limits: Limits,
-    check: &(dyn Fn(u64) -> Result<(), String> + Sync),
-) -> Result<Vec<u8>, Failure> {
+    input: bool,
+    warm: bool,
+) -> Result<Child, Failure> {
     use std::process::Stdio;
-    check(0).map_err(Failure::Failed)?;
-    let started = tokio::time::Instant::now();
     let mut cmd = tokio::process::Command::new(bin);
     cmd.args(args)
         .current_dir(tmp)
@@ -114,20 +152,29 @@ pub(super) async fn run_checked(
         .env("TMPDIR", tmp)
         .env("TMP", tmp)
         .env("TEMP", tmp)
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(if input { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        // Never propagate engine diagnostics; they can contain private words.
+        .stderr(if warm { Stdio::null() } else { Stdio::piped() })
         .kill_on_drop(true);
     #[cfg(unix)]
     {
         cmd.process_group(0);
+        #[cfg(target_os = "linux")]
+        let parent = std::process::id() as libc::pid_t;
         // SAFETY: async-signal-safe calls only between fork and exec.
         unsafe {
             cmd.pre_exec(move || {
+                #[cfg(target_os = "linux")]
+                if warm {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    // Close the race if the server died between fork and prctl.
+                    if libc::getppid() != parent {
+                        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                    }
+                }
                 crate::tools::bash::yield_to_server();
                 for (resource, value) in [
                     (libc::RLIMIT_AS, limits.memory),
@@ -165,7 +212,7 @@ pub(super) async fn run_checked(
     );
     #[cfg(not(windows))]
     let child = cmd.spawn();
-    let mut child = child.map_err(|e| Failure::Failed(format!("{name} didn't start: {e}")))?;
+    let child = child.map_err(|e| Failure::Failed(format!("{name} didn't start: {e}")))?;
     let pid = child
         .id()
         .ok_or_else(|| Failure::Failed("speech engine has no process id".into()))?;
@@ -176,9 +223,27 @@ pub(super) async fn run_checked(
         job: crate::platform::windows::take_job(pid)
             .ok_or_else(|| Failure::Failed("speech engine has no Windows job".into()))?,
     };
-    let mut input = child.stdin.take();
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
+    Ok(Child {
+        tree: Some(tree),
+        process: child,
+    })
+}
+
+pub(super) async fn run_checked(
+    bin: &Path,
+    args: &[String],
+    stdin: Option<String>,
+    tmp: &Path,
+    limits: Limits,
+    check: &(dyn Fn(u64) -> Result<(), String> + Sync),
+) -> Result<Vec<u8>, Failure> {
+    check(0).map_err(Failure::Failed)?;
+    let started = tokio::time::Instant::now();
+    let mut child = spawn(bin, args, tmp, limits, stdin.is_some(), false)?;
+    let mut input = child.process.stdin.take();
+    let stdout = child.process.stdout.take().expect("piped stdout");
+    let stderr = child.process.stderr.take().expect("piped stderr");
+
     let work = async {
         tokio::try_join!(
             async {
@@ -189,35 +254,25 @@ pub(super) async fn run_checked(
                 Ok::<_, std::io::Error>(())
             },
             bounded(stdout, limits.output),
-            bounded(stderr, limits.output.min(64 * 1024)),
-            child.wait(),
+            async {
+                bounded(stderr, limits.output.min(64 * 1024))
+                    .await
+                    .map(drop)
+            },
+            child.process.wait(),
         )
     };
-    let scratch = PathBuf::from(tmp);
-    let disk = async {
-        let mut interval = tokio::time::interval(Duration::from_millis(50));
-        loop {
-            interval.tick().await;
-            let used = folder_bytes(&scratch, &mut 4096)?;
-            check(used).map_err(std::io::Error::other)?;
-            if used > limits.files {
-                return Err::<(), _>(std::io::Error::other(
-                    "speech engine files are larger than allowed",
-                ));
-            }
-        }
-    };
-    // One absolute deadline covers stdin, stdout/stderr drainage and exit.
+    // One absolute deadline covers stdin, stdout drainage and exit.
     let result = tokio::time::timeout_at(started + limits.time, async {
-        tokio::select! { out = work => out, bad = disk => Err(bad.unwrap_err()) }
+        tokio::select! { out = work => out, bad = watch_files(tmp, limits, check) => Err(bad) }
     })
     .await;
-    drop(tree); // also stops descendants after an otherwise successful exit
+    child.tree.take(); // also stops descendants after an otherwise successful exit
     if !matches!(&result, Ok(Ok(_))) {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+        child.stop().await;
     }
-    let (_, out, err, status) = result
+    let name = bin.file_name().unwrap_or_default().to_string_lossy();
+    let (_, out, (), status) = result
         .map_err(|_| {
             Failure::Failed(format!(
                 "{name} took longer than {} ms",
@@ -225,21 +280,21 @@ pub(super) async fn run_checked(
             ))
         })?
         .map_err(|e| Failure::Failed(format!("{name} failed: {e}")))?;
-    let used = folder_bytes(tmp, &mut 4096)
+    check_files(tmp, limits, check)
         .map_err(|e| Failure::Failed(format!("can't check speech engine files: {e}")))?;
-    check(used).map_err(Failure::Failed)?;
-    if used > limits.files {
-        return Err(Failure::Failed(
-            "speech engine files are larger than allowed".into(),
-        ));
-    }
     if !status.success() {
-        let err = String::from_utf8_lossy(&err);
-        let tail: Vec<_> = err.lines().filter(|l| !l.trim().is_empty()).collect();
-        return Err(Failure::Failed(format!(
-            "{name} stopped ({status}): {}",
-            crate::util::truncate(&tail[tail.len().saturating_sub(3)..].join(" / "), 300)
-        )));
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            if status.signal() == Some(libc::SIGILL) {
+                // A build can require CPU features this machine lacks. Use the
+                // OS signal, not the engine's potentially sensitive stderr.
+                return Err(Failure::Failed(format!(
+                    "{name} stopped: Illegal instruction (this build may require CPU features unavailable here)"
+                )));
+            }
+        }
+        return Err(Failure::Failed(format!("{name} stopped ({status})")));
     }
     Ok(out)
 }

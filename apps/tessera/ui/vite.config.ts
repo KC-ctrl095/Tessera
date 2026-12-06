@@ -41,11 +41,12 @@ export default defineConfig({
     headers: { "Content-Security-Policy": "connect-src 'self' http: https: ws: wss:" },
     proxy: {
       "/api": { target: backend, ws: true, changeOrigin: true },
-      // Whiteboard pages (`board_link`) and their bundled libraries.
-      "/board/": { target: backend, changeOrigin: true },
+      // Whiteboard pages (`board_link`) and their bundled libraries. The pages keep this
+      // address as their Host: their policy names the libraries' folder on it.
+      "/board/": { target: backend, changeOrigin: false },
       "/board-lib/": { target: backend, changeOrigin: true },
       // Previews of a note's HTML (`preview_page`).
-      "/preview/": { target: backend, changeOrigin: true },
+      "/preview/": { target: backend, changeOrigin: false },
     },
   },
   build: {

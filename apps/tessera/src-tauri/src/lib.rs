@@ -5,13 +5,17 @@
 //! pick the reachable endpoint (LAN vs tunnel) and reconnect in the
 //! background. See docs/PROTOCOL.md → "Tauri bridge".
 
+#[cfg(target_os = "linux")]
+mod linux_renderer;
 mod notify;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
+#[cfg(desktop)]
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tessera_client::{Client, ClientEvent, ConnectionStatus, ServerConfig};
@@ -54,6 +58,8 @@ mod start_job;
 mod update_checks;
 #[cfg(windows)]
 mod win;
+#[cfg(desktop)]
+mod window_effects;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -307,6 +313,23 @@ async fn server_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result
 async fn pause_connection(app: &AppHandle) {
     disconnect(app, &app.state::<AppState>()).await;
     app.state::<notify::Notifier>().pause();
+    // Resume may have consumed its event while disconnect was still awaiting
+    // the lifecycle gate. The completed disconnect must check again.
+    resume_connection(app);
+}
+
+#[cfg_attr(not(mobile), allow(dead_code))]
+fn resume_connection(app: &AppHandle) {
+    if !app.state::<notify::Notifier>().take_paused() {
+        return;
+    }
+    let active = app.state::<AppState>().config.lock().active.clone();
+    if let Some(id) = active {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = connect(&handle, &handle.state::<AppState>(), &id).await;
+        });
+    }
 }
 
 async fn disconnect(app: &AppHandle, state: &AppState) {
@@ -1223,7 +1246,15 @@ async fn connect_retiring(
     tauri::async_runtime::spawn(async move {
         let notifier = app2.state::<notify::Notifier>();
         loop {
-            match events.recv().await {
+            let event = events.recv().await;
+            #[cfg(target_os = "android")]
+            if notifier.background_expired()
+                && is_current_client(&app2.state::<AppState>(), &sid, &conn)
+            {
+                pause_connection(&app2).await;
+                break;
+            }
+            match event {
                 Ok(ClientEvent::Event(e)) => {
                     if !is_current_client(&app2.state::<AppState>(), &sid, &conn) {
                         break;
@@ -1443,20 +1474,6 @@ fn emit_status(app: &AppHandle, server_id: &str, s: ConnectionStatus) {
     );
 }
 
-/// WebKitGTK's DMA-BUF renderer crashes on NVIDIA + Wayland with
-/// "Error 71 (Protocol error) dispatching to Wayland display". Fall back to
-/// the shared-memory renderer there unless the user chose otherwise.
-#[cfg(target_os = "linux")]
-fn webkit_workarounds() {
-    let nvidia = std::path::Path::new("/proc/driver/nvidia/version").exists();
-    let user_set = std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_some();
-    let forced_on = std::env::var("TESSERA_WEBKIT_DMABUF").is_ok_and(|v| v == "1");
-    if nvidia && !user_set && !forced_on {
-        // SAFETY: called first thing in `run`, before any other thread exists.
-        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
-    }
-}
-
 /// Voice input: WebKitGTK ships with media capture off and no permission UI.
 /// Turn capture on and grant microphone-only requests from our own pages
 /// (camera or any other origin is denied).
@@ -1523,6 +1540,8 @@ fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 #[cfg(desktop)]
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
+        window_effects::window_effects,
+        window_effects::set_see_through,
         voice::voice_status,
         voice::voice_listen,
         voice::voice_finish,
@@ -1617,7 +1636,6 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         files::file_save,
         files::file_window_take,
         notify::notifications_open_settings,
-        notify::battery_optimization_request,
         boards::board_frame_url,
         boards::board_local_url,
         boards::preview_frame_url,
@@ -1628,7 +1646,14 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
-    webkit_workarounds();
+    linux_renderer::prepare();
+    let context = tauri::generate_context!();
+    #[cfg(desktop)]
+    let context = {
+        let mut context = context;
+        window_effects::configure(&mut context);
+        context
+    };
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(navigation_guard());
@@ -1669,6 +1694,8 @@ pub fn run() {
             // read servers.json and write its own notification-state file.
             #[cfg(desktop)]
             app.manage(profile_owner::Owner::acquire(&dir)?);
+            #[cfg(desktop)]
+            window_effects::setup(app.handle(), &dir).map_err(std::io::Error::other)?;
             let file = dir.join("servers.json");
             let config: ClientConfig = std::fs::read(&file)
                 .ok()
@@ -1689,6 +1716,7 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             if let Some(w) = app.get_webview_window("main") {
                 enable_voice_input(&w);
+                linux_renderer::watch_crashes(&w);
                 clipboard::watch_drops(&w);
             }
             if let Some(id) = active {
@@ -1706,7 +1734,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(handlers())
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running Tessera")
         .run(|app, event| match event {
             // Phones freeze the app in the background; the socket is often
@@ -1757,16 +1785,7 @@ fn window_event(app: &AppHandle, event: tauri::WindowEvent) {
             }
             notifier.foreground(true);
             notify::resumed(app);
-            if notifier.take_paused() {
-                let state = app.state::<AppState>();
-                let active = state.config.lock().active.clone();
-                if let Some(id) = active {
-                    let handle = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = connect(&handle, &handle.state::<AppState>(), &id).await;
-                    });
-                }
-            }
+            resume_connection(app);
         }
         #[cfg(mobile)]
         tauri::WindowEvent::Destroyed => notifier.activity_gone(),

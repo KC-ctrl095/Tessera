@@ -195,7 +195,7 @@ run(async () => {
   await p.click(".usage-bar .icon-btn");
   await sleep(900);
   subs = await cards();
-  check(subs[0].meters[0].value === "Started over" && /^Reset 2h ago$/.test(subs[0].meters[0].reset) && subs[0].meters[0].fill === "0%", "a window that started over since: said so, not the old share", subs[0].meters[0]);
+  check(subs[0].meters.length === 0 && /after its next reply/.test(subs[0].none), "an expired window disappears instead of keeping an empty bar", subs[0]);
   check(/after its next reply/.test(subs[1]?.none ?? ""), "signed in, nothing reported yet: when the limits come", subs[1]);
   await p.shot(`${SHOTS}/usage-limits-reset-desk-dark.png`);
   await setLimits();

@@ -87,7 +87,7 @@ export async function patchPane(
 }
 
 /** Create the session for a new-chat pane, apply its draft settings, then send. */
-export async function startChat(paneId: string, content: ContentPart[], attachments: Attachment[] = []) {
+export async function startChat(paneId: string, content: ContentPart[], attachments: Attachment[] = [], voice?: boolean) {
   const c = workspace.panes[paneId]?.content;
   const draft = c?.type === "chat" ? c.draft ?? {} : {};
   const want = paneSettings(paneId);
@@ -117,7 +117,7 @@ export async function startChat(paneId: string, content: ContentPart[], attachme
   // The tile goes to the server before the message does (a board the agent
   // shows is put beside its chat's tile, so the server must know it).
   await syncLayoutNow();
-  await sendMessage(info.id, content, "auto", attachments);
+  await sendMessage(info.id, content, "auto", attachments, voice);
 }
 
 export async function renameSession(id: string, title?: string) {

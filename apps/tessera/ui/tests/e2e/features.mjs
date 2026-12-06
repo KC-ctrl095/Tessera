@@ -268,12 +268,17 @@ run(async () => {
   await p.click(`[data-pane-id="${A}"] .goal .goal-text`);
   await sleep(200);
   check(!(await p.eval(`!!document.querySelector('[data-pane-id="${A}"] .goal-input')`)), "…and it isn't edited there");
+  // A press on the bar opens its view (batch 31); a second press puts it away again.
+  if (await p.eval(`!!document.querySelector('[data-pane-id="${A}"] .goal-view')`)) await p.click(`[data-pane-id="${A}"] .goal .goal-row`);
+  await sleep(200);
+  check(!(await p.eval(`!!document.querySelector('[data-pane-id="${A}"] .goal-view')`)), "…and its view is closed before /goal");
   await ws(p, `m.focusComposer('${A}')`);
   await p.type("/goal");
   await p.key("Enter", "Enter");
   await p.key("Enter", "Enter");
   await sleep(400);
-  check(await p.eval(`[...document.querySelectorAll('.toast')].some(t => /Ship the healthz endpoint/.test(t.textContent))`), "/goal alone shows it");
+  // Alone, /goal opens the goal's view over the chat (batch 31), with the goal in the owner's words.
+  check(await p.eval(`document.querySelector('[data-pane-id="${A}"] .goal-view .goal-view-goal')?.textContent.includes('Ship the healthz endpoint')`), "/goal alone shows it");
   await ws(p, `m.focusComposer('${A}')`);
   await p.type("/goal clear");
   await p.key("Enter", "Enter");

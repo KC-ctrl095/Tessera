@@ -184,7 +184,7 @@ exceed the app's 320 ms gesture window on a software-rendering host.
 | TEST-017 short tasks stay cheap | ✅ measured | "capital of France" end-to-end 0.5–0.9 s on local qwen (engine start + model call), no ledger/planning |
 | TEST-018 competitive benchmark | ⏸ | not started (DEC-019) |
 | TEST-019 terminal branding degrades cleanly | ✅ | `NO_COLOR`/`TERM=dumb`/`--plain`/narrow widths → plain header; render test from 0×0 to 250×70 |
-| TEST-020 skills only for real procedures | ✅ automated + live | `crates/core/tests/skills.rs` (scripted model): no skill without real work, one per turn, thin and near-duplicate ones refused, the user's own request relaxes the work and size checks, a quick chat's review is not offered the skill tools; unit tests in `skills.rs`; live below |
+| TEST-020 skills only for real procedures | ✅ automated + live | `crates/core/tests/skills.rs` (scripted model): no skill without real work, one per turn, thin and near-duplicate ones refused, the user's own request relaxes the work and size checks, a quick chat's review is not offered the skill tools, nor one of real work unless the user asked for a skill (tool output can carry outside text); unit tests in `skills.rs`; live below |
 | TEST-021 skills can be deleted in Settings | ✅ | `skills.rs` (`DeleteSkill`/`ReadSkill`: only listed skills, never a root, links not followed) and e2e `skills.mjs` (grouping, confirm, cancel, error, empty state; desktop and phone, dark and light) |
 | TEST-022 chat first, tiles when asked | ✅ live | `live_choices.rs`: 11 questions an agent could answer in chat open no tile; 4 requests for a web view, whiteboard, login or local app open one |
 

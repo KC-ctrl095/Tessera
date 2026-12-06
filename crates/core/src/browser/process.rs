@@ -360,6 +360,8 @@ where
 pub(crate) struct ExitLease {
     _profile: Option<tokio::sync::OwnedMutexGuard<()>>,
     pub done: tokio_util::sync::CancellationToken,
+    // Kept through detached reaping too. Chrome uses short Unix socket paths here.
+    scratch: Option<Scratch>,
 }
 
 impl ExitLease {
@@ -370,6 +372,7 @@ impl ExitLease {
         Self {
             _profile: profile,
             done,
+            scratch: None,
         }
     }
 }
@@ -803,18 +806,85 @@ pub(crate) fn describe_exit(status: &std::process::ExitStatus) -> String {
     }
 }
 
+/// An exclusively created private temporary folder, removed only after browser exit.
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Result<Self, String> {
+        // Chromium creates AF_UNIX sockets beneath TMPDIR (108-byte limit).
+        #[cfg(target_os = "linux")]
+        let parent = PathBuf::from("/tmp");
+        #[cfg(not(target_os = "linux"))]
+        let parent = std::env::temp_dir();
+        let path = parent.join(format!("tbr-{}", crate::util::random_token(8)));
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&path)
+            .map_err(|_| "can't create the browser's temporary folder")?;
+        Ok(Self(path))
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Start `bin` on `profile` and connect to it.
 #[cfg(any(unix, windows))]
 pub async fn launch(
     bin: &Path,
     profile: &Path,
+    downloads: &Path,
     headless: bool,
     scale: Option<f64>,
-    lease: ExitLease,
+    mut lease: ExitLease,
 ) -> Result<(Process, mpsc::UnboundedReceiver<CdpEvent>), String> {
+    let home = profile.join("tessera-home");
+    super::private_dir(&home).map_err(|_| "can't create the browser's home folder")?;
+    let scratch = Scratch::new()?;
     let mut cmd = tokio::process::Command::new(bin);
     cmd.args(args(profile, headless, scale));
-    let (mut child, (reader, writer)) = spawn_piped(&mut cmd, None)
+    cmd.env_clear()
+        .envs(crate::node::browser::browser_env(&home, &scratch.0));
+    // Visible windows are an explicit setting. Never inherit the server's
+    // credentials, provider keys or session environment in the normal private view.
+    let mut extra = Vec::new();
+    if !headless {
+        for key in [
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "XAUTHORITY",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                if key == "XAUTHORITY" {
+                    extra.push(PathBuf::from(&value));
+                }
+                cmd.env(key, value);
+            }
+        }
+    }
+    #[cfg(unix)]
+    let hook =
+        crate::node::browser::confine::plan_folders(bin, &[profile, downloads, &scratch.0], &extra)
+            .map(|plan| {
+                Box::new(move || plan.apply())
+                    as Box<dyn FnMut() -> std::io::Result<()> + Send + Sync>
+            });
+    // Windows has no folder confinement here: the downloads folder isn't needed.
+    #[cfg(windows)]
+    let hook = {
+        let _ = downloads;
+        None
+    };
+    lease.scratch = Some(scratch);
+    let (mut child, (reader, writer)) = spawn_piped(&mut cmd, hook)
         .map_err(|e| e.replace("the browser", &bin.display().to_string()))?;
     #[cfg(windows)]
     let job = match child.id().and_then(crate::platform::windows::take_job) {
@@ -873,6 +943,7 @@ pub async fn launch(
 pub async fn launch(
     _bin: &Path,
     _profile: &Path,
+    _downloads: &Path,
     _headless: bool,
     _scale: Option<f64>,
     _lease: ExitLease,
@@ -932,6 +1003,57 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn scratch_is_private_short_and_exclusively_owned() {
+        let scratch = Scratch::new().unwrap();
+        let path = scratch.0.clone();
+        #[cfg(target_os = "linux")]
+        assert!(path.to_string_lossy().len() < 80);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        std::fs::write(path.join("owned"), b"temporary browser data").unwrap();
+        drop(scratch);
+        assert!(!path.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn server_file_boundary_allows_only_explicit_browser_folders() {
+        if !crate::node::browser::file_confinement() {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let browser = home.path().join("browser");
+        let downloads = home.path().join("downloads");
+        std::fs::create_dir(&browser).unwrap();
+        std::fs::create_dir(&downloads).unwrap();
+        let secret = home.path().join("not-shared");
+        std::fs::write(&secret, b"throwaway fixture, not owner data").unwrap();
+        let bin = Path::new("/usr/bin/sh");
+        let plan =
+            crate::node::browser::confine::plan_folders(bin, &[&browser, &downloads], &[]).unwrap();
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.env_clear()
+            .envs(crate::node::browser::browser_env(&browser, &browser));
+        cmd.arg("-c")
+            .arg("if /usr/bin/cat \"$1\" >/dev/null 2>&1; then exit 20; fi; printf kept > \"$2/owned\" && printf saved > \"$3/download\"")
+            .arg("fixture")
+            .arg(&secret)
+            .arg(&browser)
+            .arg(&downloads);
+        let (mut child, pipes) =
+            spawn_piped(&mut cmd, Some(Box::new(move || plan.apply()))).unwrap();
+        drop(pipes);
+        assert!(child.wait().await.unwrap().success());
+        assert!(browser.join("owned").is_file());
+        assert!(downloads.join("download").is_file());
+    }
 
     #[test]
     fn launches_never_open_a_debugging_port() {

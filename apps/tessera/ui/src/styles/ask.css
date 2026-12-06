@@ -34,7 +34,7 @@
   background: var(--raised);
   box-shadow:
     inset 0 2px 0 var(--accent),
-    inset 0 0 0 1px var(--hairline-strong),
+    inset 0 0 0 var(--hair) var(--hairline-strong),
     0 -10px 30px -22px rgba(0, 0, 0, 0.7);
 }
 .ask-tile {
@@ -121,7 +121,7 @@
   border-radius: var(--r-sm);
   text-align: left;
   font-size: 0.86rem;
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   transition:
     background var(--t-fast),
     box-shadow var(--t-fast),
@@ -129,7 +129,7 @@
 }
 .ask-choice:hover:not(:disabled) {
   background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.55);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.55);
 }
 .ask-choice:active:not(:disabled) {
   transform: scale(0.99);
@@ -137,7 +137,7 @@
 /* Ticked (a question where several may be picked). */
 .ask-choice.on {
   background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.55);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.55);
 }
 .ask-choice.on .ask-choice-n {
   background: var(--accent);
@@ -192,7 +192,7 @@
   height: clamp(96px, 24cqh, 190px);
   border-radius: var(--r-sm);
   background: var(--sunken);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
   overflow: hidden;
   touch-action: none;
   cursor: crosshair;
@@ -200,7 +200,7 @@
 }
 .sig.active .sig-pad,
 .sig-pad:hover {
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.55);
+  box-shadow: inset 0 0 0 var(--hair) rgba(var(--accent-rgb), 0.55);
 }
 .sig-canvas {
   position: absolute;

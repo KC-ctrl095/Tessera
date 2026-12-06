@@ -391,6 +391,12 @@ wire! {
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         #[cfg_attr(feature = "ts", ts(as = "Option<std::collections::BTreeMap<String, LedgerArchive>>", optional))]
         pub archived: std::collections::BTreeMap<String, LedgerArchive>,
+        /// When the goal, the plan or anything else in it last changed (ms);
+        /// 0: not known (saved by an older server). Not part of what the
+        /// agent sees.
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<f64>", optional))]
+        pub updated_at: u64,
     }
 
     pub struct LedgerArchive {
@@ -973,12 +979,19 @@ wire! {
         pub quiet_from: u16,
         pub quiet_to: u16,
         pub sources: Vec<NotificationSourceRule>,
+        /// important (default) or inbox. Presets never promote routine updates.
+        #[cfg_attr(feature = "ts", ts(as = "Option<String>", optional))]
+        pub preset: String,
     }
 
     pub struct NotificationSourceRule {
         pub key: String,
         pub name: String,
         pub level: NotificationLevel,
+        /// None applies to the whole source. Empty kind means an agent message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        pub kind: Option<String>,
     }
 
     pub struct NotificationDelivery {
@@ -1045,6 +1058,10 @@ wire! {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(as = "Option<String>", optional))]
         pub reason: String,
+        /// requested or security, explicitly supplied by the sender. Urgent alone does not page.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<String>", optional))]
+        pub alert_reason: String,
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
         pub repeat_count: u32,
@@ -1205,6 +1222,9 @@ wire! {
         /// Cheap paged session metadata is supported. Absent on older servers.
         #[serde(default)]
         pub session_list_pages: bool,
+        /// Compact board events can be enabled with `negotiate_events`.
+        #[serde(default)]
+        pub light_events: bool,
         pub home: String,
         pub default_model: Option<ModelRef>,
         /// Speech-to-text is configured.
@@ -1472,6 +1492,10 @@ wire! {
         pub session_id: String,
         pub title: String,
         pub content: BoardContent,
+        /// Content is omitted from this metadata copy. Fetch `get_board` on demand.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        pub content_ref: bool,
         /// Bumped on every change (clients reload the tile).
         #[cfg_attr(feature = "ts", ts(type = "number"))]
         pub version: u64,
@@ -1594,6 +1618,14 @@ wire! {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         pub keep_from_agents: bool,
+        /// Archived notes remain readable, searchable and usable as bot knowledge.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        pub archived: bool,
+        /// Last opened by the owner, not by an agent. Unix milliseconds.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<f64>", optional))]
+        pub owner_opened_at: u64,
     }
 
     /// A version of a note kept from before a change (`note_history`,
@@ -1615,6 +1647,17 @@ wire! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         pub edit_session: Option<String>,
+    }
+
+    /// An owner-reviewed proposal. Full NoteInfo snapshots reject stale confirmations.
+    pub struct NoteTidyPlan {
+        pub archive: Vec<NoteInfo>,
+        pub merges: Vec<NoteTidyMerge>,
+    }
+
+    pub struct NoteTidyMerge {
+        pub from: NoteInfo,
+        pub into: NoteInfo,
     }
 
     /// A note without its content, for lists.
@@ -1642,6 +1685,14 @@ wire! {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         pub keep_from_agents: bool,
+        /// Archived notes remain readable, searchable and usable as bot knowledge.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        pub archived: bool,
+        /// Last opened by the owner, not by an agent. Unix milliseconds.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<f64>", optional))]
+        pub owner_opened_at: u64,
     }
 
     /// A picture in the notes library (`put_note_asset`). Notes refer to it
@@ -1789,12 +1840,20 @@ wire! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         pub api_cost_usd: Option<f64>,
-        /// The plan's usage limits as the provider last reported them with a
-        /// reply (ChatGPT, Claude Code), 5-hour first, then weekly; empty
-        /// until one came (absent from older servers).
+        /// The windows the provider last reported, with a reply or in
+        /// ChatGPT's passive account check. 5-hour first, then weekly.
+        /// Expired windows are omitted. Absent from older servers.
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(as = "Option<Vec<PlanLimit>>", optional))]
         pub limits: Vec<PlanLimit>,
+        /// How the plan is detected, or why a manual choice is still needed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        pub plan_note: Option<String>,
+        /// Recent detected plan changes, with UTC detection dates. No account identifiers.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+        pub plan_changes: Vec<String>,
     }
 
     /// One of a plan's usage limits, as of `updated_at`.
@@ -2074,9 +2133,10 @@ wire! {
         /// An OpenRouter key is saved for the exact OpenRouter service. Read-only.
         #[serde(default)]
         pub openrouter_key: bool,
-        /// ElevenLabs voice through OpenRouter. Empty uses `sarah`.
-        #[serde(default)]
-        pub openrouter_voice: String,
+        /// ElevenLabs voice through OpenRouter. Omit to keep the saved voice on a write.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        pub openrouter_voice: Option<String>,
         /// Recordings kept (`keep_audio`), and their total size. Read-only.
         #[serde(default)]
         pub kept: u32,
@@ -2376,6 +2436,10 @@ wire! {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(as = "Option<BrowserQuality>", optional))]
         pub quality: BrowserQuality,
+        /// Exact private-network origins agents may open without asking.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+        pub private_sites: Vec<String>,
         /// How fast this server draws pages, measured when its browser first
         /// started: sharp frames a second of a 1280×800 page at twice its
         /// resolution (60 is as fast as pages go; below ~30 is slow).
@@ -3280,6 +3344,9 @@ wire! {
     pub enum Request {
         /// → `ServerInfo`
         Hello { client: String, version: String },
+        /// → true. This connection accepts board metadata with `content_ref`.
+        /// Fetch large bodies with `get_board` only when they are shown.
+        NegotiateEvents,
         /// → `Vec<SessionInfo>`
         ListSessions { #[serde(default)] archived: bool },
         /// → `SessionListPage`. Cheap bounded metadata, not full chat details.
@@ -3432,6 +3499,12 @@ wire! {
         },
         /// → null. Removes it and its tiles.
         DeleteNote { id: String },
+        /// → Note. Archive or restore without changing content or links.
+        SetNoteArchived { id: String, archived: bool },
+        /// → NoteTidyPlan. A proposal only, with no changes.
+        PreviewNoteTidy,
+        /// → null. Confirm the proposed versions. Originals are archived, never deleted.
+        ApplyNoteTidy { plan: NoteTidyPlan },
         /// → `Note`. Older apps' "Only bots I add" / "All my bots": now the
         /// same as `set_note_agents` with `keep_from_agents: !all_bots`.
         SetNoteBots { id: String, all_bots: bool },
@@ -3555,6 +3628,10 @@ wire! {
         Send {
             session_id: String,
             content: Vec<ContentPart>,
+            /// The user is listening to this turn, not reading it.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts", ts(optional))]
+            voice: Option<bool>,
             #[serde(default = "default_delivery")] delivery: Delivery,
             /// Files of any kind. Saved where the agent can read them (text
             /// files are also inlined); private chats inline text only.
@@ -3948,7 +4025,7 @@ wire! {
         /// → NotificationPolicy. Source rules are changed separately.
         SetNotificationPolicy { policy: NotificationPolicy },
         /// → NotificationPolicy. Set a ceiling, or null to restore defaults.
-        SetNotificationSource { key: String, level: Option<NotificationLevel> },
+        SetNotificationSource { key: String, level: Option<NotificationLevel>, #[serde(default)] #[cfg_attr(feature = "ts", ts(optional))] kind: Option<String> },
         /// → UserNotification. Urgent test through the real delivery path.
         TestNotification { #[serde(default)] #[cfg_attr(feature = "ts", ts(as = "Option<f64>", optional))] delay_secs: u64 },
         /// → Vec<NotificationDelivery>. Accepted OS posts for an alert.
@@ -4143,6 +4220,10 @@ wire! {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[cfg_attr(feature = "ts", ts(optional))]
             quality: Option<BrowserQuality>,
+            /// Replace the exact-origin private-network allow list.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts", ts(optional))]
+            private_sites: Option<Vec<String>>,
         },
         /// → null. Supply only the selected file bytes (empty: cancel).
         BrowserChooseFiles {
@@ -4372,6 +4453,8 @@ wire! {
         BotUpdated { bot: Bot },
         BotRemoved { id: String },
         ProvidersChanged,
+        /// Shared voice settings changed. Contains no credentials or speech.
+        VoiceChanged { engine: String, voice: bool, route_changed: bool },
         /// The server dropped events for this connection (slow client);
         /// resynchronise open sessions with `get_session`.
         Resync,
@@ -4831,6 +4914,10 @@ fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
 impl TerminalAccess {
     pub fn is_off(&self) -> bool {
         *self == TerminalAccess::Off
@@ -5169,6 +5256,19 @@ impl Event {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn old_subscription_payload_defaults_new_plan_and_limit_metadata() {
+        let old = serde_json::json!({
+            "provider":"claude-code", "label":"Claude", "requests":0
+        });
+        let sub: super::SubscriptionInfo = serde_json::from_value(old).unwrap();
+        assert!(sub.limits.is_empty());
+        assert!(sub.plan_changes.is_empty());
+        assert!(sub.plan_note.is_none());
+        let wire = serde_json::to_value(sub).unwrap();
+        assert_eq!(wire["limits"], serde_json::json!([]));
+        assert!(wire.get("plan_changes").is_none());
+    }
+    #[test]
     fn who_can_use_it_and_secret_env_never_print_values() {
         use super::{SecretEnv, bot_allowed};
         let only = vec!["b1".to_string()];
@@ -5216,6 +5316,7 @@ mod tests {
         let msg = ClientMessage {
             id: 7,
             request: Request::Send {
+                voice: None,
                 session_id: "s1".into(),
                 content: vec![ContentPart::text("hi")],
                 delivery: Delivery::Steer,
@@ -5600,19 +5701,20 @@ mod tests {
 /// Serving a whiteboard's HTML as an isolated page: the same strict policy
 /// wherever it is shown (the apps' custom protocol, the server's own page).
 pub mod board {
-    /// No network at all: scripts, styles and images only from the page
-    /// itself, the bundled libraries and data: URLs.
-    pub const CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
-        img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'none'; \
+    /// No network at all: scripts only from the page itself and the bundled
+    /// libraries, styles only from the page, images, fonts and media only
+    /// from data: and blob: URLs.
+    pub const CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; \
+        img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; \
         worker-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'";
 
     /// The policy header for a page served from `origin`
     /// (`http://127.0.0.1:4000`). WebKit matches `'self'` against a sandboxed
-    /// frame's opaque origin, so the page's own origin is named too (or the
-    /// bundled libraries wouldn't load). Anything that isn't a plain origin
-    /// is ignored. It also sandboxes the page wherever it is opened (the UI
-    /// frames it so; opened on its own it would otherwise share its origin
-    /// with the UI's).
+    /// frame's opaque origin, so the libraries' folder on the page's own
+    /// origin is named instead (scripts load only from there). Anything that
+    /// isn't a plain origin is ignored. It also sandboxes the page wherever it
+    /// is opened (the UI frames it so; opened on its own it would otherwise
+    /// share its origin with the UI's).
     pub fn csp(origin: Option<&str>) -> String {
         format!("{}; sandbox allow-scripts", meta_csp(origin))
     }
@@ -5637,7 +5739,7 @@ pub mod board {
     /// allowed).
     fn meta_csp(origin: Option<&str>) -> String {
         match origin.filter(|o| plain_origin(o)) {
-            Some(o) => CSP.replace("'self'", &format!("'self' {o}")),
+            Some(o) => CSP.replace("'self'", &format!("{o}/board-lib/")),
             None => CSP.to_string(),
         }
     }
@@ -5681,6 +5783,7 @@ pub mod board {
         lib!("three-addons/renderers/CSS2DRenderer.js", "text/javascript"),
         lib!("three-addons/renderers/CSS3DRenderer.js", "text/javascript"),
         lib!("d3.js", "text/javascript"),
+        lib!("chart.js", "text/javascript"),
     ];
 
     /// A bundled library by its path under `/board-lib/`.
@@ -5690,36 +5793,161 @@ pub mod board {
             .map(|(_, b, m)| (*b, *m))
     }
 
+    /// How a board's page is drawn, from the query of its address:
+    /// `theme=light` (dark otherwise), `inline=1` (drawn in the chat, sized to
+    /// its content) and the app's colours (`bg=1d1b19`, hex digits only) and
+    /// text size (`fs=15`). Anything else in the query is ignored.
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct Look {
+        pub dark: bool,
+        pub inline: bool,
+        /// Colour name (one of [`COLOURS`]) and its hex digits, checked.
+        colours: Vec<(&'static str, String)>,
+        /// Text size in CSS pixels (11 to 24).
+        text_px: Option<u8>,
+    }
+
+    /// The colours a page gets as `--tessera-<name>`: the app's own, passed in
+    /// by the client so the page matches the look in use.
+    pub const COLOURS: &[&str] = &[
+        "bg", "fg", "muted", "faint", "accent", "surface", "border", "ok", "warn", "err", "info",
+    ];
+
+    impl Look {
+        pub fn new(dark: bool) -> Self {
+            Look {
+                dark,
+                ..Look::default()
+            }
+        }
+
+        pub fn from_query(query: &str) -> Self {
+            let mut look = Look::new(true);
+            for (k, v) in query.split('&').filter_map(|kv| kv.split_once('=')) {
+                match k {
+                    "theme" => look.dark = v != "light",
+                    "inline" => look.inline = v == "1",
+                    "fs" => look.text_px = v.parse().ok().filter(|n| (11..=24).contains(n)),
+                    _ => {
+                        let hex = matches!(v.len(), 3 | 4 | 6 | 8)
+                            && v.bytes().all(|b| b.is_ascii_hexdigit());
+                        if let Some(name) = COLOURS.iter().find(|c| **c == k)
+                            && hex
+                            && !look.colours.iter().any(|(n, _)| n == name)
+                        {
+                            look.colours.push((name, v.to_ascii_lowercase()));
+                        }
+                    }
+                }
+            }
+            look
+        }
+
+        fn colour(&self, name: &str) -> String {
+            if let Some((_, hex)) = self.colours.iter().find(|(n, _)| *n == name) {
+                return format!("#{hex}");
+            }
+            let (dark, light) = match name {
+                "bg" => ("#141312", "#f6f2ea"),
+                "fg" => ("#ece6dc", "#211e1a"),
+                "muted" => ("#9b948a", "#6f685f"),
+                "faint" => ("#6f6a62", "#9a948a"),
+                "accent" => ("#d4ad5e", "#9a7431"),
+                "surface" => ("#1d1b19", "#ece6da"),
+                "border" => ("#34312d", "#d9d2c5"),
+                "ok" => ("#5fb39e", "#2f8f76"),
+                "warn" => ("#e0a84f", "#b07a1f"),
+                "err" => ("#e8714c", "#c4532f"),
+                _ => ("#7aa2e3", "#3d6fc4"),
+            };
+            (if self.dark { dark } else { light }).to_string()
+        }
+    }
+
+    /// Inside an inline page: tells the chat how tall the content is, the only
+    /// message the app takes from a page (checked and capped there). Also on
+    /// load and shortly after, since browsers pause rendering work in frames
+    /// that are off screen.
+    const SIZE_REPORTER: &str = r#"<script>(()=>{const d=document.documentElement,p=parent;let last=-1,q=0;const m=()=>{q=0;const b=document.body;if(!b)return;const s=getComputedStyle(b),r=b.getBoundingClientRect(),y=scrollY;let h=Math.max(r.bottom+y,r.top+y+b.scrollHeight)+(parseFloat(s.marginBottom)||0);if(d.scrollHeight>innerHeight+1)h=Math.max(h,d.scrollHeight);h=Math.ceil(h);if(h<8||h===last)return;last=h;p.postMessage({tessera:"size",height:h},"*")};const k=()=>{if(!q)q=setTimeout(m,16)};const o=window.ResizeObserver?new ResizeObserver(k):null;o&&o.observe(d);document.addEventListener("DOMContentLoaded",()=>{o&&document.body&&o.observe(document.body);k()});addEventListener("load",()=>{last=-1;k();setTimeout(k,300);setTimeout(k,1200)});k()})()</script>"#;
+
+    /// Before anything the page runs: no peer-to-peer connections. The policy
+    /// can't stop WebRTC, and a STUN server's name is a way out through DNS.
+    /// This raises the bar only (a nested blank frame has its own copy); the
+    /// frame's size cap keeps a visual from passing for the app.
+    const NO_PEERS: &str = r#"<script>for(const k of["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel","RTCIceTransport","RTCSctpTransport"])try{Object.defineProperty(window,k,{value:void 0,writable:false,configurable:false})}catch(e){}</script>"#;
+
+    fn inline_style() -> &'static str {
+        use base64::Engine as _;
+        static STYLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        STYLE.get_or_init(|| {
+            let font = include_bytes!("../../../apps/tessera/ui/src/assets/fonts/geologica-latin-shrp-normal.woff2");
+            let font = base64::engine::general_purpose::STANDARD.encode(font);
+            let css = include_str!("../../../assets/board-lib/inline.css");
+            format!(r#"<style>@font-face{{font-family:Geologica;src:url(data:font/woff2;base64,{font}) format("woff2");font-weight:100 900;font-display:swap}}{css}</style>"#)
+        })
+    }
+
     /// The page for a board's HTML: the policy (also sent as a header, see
     /// [`csp`]), an import map for `three`, and the app's colours as CSS
     /// variables.
     pub fn document(html: &str, dark: bool, origin: Option<&str>) -> String {
+        document_with(html, &Look::new(dark), origin)
+    }
+
+    /// [`document`] drawn as `look` says: an inline page also reports its
+    /// height to the chat.
+    pub fn document_with(html: &str, look: &Look, origin: Option<&str>) -> String {
         let csp = meta_csp(origin);
-        let (bg, fg, muted, accent, surface) = if dark {
-            ("#141312", "#ece6dc", "#9b948a", "#d4ad5e", "#1d1b19")
-        } else {
-            ("#f6f2ea", "#211e1a", "#6f685f", "#9a7431", "#ece6da")
-        };
-        let head = format!(
-            r#"<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{csp}"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><script type="importmap">{{"imports":{{"three":"/board-lib/three.module.js","three/addons/":"/board-lib/three-addons/"}}}}</script><style>:root{{color-scheme:{scheme};--tessera-bg:{bg};--tessera-fg:{fg};--tessera-muted:{muted};--tessera-accent:{accent};--tessera-surface:{surface}}}html,body{{margin:0;background:var(--tessera-bg);color:var(--tessera-fg);font:15px/1.5 system-ui,sans-serif}}</style>"#,
-            scheme = if dark { "dark" } else { "light" },
-        );
-        let lower = html.to_ascii_lowercase();
-        // Put ours first so it applies before anything the page declares.
-        if let Some(i) = lower.find("<head>") {
-            let at = i + "<head>".len();
-            format!("{}{head}{}", &html[..at], &html[at..])
-        } else if let Some(i) = lower.find("<html") {
-            let at = i + lower[i..].find('>').map_or(0, |j| j + 1);
-            format!("{}<head>{head}</head>{}", &html[..at], &html[at..])
-        } else {
-            format!("<!doctype html><html><head>{head}</head><body>{html}</body></html>")
+        let mut vars: String = COLOURS
+            .iter()
+            .map(|c| format!("--tessera-{c}:{};", look.colour(c)))
+            .collect();
+        // A series palette for charts, from the theme's own colours.
+        for (i, c) in ["accent", "info", "ok", "warn", "err", "muted"]
+            .iter()
+            .enumerate()
+        {
+            vars.push_str(&format!("--tessera-c{}:var(--tessera-{c});", i + 1));
         }
+        vars.push_str(&format!("--tessera-fs:{}px", look.text_px.unwrap_or(15)));
+        let head = format!(
+            r#"<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{csp}"><meta http-equiv="x-dns-prefetch-control" content="off"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">{no_peers}<script type="importmap">{{"imports":{{"three":"/board-lib/three.module.js","three/addons/":"/board-lib/three-addons/"}}}}</script><style>:root{{color-scheme:{scheme};{vars}}}html,body{{margin:0;background:var(--tessera-bg);color:var(--tessera-fg);font:var(--tessera-fs)/1.5 system-ui,sans-serif}}</style>{inline_style}{reporter}"#,
+            scheme = if look.dark { "dark" } else { "light" },
+            inline_style = if look.inline { inline_style() } else { "" },
+            reporter = if look.inline { SIZE_REPORTER } else { "" },
+            no_peers = NO_PEERS,
+        );
+        // Write a complete trusted head before any page bytes. The HTML parser
+        // handles a fragment or a full document here (including its body attributes).
+        // Never look for an insertion point in untrusted text.
+        format!("<!doctype html><html><head>{head}</head>{html}</html>")
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn peer_connections_are_gone_before_the_page_runs() {
+            for html in [
+                "<script>void 0</script><head><title>Early script</title></head>",
+                "<!-- <head> --> <script>void 0</script>",
+                r#"<html data-label="<head>"><body><script>void 0</script></body></html>"#,
+                "<script>void 0</script>",
+                "<HTML><HEAD><SCRIPT>void 0</SCRIPT></HEAD><BODY></BODY></HTML>",
+            ] {
+                for look in [Look::new(true), Look::from_query("inline=1")] {
+                    let page = document_with(html, &look, None);
+                    let prefix = page.strip_suffix(&format!("{html}</html>")).unwrap();
+                    assert!(prefix.starts_with("<!doctype html><html><head>"));
+                    assert!(prefix.ends_with("</head>"));
+                    let policy = prefix.find("Content-Security-Policy").unwrap();
+                    let shim = prefix.find(NO_PEERS).unwrap();
+                    assert!(policy < shim);
+                    assert_eq!(prefix.find("<script>"), Some(shim));
+                }
+            }
+        }
 
         #[test]
         fn only_board_and_preview_routes_are_frame_pages() {
@@ -5754,7 +5982,10 @@ pub mod board {
                 let d = document(html, true, None);
                 let csp = d.find("Content-Security-Policy").unwrap();
                 assert!(csp < d.find("<title>").unwrap_or(usize::MAX));
-                assert!(csp < d.find("<body").unwrap(), "{d}");
+                assert!(
+                    csp < d.find(html).unwrap(),
+                    "policy precedes the page's own markup"
+                );
                 assert!(d.contains("connect-src 'none'"));
             }
             assert!(
@@ -5768,8 +5999,14 @@ pub mod board {
         #[test]
         fn the_page_names_its_own_origin() {
             let c = meta_csp(Some("http://127.0.0.1:4000"));
-            assert!(c.contains("script-src 'self' http://127.0.0.1:4000 'unsafe-inline'"));
+            assert!(c.contains("script-src http://127.0.0.1:4000/board-lib/ 'unsafe-inline'"));
             assert!(c.contains("connect-src 'none'") && c.contains("default-src 'none'"));
+            // Nothing else on that origin, and pictures only from data: and blob: URLs.
+            assert!(!c.contains("'self'"), "{c}");
+            assert!(
+                c.contains("img-src data: blob:;") && c.contains("font-src data:;"),
+                "{c}"
+            );
             let d = document("<p>x</p>", false, Some("http://127.0.0.1:4000"));
             assert!(d.contains(&format!("content=\"{c}\"")));
             for bad in [
@@ -5791,6 +6028,44 @@ pub mod board {
             assert!(h.ends_with("; sandbox allow-scripts"), "{h}");
             // Not in the page's own copy, where browsers ignore it.
             assert!(!document("<p>x</p>", true, None).contains("sandbox"));
+        }
+
+        #[test]
+        fn an_inline_page_reports_its_size_and_takes_only_plain_colours() {
+            let look =
+                Look::from_query("theme=light&inline=1&bg=fafafa&fg=111&accent=12345678&fs=16&v=3");
+            assert!(!look.dark && look.inline);
+            let d = document_with("<p>x</p>", &look, None);
+            assert!(
+                d.contains("--tessera-bg:#fafafa;") && d.contains("--tessera-fg:#111;"),
+                "{d}"
+            );
+            assert!(d.contains("--tessera-accent:#12345678;") && d.contains("--tessera-fs:16px"));
+            assert!(
+                d.contains("--tessera-c1:var(--tessera-accent)")
+                    && d.contains("color-scheme:light")
+            );
+            assert!(d.contains(r#"tessera:"size""#) && d.contains("postMessage"));
+            // A tile's page doesn't report anything.
+            assert!(!document("<p>x</p>", true, None).contains("postMessage"));
+            // Only hex digits, only known names, once each, sizes in range.
+            for q in [
+                "bg=red",
+                "bg=%23fff",
+                "bg=fff;}body{x",
+                "bg=12345",
+                "background=fff",
+                "fs=99",
+                "fs=-1",
+                "inline=true",
+            ] {
+                let l = Look::from_query(q);
+                assert_eq!(l, Look::new(true), "{q}");
+            }
+            let twice = Look::from_query("bg=000&bg=fff");
+            assert!(document_with("x", &twice, None).contains("--tessera-bg:#000;"));
+            assert!(Look::from_query("").dark && !Look::from_query("theme=light").dark);
+            assert!(lib("chart.js").is_some_and(|(b, _)| b.len() > 1000));
         }
     }
 }

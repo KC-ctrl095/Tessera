@@ -123,11 +123,21 @@ async fn a_switched_off_server_keeps_its_models_marked_offline() {
     let raw = serde_json::to_value(&p).unwrap();
     assert!(raw.get("offline").is_none(), "{raw}");
 
-    // Switched off: still listed, marked offline.
+    // Switched off: still listed, marked offline (once the few seconds
+    // between two looks at the same server have passed).
     server.abort();
     let _ = server.await;
-    let p = the_box(&e, true).await;
-    assert!(p.offline, "not answering");
+    let p = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let p = the_box(&e, true).await;
+            if p.offline {
+                return p;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("not answering");
     assert_eq!(ids(&p), [MODEL], "its models stay");
 
     // Tessera restarts while it is off: the same.
@@ -138,8 +148,10 @@ async fn a_switched_off_server_keeps_its_models_marked_offline() {
     assert!(p.offline, "still off after a restart");
     assert_eq!(ids(&p), [MODEL], "remembered across the restart");
 
-    // It comes back: looking at the models is enough, clients are told.
+    // It comes back: looking at the models is enough, clients are told
+    // (once the 10 seconds between two such looks have passed).
     let server = serve(addr).await;
+    tokio::time::sleep(Duration::from_millis(10_500)).await;
     let mut events = e.subscribe();
     let p = the_box(&e, false).await;
     assert!(p.offline, "answered from what is known, at once");

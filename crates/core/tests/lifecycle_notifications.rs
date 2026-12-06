@@ -20,6 +20,16 @@ fn notifications(events: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<Us
     out
 }
 
+async fn finished(h: &Harness) -> Vec<UserNotification> {
+    let v = h
+        .engine
+        .handle(Request::ListNotificationInbox, None)
+        .await
+        .unwrap();
+    let items: Vec<UserNotification> = serde_json::from_value(v).unwrap();
+    items.into_iter().filter(|n| n.kind == "finished").collect()
+}
+
 fn said(entries: &[Entry]) -> Vec<String> {
     entries
         .iter()
@@ -79,16 +89,50 @@ async fn long_work_with_helpers_is_finished_once_when_all_of_it_ends() {
     assert!(notifications(&mut events).is_empty());
     until_said(&h, &chat.id, "All done after the helper.").await;
     h.settle(&chat.id).await;
-    let n = notifications(&mut events);
+    assert!(
+        notifications(&mut events).is_empty(),
+        "long work is not an implicit phone alert request"
+    );
+    let n = finished(&h).await;
+    assert!(
+        n.iter()
+            .all(|n| n.level == NotificationLevel::Digest && n.quiet)
+    );
     assert_eq!(n.len(), 1, "{n:?}");
     assert_eq!(n[0].title, "Finished");
     assert!(n[0].body.ends_with("All done after the helper."), "{n:?}");
-    // A new message from the user is new work: its own notification.
+    let first_id = n[0].id;
+    // A new message is new work, still only a digest item unless an alert was asked for.
     h.send(&chat.id, "And one more thing").await;
     h.settle(&chat.id).await;
-    let n = notifications(&mut events);
-    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(
+        notifications(&mut events).is_empty(),
+        "long work is not an implicit phone alert request"
+    );
+    let n = finished(&h).await;
+    assert!(
+        n.iter()
+            .all(|n| n.level == NotificationLevel::Digest && n.quiet)
+    );
+    assert_eq!(
+        n.len(),
+        1,
+        "new work replaces the recent finished item without paging: {n:?}"
+    );
     assert_eq!(n[0].title, "Finished");
+    assert_ne!(n[0].id, first_id, "new work has its own inbox revision");
+    // A stale read of the replaced item cannot consume the new result.
+    h.engine
+        .handle(
+            Request::SeenNotifications {
+                ids: vec![first_id],
+                session_id: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!finished(&h).await[0].seen);
 }
 
 #[tokio::test]
@@ -108,7 +152,15 @@ async fn a_queued_message_is_part_of_the_same_work() {
     h.send(&chat.id, "and then the second part").await;
     until_said(&h, &chat.id, "Second part done.").await;
     h.settle(&chat.id).await;
-    let n = notifications(&mut events);
+    assert!(
+        notifications(&mut events).is_empty(),
+        "long work is not an implicit phone alert request"
+    );
+    let n = finished(&h).await;
+    assert!(
+        n.iter()
+            .all(|n| n.level == NotificationLevel::Digest && n.quiet)
+    );
     assert_eq!(n.len(), 1, "{n:?}");
     assert!(n[0].body.ends_with("Second part done."), "{n:?}");
 }

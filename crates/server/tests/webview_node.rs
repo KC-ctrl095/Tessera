@@ -130,6 +130,7 @@ async fn browse(engine: &Engine, mock: &Mock, sid: &str, args: Value) -> (bool, 
     engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: sid.into(),
                 content: vec![ContentPart::text("use the page")],
                 delivery: Delivery::Auto,

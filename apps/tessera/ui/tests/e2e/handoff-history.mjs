@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { SHOTS, SCRATCH, check, device, finish, mock, run, signIn, sleep, wsClient } from './cdp.mjs';
+import { SHOTS, SCRATCH, check, device, finish, mock, run, signIn, sleep, unfold, wsClient } from './cdp.mjs';
 run(async()=>{
   await mock('/__mock/reset');await mock('/__mock/mosaics/reset');
   const p=await device();await p.viewport(344,780,true,2);await signIn(p,'Completed handoff history');
@@ -23,6 +23,9 @@ run(async()=>{
   await p.eval(`__mod('lib/history.ts').then(m=>m.historyTo('${id}',0))`);
   await p.send('Emulation.setCPUThrottlingRate',{rate:4});
   await p.eval(`__mod('lib/workspace.ts').then(m=>m.openSession('${id}',{pane:m.workspace.focused()}))`);
+  // Finished turns are folded into one line each (batch 31): open them to reach their hand-off cards.
+  await p.waitFor(`document.querySelector('.pane.focused .turn-fold-head')`,60000);
+  await unfold(p);
   await p.waitFor(`document.querySelector('.pane.focused .bot-handoff .subagent-activity')?.textContent==='Replied'`,60000);
   const ready=await p.eval(`__mod('lib/store.ts').then(m=>Object.values(m.state.sessions['${id}'].results).filter(r=>r.details?.background).length===120)`);check(ready,'all 120 persisted handoffs are in the workload');
   if(!ready)throw Error('Handoff workload did not mount');

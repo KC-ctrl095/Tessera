@@ -10,8 +10,9 @@ use super::*;
 use crate::voice::{Failure, MAX_SPEAK_CHARS, Voice};
 use std::net::{IpAddr, SocketAddr};
 
+pub(super) const TURN_INSTRUCTION: &str = "[Voice conversation] The user is listening. For this reply only, give the essentials first in short, plain sentences. Don't read tables, lists of symbols, code, or addresses aloud. Offer details if useful.";
+
 const TRANSCRIPT_BYTES: usize = 64 * 1024;
-const ERROR_BYTES: usize = 16 * 1024;
 const SPEECH_BYTES: usize = 16 * 1024 * 1024;
 const LARGE_RESPONSE: &str = "Speech service returned a response larger than allowed.";
 const HTTPS_REQUIRED: &str = "Use HTTPS for speech services outside your local network.";
@@ -275,20 +276,18 @@ impl Inner {
             crate::util::truncate(&self.scrub_voice(message, key), 1000),
         )
     }
+}
 
-    fn voice_http_error(&self, status: u16, body: &str, key: Option<&str>) -> ApiError {
-        if matches!(status, 401 | 403) {
-            return ApiError::new(
-                ErrorCode::Provider,
-                "Speech authentication failed. Check the saved API key.",
-            );
-        }
-        // Even the shared HTTP parser can truncate a plain-text body. Redact
-        // first so a credential crossing its limit cannot leak a prefix.
-        let body = self.scrub_voice(body, key);
-        let message = crate::llm::LlmError::from_http(status, &body, None).message;
-        self.voice_provider_error(format!("speech service failed: {message}"), key)
-    }
+// A speech service can echo words or credentials in its error body. Don't read
+// that body, even to redact it. Safe status information is enough to recover.
+fn voice_http_error(status: u16) -> ApiError {
+    let message = match status {
+        401 | 403 => "Speech authentication failed. Check the saved API key.".into(),
+        402 => "The speech service needs more credit. Check your provider account.".into(),
+        429 => "The speech service is busy or has reached a usage limit. Try again shortly.".into(),
+        _ => format!("The speech service returned an error (HTTP {status})."),
+    };
+    ApiError::new(ErrorCode::Provider, message)
 }
 fn b64(bytes: &[u8]) -> String {
     use base64::Engine as _;
@@ -351,9 +350,11 @@ impl Inner {
             server_voice: v.server_voice,
             openai_key: self.openai().is_some(),
             openrouter_key: self.openrouter().is_some(),
-            openrouter_voice: openrouter_voice(&v.openrouter_voice)
-                .unwrap_or("sarah")
-                .into(),
+            openrouter_voice: Some(
+                openrouter_voice(&v.openrouter_voice)
+                    .unwrap_or("sarah")
+                    .into(),
+            ),
             kept,
             kept_bytes,
         }
@@ -362,7 +363,10 @@ impl Inner {
     /// The server can turn speech into text right now (what clients from
     /// before the engine choice look at to show their microphone).
     pub(super) fn voice_ready(&self) -> bool {
-        let v = self.config.read().voice.clone();
+        self.voice_ready_for(&self.config.read().voice.clone())
+    }
+
+    fn voice_ready_for(&self, v: &crate::config::VoiceSettings) -> bool {
         match v.engine() {
             "service" => v.enabled,
             "openai" => self.openai().is_some(),
@@ -405,7 +409,11 @@ impl Inner {
         if !server_voice.is_empty() && Voice::voice_for(&server_voice, "") != server_voice {
             return Err(bad(format!("unknown voice `{server_voice}`")));
         }
-        let openrouter_voice = openrouter_voice(config.openrouter_voice.trim())?.to_string();
+        let openrouter_voice = config
+            .openrouter_voice
+            .as_deref()
+            .map(|v| openrouter_voice(v.trim()).map(str::to_owned))
+            .transpose()?;
         if engine == "openrouter" && self.openrouter().is_none() {
             return Err(bad(
                 "Save your OpenRouter API key in Passwords & keys as OPENROUTER_API_KEY, or add the official OpenRouter service under Models.",
@@ -456,7 +464,7 @@ impl Inner {
         }
         {
             let mut c = self.config.write();
-            c.voice = crate::config::VoiceSettings {
+            let next = crate::config::VoiceSettings {
                 enabled: config.enabled,
                 provider: config.provider,
                 base_url,
@@ -466,9 +474,32 @@ impl Inner {
                 keep_audio: config.keep_audio,
                 server_model,
                 server_voice,
-                openrouter_voice,
+                openrouter_voice: openrouter_voice
+                    .unwrap_or_else(|| c.voice.openrouter_voice.clone()),
             };
-            c.save(&self.paths).map_err(internal)?;
+            let old = &c.voice;
+            let route_changed = old.engine() != next.engine()
+                || (next.engine() == "service"
+                    && (old.base_url != next.base_url
+                        || old.model != next.model
+                        || old.provider != next.provider));
+            let replace_piper = route_changed
+                || old.server_voice != next.server_voice
+                || old.language != next.language;
+            let prev = std::mem::replace(&mut c.voice, next);
+            if let Err(e) = c.save(&self.paths) {
+                c.voice = prev;
+                return Err(internal(e));
+            }
+            if replace_piper {
+                self.voice.reset_piper();
+            }
+            // Publish under the config lock so concurrent saves arrive in order.
+            let _ = self.events.send(Event::VoiceChanged {
+                engine: c.voice.engine().to_string(),
+                voice: self.voice_ready_for(&c.voice),
+                route_changed,
+            });
         }
         Ok(self.voice_config())
     }
@@ -480,8 +511,7 @@ impl Inner {
             return Err(bad(OFF));
         }
         let voice_id = Voice::voice_for(&v.server_voice, &v.language);
-        self.voice
-            .install(self.providers.http().clone(), &v.server_model, voice_id);
+        self.voice.install(&v.server_model, voice_id);
         Ok(self.voice_config())
     }
 
@@ -646,21 +676,13 @@ impl Inner {
         })?;
         let status = resp.status();
         let json_type = content_type(&resp) == "application/json";
-        let body = response_bytes(
-            resp,
-            if status.is_success() {
-                TRANSCRIPT_BYTES
-            } else {
-                ERROR_BYTES
-            },
-        )
-        .await
-        .map_err(|error| self.voice_provider_error(error, key))?;
-        let body = String::from_utf8_lossy(&body);
         if !status.is_success() {
-            return Err(self.voice_http_error(status.as_u16(), &body, key));
+            return Err(voice_http_error(status.as_u16()));
         }
-        let value = serde_json::from_str::<Value>(&body).ok();
+        let body = response_bytes(resp, TRANSCRIPT_BYTES)
+            .await
+            .map_err(|error| self.voice_provider_error(error, key))?;
+        let value = serde_json::from_slice::<Value>(&body).ok();
         let text = value
             .as_ref()
             .filter(|v| v.get("error").is_none())
@@ -687,7 +709,10 @@ impl Inner {
         if text.trim().is_empty() {
             return Err(bad("nothing to say"));
         }
-        let v = self.config.read().voice.clone();
+        let (v, generation) = {
+            let config = self.config.read();
+            (config.voice.clone(), self.voice.piper_generation())
+        };
         match speak_route(v.engine(), engine).map_err(bad)? {
             Route::OpenAi => {
                 let (base, key) = self.openai().ok_or_else(|| {
@@ -709,7 +734,11 @@ impl Inner {
             }
             _ => {
                 let voice_id = Voice::voice_for(&v.server_voice, &v.language);
-                let wav = self.voice.speak(text, voice_id).await.map_err(failure)?;
+                let wav = self
+                    .voice
+                    .speak_at(text, voice_id, generation)
+                    .await
+                    .map_err(failure)?;
                 let ms = crate::voice::wav::info(&wav)
                     .map_or(0, |i| (i.seconds() * 1000.0).round() as u64);
                 Ok(SpeechAudio {
@@ -749,23 +778,12 @@ impl Inner {
             })?;
         let status = resp.status();
         let mime = content_type(&resp);
-        let body = response_bytes(
-            resp,
-            if status.is_success() {
-                SPEECH_BYTES
-            } else {
-                ERROR_BYTES
-            },
-        )
-        .await
-        .map_err(|error| self.voice_provider_error(error, Some(key)))?;
         if !status.is_success() {
-            return Err(self.voice_http_error(
-                status.as_u16(),
-                &String::from_utf8_lossy(&body),
-                Some(key),
-            ));
+            return Err(voice_http_error(status.as_u16()));
         }
+        let body = response_bytes(resp, SPEECH_BYTES)
+            .await
+            .map_err(|error| self.voice_provider_error(error, Some(key)))?;
         let audio_shape = match mime.as_str() {
             "audio/mpeg" | "audio/mp3" => {
                 body.starts_with(b"ID3")

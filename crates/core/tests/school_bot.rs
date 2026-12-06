@@ -348,6 +348,7 @@ async fn a_study_bot_remembers_reads_its_knowledge_and_keeps_to_its_own_conversa
     let _: Value = call(
         &h,
         Request::Send {
+            voice: None,
             session_id: s2.id.clone(),
             content: vec![ContentPart::text("here are my lecture notes")],
             delivery: Delivery::Auto,

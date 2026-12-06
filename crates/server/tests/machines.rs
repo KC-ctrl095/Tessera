@@ -192,6 +192,7 @@ async fn send(engine: &Engine, sid: &str, text: &str) {
     engine
         .handle(
             Request::Send {
+                voice: None,
                 session_id: sid.into(),
                 content: vec![ContentPart::text(text)],
                 delivery: Delivery::Auto,

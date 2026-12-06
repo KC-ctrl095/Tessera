@@ -167,6 +167,12 @@ CREATE TABLE IF NOT EXISTS notes (
     data        TEXT NOT NULL
 );
 
+-- Cover the rename preflight without opening note bodies. An older server's
+-- row has no target hint and counts against the scan budget conservatively.
+CREATE INDEX IF NOT EXISTS notes_rename_meta ON notes(
+    id, json_extract(data, '$.title'), octet_length(data), json_extract(data, '$._link_names')
+);
+
 -- Versions of a note kept from before a change (its history).
 CREATE TABLE IF NOT EXISTS note_versions (
     note_id     TEXT NOT NULL,
@@ -254,6 +260,36 @@ fn read_note(data: &str) -> Option<tessera_proto::Note> {
     let mut n: tessera_proto::Note = serde_json::from_str(data).ok()?;
     n.all_bots = !n.keep_from_agents;
     Some(n)
+}
+
+/// A small, storage-only hint. A missing hint means “possibly matches”, never
+/// “no links”. Splitting on each opener keeps even malformed Markdown linear.
+fn encode_note(note: &tessera_proto::Note) -> Result<String> {
+    #[derive(serde::Serialize)]
+    struct Stored<'a> {
+        #[serde(flatten)]
+        note: &'a tessera_proto::Note,
+        _link_names: String,
+    }
+    let mut names = String::from("\n");
+    for part in note.content.split("[[").skip(1) {
+        let Some((inner, _)) = part.split_once("]]") else {
+            continue;
+        };
+        let name = inner.split(['#', '|']).next().unwrap_or("").trim();
+        if name.is_empty() || name.contains(['[', ']', '\n']) {
+            continue;
+        }
+        if names.len() + name.len() > 1024 {
+            return Ok(serde_json::to_string(note)?);
+        }
+        names.push_str(&name.to_lowercase());
+        names.push('\n');
+    }
+    Ok(serde_json::to_string(&Stored {
+        note,
+        _link_names: names,
+    })?)
 }
 
 /// The SQL for a usage row's day (`YYYY-MM-DD`): in the device's time zone
@@ -346,6 +382,10 @@ impl Attempt {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionInternal {
+    /// Live turn’s initiating human entry and whether it was spoken. Never persisted.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub turn_human: Option<(u64, bool)>,
     /// Monotonic engine state snapshot, including the helper allowance.
     pub revision: u64,
     /// Frozen system prompt; rebuilt only at compaction so provider prompt
@@ -494,6 +534,17 @@ pub struct Store {
     private_notes: Mutex<Connection>,
     /// Histories read lately, parsed (locked after `conn`, never before).
     histories: Mutex<Histories>,
+    #[cfg(test)]
+    pub(crate) request_reads: RequestReads,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct RequestReads {
+    pub version_probes: std::sync::atomic::AtomicUsize,
+    pub history_loads: std::sync::atomic::AtomicUsize,
+    pub session_reads: std::sync::atomic::AtomicUsize,
+    pub session_bytes: std::sync::atomic::AtomicUsize,
 }
 
 /// What the parsed histories kept in memory may add up to (their stored
@@ -721,6 +772,11 @@ impl Store {
         Self::init(conn)
     }
 
+    #[cfg(test)]
+    pub(crate) fn on_busy_for_test(&self, f: fn(i32) -> bool) {
+        self.conn.lock().busy_handler(Some(f)).unwrap();
+    }
+
     pub fn in_memory() -> Result<Self> {
         store_call!(Self::in_memory());
         Self::init(Connection::open_in_memory()?)
@@ -910,6 +966,8 @@ impl Store {
             private: Mutex::new(Default::default()),
             private_notes: Mutex::new(notify::private_notes()?),
             histories: Mutex::new(Default::default()),
+            #[cfg(test)]
+            request_reads: Default::default(),
         };
         // Whatever was pending when the last process stopped.
         store.index_pending(&store.conn.lock())?;
@@ -1034,8 +1092,10 @@ impl Store {
         }
         let info_json = serde_json::to_string(&info)?;
         let state_json = serde_json::to_string(internal)?;
-        let conn = self.conn.lock();
-        let tx = conn.unchecked_transaction()?;
+        let mut conn = self.conn.lock();
+        // Wait for the writer before reading the revision. SQLite cannot safely
+        // retry upgrading a read snapshot to a write transaction in WAL mode.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let old: Option<u64> = tx
             .query_row(
                 "SELECT revision FROM session_state WHERE id = ?1",
@@ -1081,6 +1141,16 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            self.request_reads.session_reads.fetch_add(1, Relaxed);
+            if let Some((info, state, _)) = &row {
+                self.request_reads
+                    .session_bytes
+                    .fetch_add(info.len() + state.len(), Relaxed);
+            }
+        }
         row.map(|(i, s, revision)| {
             let mut state: SessionInternal = serde_json::from_str(&s).unwrap_or_default();
             state.revision = revision;
@@ -1089,6 +1159,28 @@ impl Store {
             Ok((info, state))
         })
         .transpose()
+    }
+
+    /// Latest title only, for attributing a message from another chat.
+    /// Do not join or deserialize the source chat's internal state.
+    pub(crate) fn session_title(&self, id: &str) -> Result<Option<String>> {
+        store_call!(self.session_title(id));
+        if let Some(p) = self.private.lock().get(id) {
+            return Ok(p.info.as_ref().map(|(info, _)| info.title.clone()));
+        }
+        let conn = self.conn.lock();
+        let title: Option<String> = conn
+            .prepare_cached("SELECT json_extract(info, '$.title') FROM sessions WHERE id = ?1")?
+            .query_row([id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        #[cfg(test)]
+        if let Some(title) = &title {
+            self.request_reads
+                .session_bytes
+                .fetch_add(title.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(title)
     }
 
     /// The sessions whose `parent_id` is `parent` (subagents, forks).
@@ -1593,6 +1685,10 @@ impl Store {
         store_call!(self.replace_entry(session_id, entry));
         if let Some(p) = self.private.lock().get_mut(session_id) {
             if let Some(e) = p.entries.iter_mut().find(|e| e.seq == entry.seq) {
+                p.history_revision = p
+                    .history_revision
+                    .checked_add(1)
+                    .ok_or_else(|| anyhow!("history revision exhausted"))?;
                 *e = entry.clone();
             }
             return Ok(());
@@ -1625,6 +1721,12 @@ impl Store {
                 params![id, text],
             )?;
         }
+        // A dropped entries_changed event must still be repaired by an
+        // incremental snapshot, even when no new seq has been appended.
+        tx.execute(
+            "INSERT INTO session_history_revisions(session_id, revision) VALUES (?1, 1) ON CONFLICT(session_id) DO UPDATE SET revision = revision + 1",
+            [session_id],
+        )?;
         tx.commit()?;
         self.histories.lock().forget(session_id);
         conn.execute_batch("PRAGMA secure_delete = OFF")?;
@@ -2117,15 +2219,79 @@ impl Store {
         self.conn.lock().execute(
             "INSERT INTO notes(id, updated_at, data) VALUES (?1, ?2, ?3) \
              ON CONFLICT(id) DO UPDATE SET updated_at = ?2, data = ?3",
-            params![
-                note.id,
-                note.updated_at as i64,
-                serde_json::to_string(note)?
-            ],
+            params![note.id, note.updated_at as i64, encode_note(note)?],
         )?;
         Ok(())
     }
 
+    /// None means leave all links as written. Read the covering index only,
+    /// before fetching even one referring note. Include archived notes too.
+    pub(crate) fn rename_candidates(
+        &self,
+        id: &str,
+        old: &str,
+        new: &str,
+        submitted_bytes: usize,
+    ) -> Result<Option<Vec<String>>> {
+        store_call!(self.rename_candidates(id, old, new, submitted_bytes));
+        let old = old.trim().to_lowercase();
+        let new = new.trim().to_lowercase();
+        let key = format!("\n{old}\n");
+        let mut bytes = submitted_bytes;
+        let mut candidates = Vec::new();
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT id, json_extract(data,'$.title'), octet_length(data), coalesce(instr(json_extract(data,'$._link_names'), ?1), 1) FROM notes INDEXED BY notes_rename_meta")?;
+        let mut rows = stmt.query([key])?;
+        while let Some(r) = rows.next()? {
+            let other: String = r.get(0)?;
+            // A name that is itself an id already resolves by id, not title.
+            if other == old || other == new {
+                return Ok(None);
+            }
+            if other == id {
+                continue;
+            }
+            let title = r.get::<_, String>(1)?.trim().to_lowercase();
+            if title == old || title == new {
+                return Ok(None);
+            }
+            if r.get::<_, i64>(3)? != 0 {
+                bytes += r.get::<_, usize>(2)?;
+                if bytes > 8 << 20 || candidates.len() >= 500 {
+                    return Ok(None);
+                }
+                candidates.push(other);
+            }
+        }
+        Ok(Some(candidates))
+    }
+
+    pub fn put_notes(&self, notes: &[tessera_proto::Note]) -> Result<()> {
+        self.put_notes_with_history(notes, &[], 0, 0)
+    }
+
+    pub(crate) fn put_notes_with_history(
+        &self,
+        notes: &[tessera_proto::Note],
+        history: &[(String, tessera_proto::NoteVersion)],
+        max: usize,
+        max_bytes: usize,
+    ) -> Result<()> {
+        store_call!(self.put_notes_with_history(notes, history, max, max_bytes));
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        for (id, v) in history {
+            Self::write_note_version(&tx, id, v, max, max_bytes)?;
+        }
+        for note in notes {
+            tx.execute(
+                "UPDATE notes SET updated_at = ?2, data = ?3 WHERE id = ?1",
+                params![note.id, note.updated_at as i64, encode_note(note)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn delete_note(&self, id: &str) -> Result<bool> {
         store_call!(self.delete_note(id));
         let conn = self.conn.lock();
@@ -2143,7 +2309,16 @@ impl Store {
         max_bytes: usize,
     ) -> Result<()> {
         store_call!(self.put_note_version(note_id, v, max, max_bytes));
-        let conn = self.conn.lock();
+        Self::write_note_version(&self.conn.lock(), note_id, v, max, max_bytes)
+    }
+
+    fn write_note_version(
+        conn: &Connection,
+        note_id: &str,
+        v: &tessera_proto::NoteVersion,
+        max: usize,
+        max_bytes: usize,
+    ) -> Result<()> {
         conn.execute(
             "INSERT OR REPLACE INTO note_versions(note_id, version, size, data) VALUES (?1, ?2, ?3, ?4)",
             params![
@@ -2853,6 +3028,7 @@ mod tests {
                     used: 1,
                     calls: Default::default(),
                     soft_deadline_ms: None,
+                    warning: Default::default(),
                     wrapped: false,
                     closed: false,
                 }),
@@ -3001,6 +3177,39 @@ mod tests {
             .put_session(&info("rewind"), &SessionInternal::default())
             .unwrap();
         assert_eq!(store.history_revision("rewind").unwrap(), 1);
+    }
+
+    #[test]
+    fn rewritten_history_advances_the_snapshot_revision() {
+        for private in [false, true] {
+            let store = Store::in_memory().unwrap();
+            let mut session = info("rewrite");
+            session.private = private;
+            store
+                .put_session(&session, &SessionInternal::default())
+                .unwrap();
+            let mut entry = store
+                .append(
+                    "rewrite",
+                    EntryBody::User {
+                        content: vec![ContentPart::text("Before")],
+                        author: None,
+                    },
+                )
+                .unwrap();
+            let before = store.history_revision("rewrite").unwrap();
+            entry.body = EntryBody::User {
+                content: vec![ContentPart::text("After")],
+                author: None,
+            };
+            store.replace_entry("rewrite", &entry).unwrap();
+            assert_eq!(store.history_revision("rewrite").unwrap(), before + 1);
+            assert!(store.entries("rewrite", entry.seq).unwrap().is_empty());
+            assert_eq!(
+                store.entry("rewrite", entry.seq).unwrap().unwrap().body,
+                entry.body
+            );
+        }
     }
 
     #[test]

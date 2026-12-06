@@ -82,6 +82,7 @@ fn dump(entries: &[Entry]) {
 async fn send(e: &Engine, id: &str, text: &str) {
     e.handle(
         Request::Send {
+            voice: None,
             session_id: id.into(),
             content: vec![ContentPart::text(text)],
             delivery: Delivery::Auto,

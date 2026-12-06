@@ -28,7 +28,7 @@
   background: var(--overlay, var(--raised));
   box-shadow:
     inset 0 2px 0 var(--accent),
-    0 0 0 1px var(--hairline-strong),
+    0 0 0 var(--hair) var(--hairline-strong),
     var(--shadow-pop);
   pointer-events: auto;
   transition: transform 260ms var(--ease-out);

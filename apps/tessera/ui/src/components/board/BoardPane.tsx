@@ -17,7 +17,7 @@ import {
   shownBy,
 } from "../../lib/boards";
 import { dismissHint, hintSeen, resolvedTheme } from "../../lib/prefs";
-import { botById, state } from "../../lib/store";
+import { botById, ensureBoardContent, state } from "../../lib/store";
 import { setDrawerOpen, toast } from "../../lib/ui";
 import { base64Blob, copyText, touchUi } from "../../lib/util";
 import { closePane, focusPane, openSession, workspace } from "../../lib/workspace";
@@ -44,6 +44,10 @@ export function BoardPane(props: { paneId: string }) {
   };
   const board = (): Whiteboard | undefined => state.boards[boardId()];
   const [tick, setTick] = createSignal(0);
+  createEffect(() => {
+    const b = board();
+    if (pane.visible() && b?.content_ref && b.content.type !== "html") void ensureBoardContent(b.id).catch(() => {});
+  });
 
   // Phones show one tile at a time: say so when the agent just put this up elsewhere.
   onMount(() => {

@@ -26,8 +26,9 @@ const PLANS: { match: RegExp; plans: { name: string; usd: number }[] }[] = [
     match: /claude|anthropic/i,
     plans: [
       { name: "Pro", usd: 20 },
-      { name: "Max 5×", usd: 100 },
-      { name: "Max 20×", usd: 200 },
+      { name: "Max", usd: 100 },
+      { name: "Ultra", usd: 200 },
+      { name: "Team", usd: 30 },
     ],
   },
 ];
@@ -99,7 +100,7 @@ export function SubscriptionCard(props: { sub: SubscriptionInfo; planCost: numbe
           <div class="setting-title">{props.sub.label}</div>
           <Show when={props.plans || set()}>
             <div class="setting-help">
-              <Show when={set()} fallback="Which plan do you pay for?">
+              <Show when={set()} fallback={props.sub.plan ?? "Which plan do you pay for?"}>
                 {props.sub.plan ? `${props.sub.plan} · ` : ""}
                 {perMonth(props.sub.monthly_usd!)}
               </Show>
@@ -113,6 +114,8 @@ export function SubscriptionCard(props: { sub: SubscriptionInfo; planCost: numbe
         </Show>
       </div>
 
+      <Show when={props.sub.plan_note}><p class="setting-help usage-plan-note">{props.sub.plan_note}</p></Show>
+      <For each={props.sub.plan_changes ?? []}>{(change) => <p class="setting-help usage-plan-change" role="note">{change}</p>}</For>
       <PlanLimits limits={props.sub.limits} now={props.now} />
 
       <Show when={props.plans && (!set() || editing())}>
@@ -234,7 +237,7 @@ export function NoSubscriptions() {
             <button type="button" class="link-btn" onClick={() => setSettingsTab("models")}>
               Models
             </button>
-            , or use your Claude Pro or Max plan through Claude Code, and this page shows its 5-hour and weekly limits and compares the plan with what the same use would cost per token.
+            , or use your Claude Pro, Max or Ultra plan through Claude Code, and this page shows its reported limits and compares the plan with what the same use would cost per token.
           </div>
         </div>
       </div>

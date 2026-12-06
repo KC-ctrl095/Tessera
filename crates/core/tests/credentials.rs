@@ -901,6 +901,7 @@ id = "opus"
         })
         .await;
         call(Request::Send {
+            voice: None,
             session_id: s.id.clone(),
             content: vec![ContentPart::text(format!("tessera bash {cmd}"))],
             delivery: Delivery::Auto,

@@ -30,6 +30,22 @@ const pinchIn = async (p, cx, cy) => {
   await sleep(400);
 };
 const shown = (p, sel) => p.eval(`!!document.querySelector(${JSON.stringify(sel)})`);
+/** Controls in the tiles whose centre another element takes (a hit area reaching too far, say). */
+const OWN_TAPS = `(() => {
+  const out = [];
+  for (const e of document.querySelectorAll('.pane :is(button, [role=button], a[href], textarea, input)')) {
+    const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (r.width < 4 || r.height < 4 || r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) continue;
+    const cs = getComputedStyle(e);
+    if (cs.visibility === 'hidden' || cs.pointerEvents === 'none' || e.closest('[inert], [aria-hidden="true"]')) continue;
+    // Scrolled under the tile's header or composer: not on screen to tap.
+    const view = e.closest('.transcript, .suggestions')?.getBoundingClientRect();
+    if (view && (y < view.top || y > view.bottom || x < view.left || x > view.right)) continue;
+    const h = document.elementFromPoint(x, y);
+    if (h && !e.contains(h) && !h.closest('.toast, .tooltip, .popover, .jump-latest')) out.push({ el: String(e.className || e.tagName).slice(0, 40), label: (e.getAttribute('aria-label') || e.textContent || '').trim().slice(0, 30), hit: String(h.className || h.tagName).slice(0, 40) });
+  }
+  return out;
+})()`;
 const setup = async (p) => {
   await ws(p, `m.openSession('ses_7d3a91e5c4b2', { pane: m.workspace.focused() })`);
   await sleep(400);
@@ -51,6 +67,64 @@ run(async () => {
   await signIn(phone, "Phone");
   await setup(phone);
   const active = () => ws(phone, `return m.workspace.active()`);
+
+  // ── the phone's tile header: one slim line on the stone, whole-finger buttons ──
+  console.log("— phone look");
+  await phone.eval(`document.querySelectorAll('.toast-x').forEach((x) => x.click())`);
+  const look = await phone.eval(`(() => {
+    const pane = document.querySelector('.pane.focused');
+    const head = pane.querySelector('.pane-head'), H = head.getBoundingClientRect();
+    const px = (v) => parseFloat(v);
+    const btns = [...head.querySelectorAll('.icon-btn')].filter((b) => b.getClientRects().length).map((b) => { const r = b.getBoundingClientRect(); return { w: r.width, h: r.height, t: r.top, b: r.bottom, l: r.left, r: r.right }; });
+    const title = pane.querySelector('.pane-head .title-btn'), T = title?.getBoundingClientRect();
+    const tcs = title && getComputedStyle(title);
+    return {
+      h: H.height, head: { t: H.top, b: H.bottom, l: H.left, r: H.right }, btns,
+      title: title ? { fs: px(tcs.fontSize), h: T.height, lh: px(tcs.lineHeight) || px(tcs.fontSize) * 1.4 } : null,
+    };
+  })()`);
+  check(look.h >= 44 && look.h <= 60, "the phone's tile header is one slim line", look);
+  check(look.btns.length >= 3 && look.btns.every((b) => b.w >= 44 && b.h >= 44 && b.t >= look.head.t - 0.5 && b.b <= look.head.b + 0.5 && b.l >= look.head.l - 0.5 && b.r <= look.head.r + 0.5), "…its buttons keep 44 px targets inside it", look.btns);
+  check(look.title && look.title.fs >= 12 && look.title.h <= 44, "…and its title reads in one line", look.title);
+  // The first row starts below the header when scrolled to the top.
+  const under = await phone.eval(`(() => {
+    const pane = document.querySelector('.pane.focused');
+    const H = pane.querySelector('.pane-head').getBoundingClientRect(), W = pane.querySelector('.transcript-wrap').getBoundingClientRect();
+    const pad = parseFloat(getComputedStyle(pane.querySelector('.transcript-inner')).paddingTop);
+    return { head: [H.top, H.bottom], wrap: W.top, first: W.top + pad };
+  })()`);
+  check(under.wrap >= under.head[1] - 0.5 && under.first >= under.head[1] + 8, "the chat's first row starts below the header", under);
+  // Text in a narrow tile: answers are plain text on the tile with room at both sides, your messages
+  // have corners that suit several lines, inline code is in one piece on the text's centre line.
+  const bub = await phone.eval(`(() => {
+    const pane = document.querySelector('.pane.focused');
+    const card = pane.querySelector('.transcript-inner .msg-assistant'), cs = getComputedStyle(card);
+    const P = pane.getBoundingClientRect(), C = card.getBoundingClientRect();
+    const user = pane.querySelector('.msg-user .bubble');
+    const chips = [...pane.querySelectorAll('.msg-assistant :not(pre) > code')].filter((c) => c.getClientRects().length).map((c) => {
+      const rs = c.getClientRects(), r = rs[0];
+      const n = c.previousSibling;
+      let off = null;
+      if (n && n.nodeType === 3 && n.textContent.trim()) {
+        const g = document.createRange();
+        g.selectNodeContents(n);
+        const ts = [...g.getClientRects()], t = ts[ts.length - 1];
+        if (t && Math.abs(t.bottom - r.bottom) < 8) off = r.top + r.height / 2 - (t.top + t.height / 2);
+      }
+      return { text: c.textContent.slice(0, 24), n: rs.length, w: r.width, all: [...rs].reduce((s, x) => s + x.width, 0), h: r.height, off, line: parseFloat(getComputedStyle(c.parentElement).lineHeight) };
+    });
+    return { bg: cs.backgroundColor, left: C.left - P.left, right: P.right - C.right, user: user ? parseFloat(getComputedStyle(user).borderTopLeftRadius) : null, chips };
+  })()`);
+  check(bub.bg === "rgba(0, 0, 0, 0)" && bub.left >= 14 && bub.right >= 14, "answers on a phone: plain text on the tile, with room at both sides", bub);
+  check(bub.user !== null && bub.user <= 18, "…your messages' corners suit several lines", bub.user);
+  // Short chips (the whole chip, not just its first line) never break inside.
+  const short = bub.chips.filter((c) => c.all < 200);
+  check(short.length >= 2 && short.every((c) => c.n === 1), "…short inline code stays in one piece", short);
+  const near = bub.chips.filter((c) => c.off !== null);
+  check(near.length >= 1 && near.every((c) => Math.abs(c.off) <= 1 && c.h <= c.line), "…on the text's centre line, within its line", near);
+  // Whole-finger hit areas never take a neighbour's tap: every visible control's centre is its own.
+  const ownTaps = await phone.eval(OWN_TAPS);
+  check(ownTaps.length === 0, "every control in the chat takes the tap at its own centre", ownTaps);
 
   // ── all mosaics, from the drawer ──
   console.log("— phone");
@@ -159,6 +233,29 @@ run(async () => {
   check(kind === "note", "a note tile is made and brought on screen", kind);
   check(await phone.eval(`(() => { const e = document.querySelector('[data-pane-id="${cur}"]'); const r = e.getBoundingClientRect(); return r.left >= -1 && r.right <= innerWidth + 1; })()`), "…in view");
   await phone.shot(`${SHOTS}/note-tile-phone.png`);
+  // Settings, full screen: square to the screen, solid (nothing of the tile shows through), and every
+  // row of a group a whole finger to tap.
+  await phone.eval(`__mod('lib/ui.ts').then(u => u.openSettings())`);
+  await phone.waitFor(`document.querySelector('.settings-layout .settings-tab')`, 20000);
+  await phone.waitFor(`document.querySelector('.modal.settings').getAnimations().every((a) => a.playState === 'finished')`, 4000).catch(() => {});
+  const sheet = await phone.eval(`(() => {
+    const m = document.querySelector('.modal.settings'), cs = getComputedStyle(m), r = m.getBoundingClientRect();
+    const rows = [...document.querySelectorAll('.settings-group-rows .settings-tab')].map((e) => e.getBoundingClientRect().height);
+    const alpha = (c) => { const v = c.match(/[\\d.]+/g) || []; return v.length > 3 ? Number(v[3]) : 1; };
+    return { full: r.left === 0 && r.top === 0 && r.width === innerWidth && r.height === innerHeight, radius: cs.borderTopLeftRadius, blur: cs.backdropFilter, bg: cs.backgroundColor, opaque: alpha(cs.backgroundColor) === 1, rows };
+  })()`);
+  check(sheet.full && sheet.radius === "0px", "Settings fills the phone's screen with square corners", sheet);
+  check(sheet.blur === "none" && sheet.opaque, "…solid, nothing of the tile behind shows through", sheet);
+  check(sheet.rows.length >= 6 && sheet.rows.every((h) => h >= 44), "…every row a whole finger to tap", sheet.rows);
+  await phone.shot(`${SHOTS}/settings-phone.png`);
+  await phone.eval(`history.back()`);
+  await sleep(400);
+  // …and on a new chat, whose suggestions sit in one scrolling row: each takes its own tap.
+  await ws(phone, `m.newChat({ newPane: false })`);
+  await sleep(700);
+  const freshTaps = await phone.eval(OWN_TAPS);
+  const chips = await phone.eval(`document.querySelectorAll('.pane.focused .suggestion').length`);
+  check(chips >= 2 && freshTaps.length === 0, "a new chat's suggestions and buttons each take their own tap", { chips, freshTaps });
   console.log("phone errors:", phone.errors);
   check(!phone.errors.length, "no page errors (phone)");
   await phone.close();

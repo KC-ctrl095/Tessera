@@ -33,7 +33,7 @@ jobs:
     name: The tag matches Cargo.toml
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.TAG }}
       - name: Compare
@@ -44,7 +44,7 @@ jobs:
             echo "::error::The tag $TAG doesn't match version $version in Cargo.toml"
             exit 1
           fi
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - run: node scripts/release-links.mjs --check
@@ -66,7 +66,7 @@ jobs:
     # installer builds from source where there is no ready-made build).
     continue-on-error: ${{ matrix.optional == true }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.TAG }}
       - name: Rust
@@ -75,13 +75,13 @@ jobs:
           rustup default stable
       - name: Zig (builds for an older glibc, and for aarch64)
         if: runner.os == 'Linux'
-        uses: mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.13.0
       - name: cargo-zigbuild
         if: runner.os == 'Linux'
         run: cargo install cargo-zigbuild --locked
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - name: Interface for the embedded browser app
@@ -108,7 +108,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/tessera" pkg/
           for f in LICENSE NOTICE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt; do if [ -f "$f" ]; then cp "$f" pkg/; fi; done
           (cd pkg && tar -czf "../tessera-${{ matrix.asset }}.tar.gz" *)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tessera-${{ matrix.asset }}
           path: tessera-${{ matrix.asset }}.tar.gz
@@ -121,7 +121,7 @@ jobs:
     # (it needs WebKitGTK 4.1 there; the installer checks and offers it).
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.TAG }}
       - name: System libraries
@@ -132,7 +132,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - name: Interface
@@ -153,7 +153,7 @@ jobs:
           cp apps/tessera/src-tauri/icons/32x32.png pkg/icons/32x32.png
           for f in LICENSE NOTICE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt; do if [ -f "$f" ]; then cp "$f" pkg/; fi; done
           (cd pkg && tar -czf ../tessera-desktop-linux-x86_64.tar.gz *)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tessera-desktop-linux-x86_64
           path: tessera-desktop-linux-x86_64.tar.gz
@@ -164,14 +164,14 @@ jobs:
     needs: check
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.TAG }}
       - name: Rust
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - name: Server, helpers and complete desktop installer
@@ -187,7 +187,7 @@ jobs:
           foreach ($f in 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.txt') { if (Test-Path $f) { Copy-Item $f pkg/ } }
           Compress-Archive -Path pkg/* -DestinationPath tessera-windows-x86_64.zip
           Copy-Item out/tessera-desktop-windows-x86_64-setup.exe .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tessera-windows-x86_64
           path: |
@@ -202,7 +202,7 @@ jobs:
     outputs:
       signed: ${{ steps.key.outputs.signed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.TAG }}
       - name: The public release signing identity
@@ -219,19 +219,16 @@ jobs:
             exit 0
           fi
           echo signed=true >> "$GITHUB_OUTPUT"
-          umask 077
-          printf '%s' "$KEY" | base64 --decode > "$RUNNER_TEMP/tessera-release.jks"
-          printf '%s' "$PASSWORD" > "$RUNNER_TEMP/tessera-release.pass"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: steps.key.outputs.signed == 'true'
         with:
           node-version: 22
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         if: steps.key.outputs.signed == 'true'
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         if: steps.key.outputs.signed == 'true'
       - name: Android SDK and Rust
         if: steps.key.outputs.signed == 'true'
@@ -250,22 +247,35 @@ jobs:
           mv gen/android "$RUNNER_TEMP/android-custom"
           cargo tauri android init --ci
           cp -a "$RUNNER_TEMP/android-custom/." gen/android/
-      - name: Build with vendor patch guards and sign for release
+      - name: Build with vendor patch guards
         if: steps.key.outputs.signed == 'true'
         env:
           RUST_MIN_STACK: '134217728'
-          TESSERA_ANDROID_PUBLIC_RELEASE: '1'
+          TESSERA_ANDROID_DEFER_SIGN: '1'
           TESSERA_ANDROID_BUILD: ${{ runner.temp }}/android-build
+        run: sh scripts/android.sh release aarch64
+      - name: Sign for release
+        if: steps.key.outputs.signed == 'true'
+        env:
+          TESSERA_ANDROID_PUBLIC_RELEASE: '1'
           TESSERA_KEYSTORE: ${{ runner.temp }}/tessera-release.jks
           TESSERA_KEYSTORE_PASS_FILE: ${{ runner.temp }}/tessera-release.pass
           TESSERA_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          sh scripts/android.sh release aarch64
-          cp out/tessera-universal-release-aarch64.apk tessera-android-arm64.apk
+          umask 077
+          trap 'rm -f "$TESSERA_KEYSTORE" "$TESSERA_KEYSTORE_PASS_FILE"' EXIT
+          printf '%s' "$KEY" | base64 --decode > "$TESSERA_KEYSTORE"
+          printf '%s' "$PASSWORD" > "$TESSERA_KEYSTORE_PASS_FILE"
+          unset KEY PASSWORD
+          apk_dir="$RUNNER_TEMP/android-build/src/apps/tessera/src-tauri/gen/android/app/build/outputs/apk"
+          sh scripts/android-sign.sh "$apk_dir"
+          cp "$apk_dir/universal/release/app-universal-release.apk" tessera-android-arm64.apk
       - name: Remove signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/tessera-release.jks" "$RUNNER_TEMP/tessera-release.pass"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.key.outputs.signed == 'true'
         with:
           name: tessera-android-arm64
@@ -280,10 +290,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.TAG }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
@@ -292,7 +302,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq p7zip-full
       # Only needed to inspect a signed APK (none without the signing key).
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         if: needs.android.outputs.signed == 'true'
       - name: Android inspection tools
         if: needs.android.outputs.signed == 'true'
@@ -309,7 +319,7 @@ jobs:
           TESSERA_RELEASE_ANDROID: ${{ needs.android.outputs.signed }}
         run: python3 scripts/check-release.py dist
       # Anyone can check where a file came from: gh attestation verify <file> --repo <owner/repo>
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: dist/*
       - name: Publish

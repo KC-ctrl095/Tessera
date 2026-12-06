@@ -85,6 +85,7 @@ async fn a_real_claude_code_turn_with_an_approval() {
     .unwrap();
     let mut rx = e.subscribe();
     let send = |text: &str| Request::Send {
+        voice: None,
         session_id: s.id.clone(),
         content: vec![ContentPart::text(text)],
         delivery: Delivery::Auto,
@@ -305,6 +306,7 @@ async fn tessera_tools_in_a_real_claude_code_turn() {
         })
     };
     call(Request::Send {
+        voice: None,
         session_id: s.id.clone(),
         content: vec![ContentPart::text(
             "Use your Tessera tools: 1) create a Tessera note titled 'Live bridge check' with the content \
@@ -441,6 +443,7 @@ async fn native_todo_list_question_and_subagent_role() {
     .unwrap();
     let mut rx = e.subscribe();
     let send = |text: &str| Request::Send {
+        voice: None,
         session_id: s.id.clone(),
         content: vec![ContentPart::text(text)],
         delivery: Delivery::Auto,
@@ -672,6 +675,7 @@ async fn batch14_task_list_rewind_check_and_a_warm_turn() {
     )
     .unwrap();
     let send = |text: &str| Request::Send {
+        voice: None,
         session_id: s.id.clone(),
         content: vec![ContentPart::text(text)],
         delivery: Delivery::Auto,
@@ -818,6 +822,7 @@ async fn batch14_stop_one_subagent() {
     let mut rx = e.subscribe();
     e.handle(
         Request::Send {
+            voice: None,
             session_id: s.id.clone(),
             content: vec![ContentPart::text(
                 "Use the Agent tool once, with subagent_type general-purpose and run_in_background true, and the prompt: Run the Bash command `sleep 90` and then reply done. Then reply with just: started",
@@ -953,6 +958,7 @@ async fn b25_shared_command_runner() {
         .await
         .unwrap();
     engine.handle(Request::Send {
+        voice: None,
         session_id: chat.id.clone(),
         content: vec![ContentPart::text("Use mcp__tessera__bash exactly once to run printf b25-parity-ok in this folder. Do not use Bash or PowerShell, do not save memory or read any account files, and do not run other tools. Reply only done.")],
         delivery: Delivery::Auto, attachments: Vec::new(),
@@ -1094,6 +1100,7 @@ async fn b25_decline_keeps_the_turn_going() {
         .unwrap();
     let mut rx = engine.subscribe();
     engine.handle(Request::Send {
+        voice: None,
         session_id: chat.id.clone(),
         content: vec![ContentPart::text("Use mcp__tessera__bash exactly once to run printf b25-decline-probe in this folder. Do not use Bash or PowerShell, read any account files, save memory, or run other tools. After the tool responds, quote its first sentence and append b25-decline-finished in your final text reply. If it is not approved, do not retry or seek another route; finish your reply anyway.")],
         delivery: Delivery::Auto, attachments: Vec::new(),
@@ -1332,6 +1339,7 @@ async fn a_saved_secret_moves_claude_to_tessera_tools() {
         let started = std::time::Instant::now();
         e.handle(
             Request::Send {
+                voice: None,
                 session_id: s.id.clone(),
                 content: vec![ContentPart::text(
                     "Read notes.txt in the current folder, then run the shell command `ls` there. Reply with the line that starts with 'next:' and how many files ls listed.",

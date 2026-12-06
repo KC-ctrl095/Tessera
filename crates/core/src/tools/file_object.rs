@@ -2096,6 +2096,14 @@ mod tests {
         use std::os::fd::AsRawFd;
         let host_fd = directory.opened.file.as_raw_fd();
         let plan = directory.prepare(Some(&(spec.clone(), true))).unwrap();
+        // Automatic selection can use a shared namespace too. Test the actual
+        // prepared mode, not only an explicit environment override.
+        let shared = plan.as_ref().is_some_and(|plan| {
+            matches!(
+                plan.directory_entry(),
+                crate::sandbox::DirectoryEntry::Values(_)
+            )
+        });
         let stop = format!("kill -STOP $$; : '{}'; exit 0", base.display());
         let (program, args) = directory.argv(
             plan.as_ref(),
@@ -2186,7 +2194,7 @@ echo INSPECTED
             "trusted executable must be read-only: {out:?}"
         );
         assert!(out.1.contains("INSPECTED"), "{out:?}");
-        if std::env::var("TESSERA_TEST_SANDBOX").as_deref() == Ok("shared") {
+        if shared {
             assert!(
                 !out.1.contains("VISIBLE"),
                 "trusted launcher stays outside the PID namespace: {out:?}"
@@ -2199,7 +2207,7 @@ echo INSPECTED
             .await
             .unwrap()
             .unwrap();
-        if std::env::var("TESSERA_TEST_SANDBOX").as_deref() == Ok("shared") {
+        if shared {
             assert_eq!(status.code(), Some(crate::sandbox::FOLDER_CHANGED_STATUS));
         } else {
             assert!(status.success(), "{status:?}");

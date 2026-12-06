@@ -13,7 +13,7 @@
   padding: 2px;
   border-radius: var(--r-xs);
   background: var(--stone);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
 }
 .sidebar.drawer .sb-tabs {
   background: var(--sunken);
@@ -55,7 +55,7 @@
   padding: 0 10px;
   color: var(--text);
   background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 [data-theme="light"] .sb-tab.on {
   background: var(--raised);
@@ -195,7 +195,7 @@
   border-radius: var(--r-pill);
   font-size: 0.74rem;
   color: var(--muted);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
   transition:
     background var(--t-fast) var(--ease),
     color var(--t-fast) var(--ease);
@@ -210,7 +210,7 @@
 .nl-chip.on {
   color: var(--text);
   background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
 }
 .nrow {
   align-items: flex-start;

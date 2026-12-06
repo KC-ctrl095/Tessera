@@ -359,7 +359,7 @@ async fn a_notification_from_a_channel_names_the_bot_speaking() {
     h.mock.push(Reply::Tools(vec![(
         "notify".into(),
         // Asked for by the user: an alert (a bot's plain update would go in the digest).
-        json!({"title": "Bins", "body": "Put the bins out tonight.", "urgent": true}),
+        json!({"title": "Bins", "body": "Put the bins out tonight.", "urgent": true, "reason": "requested"}),
     )]));
     h.mock.push(Reply::Text("Reminder sent.".into()));
     h.send(&room.id, "@nova remind me about the bins").await;
@@ -372,4 +372,42 @@ async fn a_notification_from_a_channel_names_the_bot_speaking() {
     }
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].from, "Nova", "the bot, not the channel's title");
+    assert_eq!(sent[0].level, NotificationLevel::Page);
+    assert_eq!(sent[0].alert_reason, "requested");
+    let inbox: Vec<UserNotification> = serde_json::from_value(
+        h.engine
+            .handle(Request::ListNotificationInbox, None)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].id, sent[0].id);
+
+    h.mock.push(Reply::Tools(vec![(
+        "notify".into(),
+        json!({"title": "Bin update", "body": "The bins are out.", "urgent": true}),
+    )]));
+    h.mock.push(Reply::Text("Update saved.".into()));
+    h.send(&room.id, "@nova check the bins").await;
+    h.settle(&room.id).await;
+    while let Ok(e) = events.try_recv() {
+        assert!(
+            !matches!(e, Event::Notification { .. }),
+            "a routine bot update never pages"
+        );
+    }
+    let inbox: Vec<UserNotification> = serde_json::from_value(
+        h.engine
+            .handle(Request::ListNotificationInbox, None)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inbox.len(), 2, "{inbox:?}");
+    let update = inbox.iter().find(|n| n.title == "Bin update").unwrap();
+    assert_eq!(update.from, "Nova");
+    assert_eq!(update.source, "bot");
+    assert_eq!(update.level, NotificationLevel::Digest);
+    assert!(update.quiet && update.sent && !update.urgent);
 }

@@ -10,7 +10,6 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.util.Log
 import org.json.JSONObject
 
@@ -28,6 +27,7 @@ class PullJob : JobService() {
     private const val TAG = "TesseraPull"
     private const val PERIODIC = 7300
     private const val NOW = 7301
+    private const val DUE = 7302
     private const val PERIOD_MS = 15 * 60 * 1000L
     private const val PREFS = "dev.tessera.background.pull"
 
@@ -40,17 +40,59 @@ class PullJob : JobService() {
       } catch (_: Exception) { false }
     }
 
+    /** The file predates the scheduler preference. Read it even on upgrade,
+     *  before an activity has had a chance to call configure. */
+    private fun enabled(ctx: Context): Boolean = synchronized(NotificationPrivacy.policyLock) {
+      try {
+        val dir = prefs(ctx).getString("dir", null) ?: return@synchronized false
+        JSONObject(java.io.File(dir, "notifications.json").readText()).optBoolean("enabled", true)
+      } catch (_: Exception) { false }
+    }
+
+    private fun allowed(ctx: Context): Boolean = BackgroundBudget.canPull(
+      enabled(ctx), prefs(ctx).getLong("testUntil", 0), System.currentTimeMillis()
+    )
+
+    fun testComplete(ctx: Context, at: Long) {
+      val p = prefs(ctx)
+      if (at <= 0 || p.getLong("testAt", 0) != at) return
+      p.edit().remove("testAt").remove("testUntil").remove("wakeAt").apply()
+      if (!enabled(ctx)) ctx.getSystemService(JobScheduler::class.java)?.let {
+        it.cancel(NOW)
+        it.cancel(DUE)
+      }
+    }
+
+    /** Only one pending test job, never a periodic opt-in. */
+    private fun retryTest(ctx: Context) {
+      val p = prefs(ctx)
+      val now = System.currentTimeMillis()
+      val next = BackgroundBudget.testRetry(p.getLong("testAt", 0), p.getLong("testUntil", 0), now) ?: return
+      if (!enabled(ctx)) scheduleDue(ctx, next)
+    }
+
     /** Turn the check on (with the app's data directory) or off. */
     fun configure(ctx: Context, dir: String?, enabled: Boolean) {
       val on = enabled && !dir.isNullOrEmpty()
       prefs(ctx).edit().putString("dir", dir).putBoolean("enabled", on).apply()
+      // Remove a pre-upgrade allow-while-idle alarm. Jobs now own scheduling.
+      wakeIntent(ctx)?.let { alarms(ctx)?.cancel(it); it.cancel() }
       val js = ctx.getSystemService(JobScheduler::class.java) ?: return
       if (!on) {
         js.cancel(PERIODIC)
         js.cancel(NOW)
-        alarms(ctx)?.cancel(wakeIntent(ctx))
+        js.cancel(DUE)
+        val p = prefs(ctx)
+        val testAt = p.getLong("testAt", 0)
+        p.edit().remove("wakeAt").apply()
+        if (testAt > 0 && p.getLong("testUntil", 0) > System.currentTimeMillis()) {
+          wakeAt(ctx, testAt, true)
+        } else {
+          p.edit().remove("testAt").remove("testUntil").apply()
+        }
         return
       }
+      prefs(ctx).edit().remove("testAt").remove("testUntil").apply()
       if (js.allPendingJobs.any { it.id == PERIODIC }) return
       val job = JobInfo.Builder(PERIODIC, ComponentName(ctx, PullJob::class.java))
         .setPeriodic(PERIOD_MS)
@@ -62,63 +104,65 @@ class PullJob : JobService() {
 
     /** Check right away, as soon as there is a network. */
     fun runSoon(ctx: Context) {
-      if (!prefs(ctx).getBoolean("enabled", false)) return
+      if (!allowed(ctx)) return
       val js = ctx.getSystemService(JobScheduler::class.java) ?: return
       val job = JobInfo.Builder(NOW, ComponentName(ctx, PullJob::class.java))
         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-        .setOverrideDeadline(60_000)
+        .setBackoffCriteria(60_000, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
         .build()
       js.schedule(job)
     }
 
-    /**
-     * Wake up at `at` (unix ms) for a scheduled message, even in Doze (an
-     * exact alarm where the user allows them, otherwise within minutes).
-     * The earliest pending time wins.
-     */
-    fun wakeAt(ctx: Context, at: Long) {
+    /** An inexact network job, deferred to a maintenance window in Doze.
+     *  Only an explicit pending test can temporarily run with alerts Off. */
+    fun wakeAt(ctx: Context, at: Long, test: Boolean = false) {
       val p = prefs(ctx)
-      if (!p.getBoolean("enabled", false) || at <= 0) return
+      val on = enabled(ctx)
+      if (at <= 0 || (!on && !test)) return
       val now = System.currentTimeMillis()
       val current = p.getLong("wakeAt", 0)
+      if (test && !on && p.getLong("testAt", 0) != at) p.edit()
+        .putLong("testAt", at)
+        .putLong("testUntil", at + BackgroundBudget.TEST_GRACE_MS).apply()
       if (current in (now + 1) until at) return
       p.edit().putLong("wakeAt", at).apply()
-      val am = alarms(ctx) ?: return
-      // A few seconds late, so the server has sent it.
-      val time = maxOf(at, now) + 3_000
-      val exact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
-      try {
-        if (exact) {
-          am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, wakeIntent(ctx))
-        } else {
-          am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, wakeIntent(ctx))
-        }
-      } catch (e: SecurityException) {
-        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, wakeIntent(ctx))
-      }
+      scheduleDue(ctx, at)
+    }
+
+    private fun scheduleDue(ctx: Context, at: Long) {
+      val now = System.currentTimeMillis()
+      val delay = BackgroundBudget.nextWake(at, now) - now
+      val job = JobInfo.Builder(DUE, ComponentName(ctx, PullJob::class.java))
+        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+        .setMinimumLatency(delay)
+        .setOverrideDeadline(delay + BackgroundBudget.WINDOW_MS)
+        .setBackoffCriteria(60_000, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+        .build()
+      ctx.getSystemService(JobScheduler::class.java)?.schedule(job)
     }
 
     private fun alarms(ctx: Context) = ctx.getSystemService(AlarmManager::class.java)
 
-    private fun wakeIntent(ctx: Context): PendingIntent = PendingIntent.getBroadcast(
+    private fun wakeIntent(ctx: Context): PendingIntent? = PendingIntent.getBroadcast(
       ctx,
       0,
       Intent(ctx, WakeReceiver::class.java),
-      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE
     )
 
     /** Do what the Rust side decided. */
-    fun apply(ctx: Context, json: String?) {
-      if (json.isNullOrEmpty()) return
+    fun apply(ctx: Context, json: String?): Boolean {
+      if (json.isNullOrEmpty()) return false
       val o = try {
         JSONObject(json)
       } catch (e: Exception) {
-        return
+        return false
       }
       o.optString("error").takeIf { it.isNotEmpty() }?.let { Log.i(TAG, "check failed: $it") }
       o.optJSONArray("withdraw")?.let { a ->
         for (i in 0 until a.length()) Notifications.withdraw(ctx, a.optString(i))
       }
+      var success = o.optString("error").isEmpty()
       val accepted = org.json.JSONArray()
       val delivered = org.json.JSONArray()
       o.optJSONArray("suppressed")?.let { a -> for (i in 0 until a.length()) accepted.put(a.getLong(i)) }
@@ -139,10 +183,13 @@ class PullJob : JobService() {
             args.private = p.optBoolean("private")
             args.sub = p.optString("sub").takeIf { it.isNotEmpty() }
             args.`when` = p.optLong("when", 0)
-            if (Notifications.post(ctx, args) && p.has("notificationId")) {
-              accepted.put(p.getLong("notificationId"))
-              delivered.put(p.getLong("notificationId"))
-            }
+            if (Notifications.post(ctx, args)) {
+              if (p.has("notificationId")) {
+                accepted.put(p.getLong("notificationId"))
+                delivered.put(p.getLong("notificationId"))
+              }
+              if (p.optBoolean("test")) testComplete(ctx, args.`when`)
+            } else success = false
           }
         }
       }
@@ -152,6 +199,8 @@ class PullJob : JobService() {
       }
       val wake = o.optLong("wakeAt", 0)
       if (wake > 0) wakeAt(ctx, wake)
+      o.optJSONArray("completedTests")?.let { a -> for (i in 0 until a.length()) testComplete(ctx, a.getLong(i)) }
+      return success
     }
   }
 
@@ -161,21 +210,30 @@ class PullJob : JobService() {
   override fun onStartJob(params: JobParameters): Boolean {
     val p = prefs(this)
     val dir = p.getString("dir", null)
-    if (BackgroundPlugin.inFront || dir.isNullOrEmpty() || !p.getBoolean("enabled", false)) {
+    if (!enabled(this)) getSystemService(JobScheduler::class.java)?.cancel(PERIODIC)
+    if (dir.isNullOrEmpty() || !allowed(this)) return false
+    if (BackgroundPlugin.inFront) {
+      retryTest(this)
       return false
     }
-    if (params.jobId == NOW) p.edit().remove("wakeAt").apply()
+    if (params.jobId == DUE) p.edit().remove("wakeAt").apply()
     val ctx = applicationContext
     worker = Thread {
-      val json = Native.pull(dir)
-      apply(ctx, json)
-      jobFinished(params, false)
+      val success = try { apply(ctx, Native.pull(dir)) } catch (e: Exception) {
+        Log.w(TAG, "check failed", e)
+        false
+      }
+      val retry = !success && allowed(ctx)
+      jobFinished(params, retry)
+      if (success) retryTest(ctx)
     }.also { it.start() }
     return true
   }
 
   // Stopped early (network gone, time up): try again later.
-  override fun onStopJob(params: JobParameters): Boolean = true
+  override fun onStopJob(params: JobParameters): Boolean {
+    return allowed(this)
+  }
 }
 
 /** The alarm for a scheduled message: check as soon as there is a network. */
