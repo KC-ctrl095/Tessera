@@ -102,6 +102,20 @@ function key(folder, name = "key") {
   return { secret, line: createPublicKey(secret).export({ type: "spki", format: "der" }).subarray(-32).toString("base64") };
 }
 
+/** `name` whole or as it was. Windows refuses while somebody reads it: then again, for two seconds. */
+function put(folder, name, data) {
+  const part = path.join(folder, `.${name}`);
+  fs.writeFileSync(part, data);
+  for (let tries = 1; ; tries++) {
+    try {
+      return fs.renameSync(part, path.join(folder, name));
+    } catch (e) {
+      if (tries > 20 || !["EPERM", "EACCES", "EBUSY"].includes(e.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
+
 /** Announces `version` with these builds (`{ platform: file }`), as releases/latest.json does. */
 export function publish(folder, version, builds, { another = false } = {}) {
   const at = path.join(folder, `v${version}`);
@@ -118,8 +132,7 @@ export function publish(folder, version, builds, { another = false } = {}) {
   const text = JSON.stringify({ schema: 1, version, date: new Date().toISOString().slice(0, 10), notes: [`This is version ${version}, made for a test.`], files }, null, 2);
   const by = key(folder, another ? "another" : "key").secret;
   for (const [name, data] of [["latest.json", text], ["latest.json.sig", sign(null, Buffer.from(CONTEXT + text), by).toString("base64") + "\n"]]) {
-    fs.writeFileSync(path.join(folder, `.${name}`), data);
-    fs.renameSync(path.join(folder, `.${name}`), path.join(folder, name));
+    put(folder, name, data);
   }
   fs.writeFileSync(path.join(folder, "public"), key(folder).line);
 }

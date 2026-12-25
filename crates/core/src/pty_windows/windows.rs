@@ -675,9 +675,38 @@ pub fn spawn(start: Start) -> io::Result<Spawned> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Types `line`, every two seconds again, until `answer` stands in what the
+    /// terminal shows.
+    async fn says(pty: &Pty, line: &str, answer: &str) {
+        let (mut output, mut buf) = (Vec::new(), [0; 4096]);
+        let asked = async {
+            loop {
+                pty.write_all(line.as_bytes()).await.unwrap();
+                let again = tokio::time::sleep(Duration::from_secs(2));
+                tokio::pin!(again);
+                loop {
+                    let n = tokio::select! {
+                        n = pty.read(&mut buf) => n.unwrap(),
+                        () = &mut again => break,
+                    };
+                    assert_ne!(n, 0);
+                    output.extend(&buf[..n]);
+                    if String::from_utf8_lossy(&output).contains(answer) {
+                        return;
+                    }
+                }
+            }
+        };
+        let done = tokio::time::timeout(Duration::from_secs(60), asked).await;
+        let end = output.len().saturating_sub(600);
+        let end = String::from_utf8_lossy(&output[end..]);
+        assert!(done.is_ok(), "no {answer}, at the end: {end:?}");
+    }
+
     #[tokio::test]
     async fn conpty_unicode_resize_and_close() {
-        let _dog = crate::terminal::watchdog("Windows ConPTY smoke test", 90);
+        let _dog = crate::terminal::watchdog("Windows ConPTY smoke test", 150);
         let mut a = account().unwrap();
         let dir = tempfile::tempdir().unwrap();
         a.home = dir.path().to_owned();
@@ -701,32 +730,23 @@ mod tests {
             rows: 24,
         })
         .unwrap();
+        // The smallest and the tallest there is, and back, before any wide
+        // letter is seen: PowerShell never gets past one in two columns, and
+        // a size comes by another way than what is typed, sooner or later.
         spawned.pty.resize(0, u16::MAX).unwrap();
-        spawned
-            .pty
-            .write_all(if is_cmd {
-                "echo TESSERA_^ユニコード\r\n".as_bytes()
-            } else {
-                // (No command: in this new home PowerShell would look through
-                // every module of the computer for it, up to half a minute.)
-                "'TESSERA_' + 'ユニコード'\r\n".as_bytes()
-            })
-            .await
-            .unwrap();
-        let mut output = Vec::new();
-        let mut buf = [0; 4096];
-        tokio::time::timeout(Duration::from_secs(60), async {
-            loop {
-                let n = spawned.pty.read(&mut buf).await.unwrap();
-                assert_ne!(n, 0);
-                output.extend(&buf[..n]);
-                if String::from_utf8_lossy(&output).contains("TESSERA_ユニコード") {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        spawned.pty.resize(120, 30).unwrap();
+        if !is_cmd {
+            let width = "'WIDE_' + $Host.UI.RawUI.WindowSize.Width\r\n";
+            says(&spawned.pty, width, "WIDE_120").await;
+        }
+        let letters = if is_cmd {
+            "echo TESSERA_^ユニコード\r\n"
+        } else {
+            // (No command: in this new home PowerShell would look through
+            // every module of the computer for it, up to half a minute.)
+            "'TESSERA_' + 'ユニコード'\r\n"
+        };
+        says(&spawned.pty, letters, "TESSERA_ユニコード").await;
         spawned.pty.close();
         tokio::time::timeout(Duration::from_secs(5), spawned.child.wait())
             .await

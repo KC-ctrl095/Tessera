@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "version": "0.3.0",
+  "date": "2026-12-25",
+  "notes": [
+    "Tessera updates itself: Settings, Updates shows what is new and installs it with one press.",
+    "Sign in to ChatGPT and Claude without a terminal, also from the phone.",
+    "Every chat says in one line what it is doing, for how long, or what it needs from you.",
+    "You can write while it works: the message is read at the next step.",
+    "Videos play and save properly in the chat, on the phone too.",
+    "Usage goes from one day to years, and every day can be opened.",
+    "Many agents at once no longer slow down a small computer.",
+    "Reminders can repeat, and the bell says in one line whose news it is."
+  ],
+  "files": {
+    "linux-x86_64-cli": {
+      "name": "tessera-linux-x86_64.tar.gz",
+      "size": 21126748,
+      "sha256": "d865c38950c914f674d8c468d3ea8848f3deaa1c575538ae6aa95e16f21d79fd"
+    },
+    "linux-aarch64-cli": {
+      "name": "tessera-linux-aarch64.tar.gz",
+      "size": 19824829,
+      "sha256": "de4f7a48d9ae0e1821c3fe926236517481f664e58bc55ebe9efe906844858d26"
+    },
+    "macos-x86_64-cli": {
+      "name": "tessera-macos-x86_64.tar.gz",
+      "size": 20247673,
+      "sha256": "c192f22f63a7061af93347ef596f735f6b9fceb0b7f790d04c241edc4c8db836"
+    },
+    "macos-aarch64-cli": {
+      "name": "tessera-macos-aarch64.tar.gz",
+      "size": 18572034,
+      "sha256": "bd95b93ef2fb84add373476c4f12d85c4a1611bade0961707257fc56f057998e"
+    },
+    "windows-x86_64-cli": {
+      "name": "tessera-windows-x86_64.zip",
+      "size": 20733841,
+      "sha256": "86e79e92e27f33d201afa9cc3a0edd32fd9d5d0a016d5eb7ba9851d3550e985e"
+    },
+    "linux-x86_64-desktop": {
+      "name": "tessera-desktop-linux-x86_64.tar.gz",
+      "size": 9180392,
+      "sha256": "3e47c2a6bbc767cdee039cd92a82325295f58977196930cd58274355b2316d2a"
+    },
+    "windows-x86_64-desktop": {
+      "name": "tessera-desktop-windows-x86_64-setup.exe",
+      "size": 20871040,
+      "sha256": "c9d863cd459e9cb7e827422e99a8f67a1030db154ea390914f87e40ae3c71aae"
+    },
+    "android-arm64": {
+      "name": "tessera-android-arm64.apk",
+      "size": 19314546,
+      "sha256": "8ec1ae67e85e4f53e40517ddef119f767d4f8f3b8090eab7aac9f984760c4d4c"
+    }
+  },
+  "android_certificate": "d5b0372ac4a7eeecc1cb87a1e653a46d535c81d23e1a19d8748134117ebce0ec"
+}

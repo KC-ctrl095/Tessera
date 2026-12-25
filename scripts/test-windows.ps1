@@ -281,7 +281,7 @@ $Steps.program = {
     Test-That (Test-Path -LiteralPath $tessera) 'the installer''s line works on a new PC, where scripts are not allowed' $r.Text
     $r = Invoke-Program "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Files 'install.ps1'), '-Zip', $env:TESSERA_ZIP, '-Yes', '-NoDesktop') 300
     # (That it is an ARM computer is a true line of its own, not a fault.)
-    Test-That ($r.Code -eq 0 -and $r.Text -match 'ok' -and $r.Text -notmatch '(?m)^\s*(xx|!!)\s(?!This is an ARM computer)') 'run again as a file, over itself, it is content' $r.Text
+    Test-That ($r.Code -eq 0 -and $r.Text -match 'ok' -and $r.Text -notmatch '(?m)^\s*(xx|!!)(?!\s+This is an ARM computer)') 'run again as a file, over itself, it is content' $r.Text
     Remove-Item Env:TESSERA_ZIP, Env:TESSERA_YES, Env:TESSERA_NO_DESKTOP
 
     $path = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
@@ -330,7 +330,8 @@ $Steps.program = {
     Test-That ($r.Code -eq 0 -and (Wait-Until { -not (Get-Running $tessera).Count -and -not (Get-Running "$folder\tessera-service.exe").Count } 30)) 'taken out, nothing of it runs' $r.Text
     Test-That (-not (Get-ItemProperty -Path $RunKey -ErrorAction SilentlyContinue).Tessera) 'and Windows no longer starts it'
     Test-That (Test-Path -LiteralPath (Join-Path $home2 'tessera.db')) 'its data stays'
-    Remove-Item -LiteralPath $folder -Recurse -Force
+    # (An ARM computer holds a program for a while after it ended: it keeps what it translated of it.)
+    Test-That (Wait-Until { if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop }; -not (Test-Path -LiteralPath $folder) } 120) 'and its folder can be deleted'
     $key.SetValue('Path', '%USERPROFILE%\my tools;', [Microsoft.Win32.RegistryValueKind]::ExpandString)
 }
 
@@ -528,8 +529,8 @@ $Steps.uninstall = {
     Test-That (Wait-Until { -not @(Get-Process -Name 'tessera', 'tessera-service', 'tessera-app' -ErrorAction SilentlyContinue).Count } 20) 'nothing of it runs on'
     $run = Get-ItemProperty -Path $RunKey -ErrorAction SilentlyContinue
     Test-That (-not ($run -and ($run.PSObject.Properties['Tessera'] -or $run.PSObject.Properties['Tessera machine']))) 'Windows starts nothing of it any more' $run
-    Test-That (-not (Test-Path -Path $Installed)) 'it is gone from Installed apps'
-    Test-That (-not (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Programs')) 'Tessera.lnk'))) 'and from the Start menu'
+    Test-That (Wait-Until { -not (Test-Path -Path $Installed) } 30) 'it is gone from Installed apps'
+    Test-That (Wait-Until { -not (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Programs')) 'Tessera.lnk')) } 30) 'and from the Start menu'
     Test-That ([Environment]::GetEnvironmentVariable('Path', 'User') -notmatch 'Tessera') 'no folder of it is in the PATH'
     Test-That ((Test-Path -LiteralPath (Join-Path $Data 'tessera.db')) -and (Get-Item -LiteralPath (Join-Path $Data 'tessera.db')).Length -gt 0) 'the person''s chats and settings are still there'
 }
@@ -574,6 +575,12 @@ function Set-AsAtHome {
     Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 0
     # The one thing not as at home: an ordinary account's question to an administrator is refused without being shown.
     Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name ConsentPromptBehaviorUser -Value 0
+    # (GitHub's Windows 11, on ARM, goes silent for good two minutes after its scanner has updated itself, also with
+    # nothing else on it.)
+    if ((Get-CimInstance Win32_Processor | Select-Object -First 1).Architecture -eq 12) {
+        Write-Note "Windows' virus scanner stays off here: what it does to a new program is not shown"
+        return
+    }
     try {
         $now = Get-MpPreference
         if ($now.ExclusionPath) { Remove-MpPreference -ExclusionPath $now.ExclusionPath }

@@ -198,7 +198,8 @@ tag; `release.yml` runs the same script on the files it is about to publish, and
 GitHub's Windows computers run Windows Server 2022 and 2025. Windows 11 is there only with an ARM processor, where it
 translates these programs: Actions → Windows tries it too, but a fault there doesn't stop anything. The person is an
 ordinary account named with a space and umlauts, signed in through Remote Desktop to the same computer (on Windows 11
-only their programs run, in the session that is there). The AI and the releases are made up (`tests/e2e/real/stand-in.mjs`), and so is Claude Code (`real/claude.mjs`: nobody's account belongs there);
+only their programs run, in the session that is there, and the virus scanner stays off: GitHub's computer goes silent
+once it has updated itself). The AI and the releases are made up (`tests/e2e/real/stand-in.mjs`), and so is Claude Code (`real/claude.mjs`: nobody's account belongs there);
 the app's pages are pressed through the web view's debugging port (`real/windows-app.mjs`).
 
 **What it can't show:** SmartScreen and Smart App Control, a sleeping computer, a laptop's battery, a moved OneDrive
