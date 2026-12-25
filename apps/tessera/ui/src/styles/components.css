@@ -1,0 +1,1449 @@
+/* ── Buttons ───────────────────────────────────────────────────────────── */
+.btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  height: var(--ctl);
+  padding: 0 var(--s3);
+  border-radius: var(--r);
+  border: 1px solid var(--hairline-strong);
+  background: var(--raised);
+  color: var(--text);
+  font-size: var(--fs-m);
+  font-weight: 520;
+  white-space: nowrap;
+  transition: transform var(--t-fast) var(--ease-out);
+}
+.part-error .btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+.btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--hairline-strong) 60%, var(--muted));
+}
+.btn:active:not(:disabled) {
+  background: var(--pressed);
+  transform: scale(0.975);
+}
+.btn:disabled {
+  opacity: 0.45;
+}
+.btn .icon {
+  color: var(--muted);
+}
+.btn-primary {
+  border-color: transparent;
+  color: var(--accent-fg);
+  background: var(--accent);
+  font-weight: 580;
+}
+.btn-primary .icon,
+.btn-primary .spinner {
+  color: currentColor;
+}
+.btn-primary .tess i {
+  background: currentColor;
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: transparent;
+}
+.btn-primary:active:not(:disabled) {
+  background: var(--accent);
+}
+.btn-danger {
+  color: var(--err);
+}
+.btn-danger .icon {
+  color: currentColor;
+}
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+}
+.btn-ghost:hover:not(:disabled):not(:active) {
+  background: var(--hover);
+  border-color: transparent;
+}
+.btn-sm {
+  height: 28px;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: var(--fs-s);
+}
+.btn-xs {
+  height: 24px;
+  padding: 0 8px;
+  gap: 5px;
+  font-size: var(--fs-xs);
+  border-radius: var(--r);
+}
+.btn-lg {
+  height: 40px;
+  padding: 0 18px;
+  font-size: var(--fs-m);
+}
+.btn-xl {
+  height: 46px;
+  padding: 0 22px;
+  font-size: 1rem;
+}
+
+.icon-btn {
+  width: var(--tap);
+  height: var(--tap);
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--r);
+  color: var(--muted);
+  transition: transform var(--t-fast) var(--ease-out);
+}
+.icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.icon-btn:active:not(:disabled) {
+  background: var(--pressed);
+  transform: scale(0.92);
+}
+.icon-btn:disabled {
+  opacity: 0.4;
+}
+.icon-btn[aria-expanded="true"],
+.icon-btn.on {
+  background: var(--active);
+  color: var(--text);
+}
+.icon-btn.sm {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r);
+}
+.icon-btn.danger:hover:not(:disabled) {
+  color: var(--err);
+}
+@media (pointer: coarse) {
+  .icon-btn.sm {
+    width: 36px;
+    height: 36px;
+  }
+  .btn-sm,
+  .btn-xs {
+    min-height: 36px;
+  }
+}
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--link-ink);
+  font-size: var(--fs-s);
+  font-weight: 520;
+  border-radius: var(--r-xs);
+  padding: 2px 0;
+}
+.link-btn:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
+
+/* ── Badges & chips ────────────────────────────────────────────────────── */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: var(--r-xs);
+  font-size: var(--fs-xs);
+  font-weight: 540;
+  background: transparent;
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+  color: var(--muted);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.badge-accent {
+  background: var(--active);
+  color: var(--text);
+}
+.badge-ok {
+  color: var(--ok);
+}
+.badge-warn {
+  color: var(--warn);
+}
+.badge-err {
+  color: var(--err);
+}
+.ctx-badge {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: var(--hover);
+}
+.ctx-badge.warn {
+  color: var(--warn);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r);
+  border: 1px solid var(--hairline-strong);
+  color: var(--text-2);
+  font-size: var(--fs-s);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.chip:hover:not(:disabled, .active, [aria-pressed="true"], [aria-checked="true"]) {
+  background: var(--hover);
+  color: var(--text);
+}
+.chip .icon {
+  color: var(--muted);
+}
+.chip.active,
+.chip[aria-pressed="true"],
+.chip[aria-checked="true"] {
+  border-color: var(--faint);
+  color: var(--text);
+  background: var(--active);
+}
+.chip.active .icon {
+  color: var(--accent-text);
+}
+.chip:active:not(:disabled),
+.menu-item:active:not(:disabled),
+.segmented button:active:not(:disabled) {
+  background: var(--pressed);
+}
+.chip:disabled {
+  opacity: 0.5;
+}
+
+/* An environment variable's name ($NAME): secrets in the chat and in Settings. */
+.var-chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-xs);
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: var(--hover);
+  color: var(--text-2);
+}
+
+/* ── Inputs ────────────────────────────────────────────────────────────── */
+.input {
+  width: 100%;
+  height: var(--ctl);
+  padding: 0 11px;
+  border-radius: var(--r);
+  border: 1px solid var(--hairline-strong);
+  background: var(--sunken);
+  color: var(--text);
+  font-size: var(--fs-m);
+  outline: none;
+}
+textarea.input {
+  height: auto;
+  padding: 9px 11px;
+  line-height: 1.55;
+  resize: vertical;
+}
+/* Its arrow is the one of the forms' own choices, at the same place, whatever the browser would draw. */
+select.input {
+  appearance: none;
+  padding-right: 30px;
+  background: var(--sunken) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23858585' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 10l5 5 5-5'/%3E%3C/svg%3E") right 11px center / 14px no-repeat;
+  text-overflow: ellipsis;
+}
+.input::placeholder {
+  color: var(--faint);
+}
+.input:hover:not(:focus) {
+  border-color: color-mix(in srgb, var(--hairline-strong) 60%, var(--muted));
+}
+.input:focus {
+  border-color: var(--accent);
+}
+/* A search with its glass inside: the same field as .input. */
+:is(.sb-search, .menu-search, .settings-search, .kn-search) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--ctl);
+  padding: 0 10px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  color: var(--muted);
+  cursor: text;
+  flex: none;
+}
+:is(.sb-search, .menu-search, .settings-search, .kn-search):focus-within {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+:is(.sb-search, .menu-search, .settings-search, .kn-search) input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  color: var(--text);
+  font-size: var(--fs-m);
+}
+:is(.sb-search, .menu-search, .settings-search, .kn-search) input::placeholder {
+  color: var(--faint);
+  opacity: 1;
+}
+:is(.sb-search, .settings-search) input::-webkit-search-cancel-button {
+  display: none;
+}
+.input.invalid {
+  border-color: var(--err);
+}
+.input.mono {
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.field-label {
+  font-size: var(--fs-s);
+  font-weight: 560;
+  color: var(--text-2);
+}
+.field-label .opt {
+  font-weight: 450;
+  color: var(--faint);
+  margin-left: 4px;
+}
+.field-help {
+  font-size: var(--fs-s);
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+.field-help code,
+.muted code {
+  font-size: 0.9em;
+  padding: 0.05em 0.35em;
+  border-radius: var(--r-xs);
+  background: var(--hover);
+}
+.form-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  color: var(--err);
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  animation: rise-in var(--t) var(--ease);
+}
+.form-error .icon {
+  margin-top: 2px;
+}
+.form-error.warn {
+  color: var(--warn);
+}
+.form-error .link-btn {
+  display: flex;
+  margin-top: 6px;
+}
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+@media (max-width: 600px) {
+  .grid2 {
+    grid-template-columns: 1fr;
+  }
+}
+.secret {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.secret .input {
+  flex: 1;
+}
+
+/* The knob stays round, the track follows control corners. */
+.toggle {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  flex: none;
+  border-radius: var(--r);
+  background: var(--switch-off);
+}
+.toggle-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--r-xs);
+  background: var(--switch-knob);
+  transition: transform var(--t) var(--ease);
+}
+.toggle[aria-checked="true"] {
+  background: var(--accent);
+  box-shadow: none;
+}
+.toggle[aria-checked="true"] .toggle-knob {
+  transform: translateX(14px);
+  background: var(--accent-fg);
+}
+.toggle:disabled {
+  opacity: 0.5;
+}
+.inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-m);
+  color: var(--text-2);
+}
+
+.segmented {
+  position: relative;
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  flex-wrap: wrap;
+}
+.segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  /* With the frame as high as a field; a finger has all of its 44 px. */
+  height: var(--cell);
+  padding: 0 11px;
+  border-radius: var(--r-xs);
+  font-size: var(--fs-s);
+  font-weight: 520;
+  color: var(--muted);
+}
+.segmented button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.segmented button:active {
+  transform: scale(0.96);
+}
+.segmented button.active {
+  background: var(--active);
+  color: var(--text);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.segmented button.warn {
+  color: var(--yolo);
+}
+
+.range {
+  width: 180px;
+  accent-color: var(--accent);
+}
+
+/* ── Popover, sheet & menus ────────────────────────────────────────────── */
+.popover {
+  position: fixed;
+  z-index: 80;
+  background: var(--overlay);
+  border-radius: var(--r);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
+  overflow: auto;
+  overscroll-behavior: contain;
+  animation: pop-in var(--t) var(--ease-out);
+  max-width: calc(100vw - 16px);
+}
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 79;
+  background: var(--scrim);
+  animation: fade-in var(--t) var(--ease);
+}
+.popover.as-sheet {
+  left: 0 !important;
+  right: 0;
+  top: auto !important;
+  bottom: 0;
+  width: 100% !important;
+  max-width: none;
+  min-width: 0 !important;
+  max-height: min(86dvh, 720px) !important;
+  border-radius: var(--r) var(--r) 0 0;
+  box-shadow: 0 calc(-1 * var(--hair)) 0 var(--hairline-strong);
+  padding-bottom: var(--safe-b);
+  animation: sheet-in var(--t-slow) var(--ease-out);
+}
+.popover.as-sheet::before {
+  content: "";
+  display: block;
+  width: 32px;
+  height: 3px;
+  margin: 8px auto 2px;
+  border-radius: 0;
+  background: var(--hairline-strong);
+}
+.popover.as-sheet > * {
+  width: 100% !important;
+  max-width: none !important;
+}
+
+.menu {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  min-width: 220px;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 5px 9px;
+  border-radius: var(--r);
+  text-align: left;
+  font-size: var(--fs-m);
+  color: var(--text);
+  width: 100%;
+}
+.menu-item:hover:not(:disabled, .selected, :active),
+.menu-item:focus-visible {
+  background: var(--hover);
+}
+.menu-item:focus-visible {
+  outline-offset: -2px;
+}
+.menu-item:disabled {
+  opacity: 0.4;
+}
+/* A model of a service that isn't signed in: dimmed, still readable. */
+.model-item:disabled {
+  opacity: 0.85;
+}
+.menu-item.danger {
+  color: var(--err);
+}
+.menu-icon {
+  width: 16px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  flex: none;
+}
+.menu-item.danger .menu-icon {
+  color: var(--err);
+}
+.menu-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+.menu-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.menu-desc {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.menu-hint {
+  margin-left: 12px;
+}
+.menu-check {
+  color: var(--accent);
+}
+/* More behind it. */
+.menu-go {
+  flex: none;
+  margin: 0 -2px 0 -4px;
+  color: var(--faint);
+}
+.menu-sep {
+  height: var(--hair);
+  margin: 4px 6px;
+  background: var(--hairline);
+}
+.menu-heading {
+  padding: 9px 9px 4px;
+  font-size: var(--fs-xs);
+  font-weight: 560;
+  color: var(--faint);
+}
+.menu-empty {
+  padding: 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+.menu-search {
+  margin: 4px 4px 0;
+}
+.menu-foot {
+  border-top: 1px solid var(--hairline);
+  padding: 4px;
+}
+.menu-item.warn,
+.menu-item.warn .menu-icon {
+  color: var(--yolo);
+}
+
+/* Model picker */
+.model-menu {
+  width: 360px;
+  max-width: calc(100vw - 16px);
+  display: flex;
+  flex-direction: column;
+}
+.model-groups {
+  padding: 0 4px 4px;
+  overflow-y: auto;
+  max-height: 440px;
+}
+/* The chat's thinking level, on top of the model list. */
+.menu-think {
+  padding: 8px 10px 9px;
+  border-bottom: 1px solid var(--hairline);
+}
+.model-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 2px 1px;
+}
+.model-group-head .link-btn {
+  font-size: var(--fs-xs);
+}
+/* A provider's name folds its models away (and stays folded). */
+.model-group-toggle {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 7px;
+  border-radius: var(--r);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: inherit;
+  text-align: left;
+}
+/* Only a pointer that hovers: a finger leaves "hover" on whatever sits under the tap that opened the menu. */
+@media (hover: hover) {
+  .model-group-toggle:hover {
+    background: var(--hover);
+    color: var(--text-2);
+  }
+}
+.grp-chev {
+  flex: none;
+  transition: transform var(--t) var(--ease);
+}
+.model-group-toggle[aria-expanded="false"] .grp-chev {
+  transform: rotate(-90deg);
+}
+.model-group-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.model-group-count {
+  font-weight: 500;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+.model-group-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 0;
+  background: var(--accent);
+}
+.model-item {
+  min-height: 42px;
+}
+.model-item.selected {
+  background: var(--active);
+}
+.model-item.selected .menu-label {
+  color: var(--text);
+}
+/* A server of the user's that isn't answering: its models stay in sight, readable, but can't be picked for a turn. */
+.model-group-off {
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: 560;
+  color: var(--warn);
+}
+.model-item.offline:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+.model-item.offline .menu-label {
+  color: var(--text-2);
+}
+/* Why it can't be picked wraps rather than being cut off on a narrow menu. */
+.menu-desc.model-offline {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.menu-desc.model-offline::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  /* Centred on the first line (line height 1.4). */
+  margin-top: calc(0.7em - 3px);
+  border-radius: var(--r-xs);
+  box-shadow: inset 0 0 0 var(--hair) var(--warn);
+}
+.model-offline-empty {
+  padding: 6px 9px 8px 28px;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.model-caps {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  flex: none;
+}
+.model-caps .cap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+}
+/* The account's catalog offers Daybreak Blue on this model (ModelsTab). */
+.model-caps .cap-daybreak {
+  color: var(--muted);
+}
+
+/* ── Modal ─────────────────────────────────────────────────────────────── */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: var(--scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(16px + var(--safe-t)) 16px calc(16px + var(--safe-b));
+  animation: fade-in var(--t) var(--ease);
+}
+.modal {
+  width: 100%;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--stone);
+  border-radius: var(--r);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
+  overflow: hidden;
+  animation: modal-in var(--t) var(--ease-out) backwards;
+}
+/* The window itself has the keyboard while nothing in it does: that needs no ring. */
+.modal:focus-visible {
+  outline: none;
+}
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.modal-sm {
+  max-width: 440px;
+}
+.modal-md {
+  max-width: 560px;
+}
+.modal-lg {
+  max-width: 1000px;
+  height: min(780px, 100%);
+}
+/* One head for every page and dialog: 56 px, its cross (or its arrow) at one spot, its name on the edge of what is below. */
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 56px;
+  padding: 0 var(--head-x) 0 20px;
+  flex: none;
+}
+.modal-head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 640;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+:is(.modal-lg, .notification-inbox) > .modal-head h2,
+:is(.settings-nav-head h2, .settings-head h3, .overview-name) {
+  font-size: 1.25rem;
+  font-weight: 640;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+}
+.modal-body {
+  padding: 8px 20px 20px;
+  overflow-y: auto;
+}
+/* The built-in guides, terms and licences (Guide.tsx): long pages scroll inside the dialog, in a column
+   narrow enough to read. */
+.guide-modal.modal-lg {
+  max-width: 720px;
+}
+/* A link in the text takes a finger: the padding widens where it can be pressed, not the line. */
+@media (pointer: coarse) {
+  .guide-modal .guide-body a {
+    padding-block: 12px;
+  }
+}
+.guide-modal .guide-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 20px calc(24px + var(--safe-b));
+}
+/* Open-source licences: the full texts this app carries, on demand. */
+.licence-texts {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+.licence-list h3 {
+  margin: 16px 0 6px;
+  font-size: var(--fs-m);
+}
+.licence-list pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.dialog-text {
+  margin: 0;
+  color: var(--text-2);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+@media (max-width: 700px) {
+  .modal-backdrop:has(.modal-lg) {
+    padding: 0;
+  }
+  /* A page of its own there: clear of the status bar. */
+  :is(.modal-lg, .notification-inbox, .share-view, .ux-know-editor) > .modal-head {
+    min-height: calc(56px + var(--safe-t));
+    padding-top: var(--safe-t);
+  }
+  .modal-lg {
+    max-width: none;
+    height: 100%;
+    border-radius: 0;
+  }
+  .modal-backdrop:has(.modal-sm),
+  .modal-backdrop:has(.modal-md) {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .modal-sm,
+  .modal-md {
+    max-width: none;
+    border-radius: var(--r) var(--r) 0 0;
+    padding-bottom: var(--safe-b);
+    animation: sheet-in var(--t-slow) var(--ease-out);
+  }
+}
+
+/* ── Toasts ────────────────────────────────────────────────────────────── */
+/* Floating: in the corner on a computer, below the header on a phone (the newest only, with a count), over the foot of
+   the open list of chats, and at the top over a dialog. With the top bar they sit in it instead (.in-bar, below). */
+.toasts {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + var(--safe-b));
+  z-index: 110;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+  width: min(380px, calc(100vw - 32px));
+}
+@media (max-width: 700px) {
+  .toasts {
+    /* As wide as the chat's own column, so what is under it never sticks out at the side. */
+    width: min(440px, calc(100vw - 28px));
+    right: 50%;
+    transform: translateX(50%);
+    bottom: auto;
+    top: calc(var(--head-h) + 6px + var(--safe-t));
+    flex-direction: column-reverse;
+  }
+  .toasts:not(.in-bar, .open) > .toast:not(:last-child) {
+    display: none;
+  }
+  /* While a notice shows, the header is that much taller: the chat ends on a line under it, so a
+     message that happens to sit there never looks like a second card stacked behind the notice. */
+  .toasts:not(.in-bar):has(> .toast)::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    top: -6px;
+    bottom: -8px;
+    left: 50%;
+    width: 100vw;
+    transform: translateX(-50%);
+    background: var(--stone);
+    box-shadow: 0 var(--hair) 0 var(--hairline-soft);
+    pointer-events: none;
+    animation: fade-in 0.14s var(--ease);
+  }
+  .toasts:is(.over-modal, .over-list)::before {
+    display: none;
+  }
+  .toasts:not(.in-bar, .over-list) > .toast {
+    animation-name: toast-drop;
+  }
+}
+@media (min-width: 701px) {
+  .toasts:not(.in-bar) .toast-more {
+    display: none;
+  }
+}
+/* Over the open list: near the thumb, right above Settings and the bell, and never on the search. */
+.toasts.over-list {
+  inset: auto auto calc(66px + var(--safe-b)) 8px;
+  flex-direction: column;
+  transform: none;
+  width: calc(min(86vw, 320px) - 16px);
+}
+@media (max-width: 500px) {
+  .toasts.over-list {
+    width: calc(100vw - 16px);
+  }
+}
+/* Over a dialog: at the top, clear of its buttons, the newest first. */
+.toasts.over-modal {
+  top: calc(16px + var(--safe-t));
+  bottom: auto;
+  flex-direction: column-reverse;
+}
+/* There the dialog fills the screen: below its title and its close button, as below a chat's header. */
+@media (max-width: 700px) {
+  .toasts.over-modal {
+    top: calc(68px + var(--safe-t));
+  }
+}
+/* A passing notice lets clicks through to what's below, but for its own buttons. One with something to do takes them
+   whole: a press beside its button does nothing, and the pointer on it keeps it there. So does on a phone one with
+   something to open (or an error): a tap opens it, a swipe puts it away. */
+.toast {
+  pointer-events: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 8px 10px 12px;
+  border-radius: var(--r);
+  background: var(--overlay);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
+  font-size: var(--fs-s);
+  touch-action: none;
+  animation: rise-in var(--t) var(--ease-out) backwards;
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .toast-grab {
+    pointer-events: auto;
+  }
+}
+.toast:has(.btn) {
+  pointer-events: auto;
+}
+.toast-opens {
+  cursor: pointer;
+}
+.toast button {
+  pointer-events: auto;
+}
+.toast-icon {
+  flex: none;
+  margin-top: 3.5px;
+  color: var(--text-2);
+}
+.toast-error .toast-icon {
+  color: var(--err);
+}
+.toast-warning .toast-icon {
+  color: var(--warn);
+}
+.toast-success .toast-icon {
+  color: var(--ok);
+}
+.toast-body {
+  flex: 1;
+  min-width: 0;
+  /* One line sits level with the buttons beside it; more start at the top. */
+  min-height: 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.toast-title {
+  font-weight: 600;
+  margin-bottom: 1px;
+}
+.toast-msg {
+  color: var(--text-2);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
+  overflow: hidden;
+}
+/* News of a chat: whose, and what it wants, a line each. The whole card opens it. */
+.toast-news {
+  align-items: center;
+}
+.toast-news :is(.toast-title, .toast-msg) {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (pointer: coarse) {
+  .toast-news .btn-sm {
+    display: none;
+  }
+}
+.toast .btn-sm {
+  height: 26px;
+  min-height: 26px;
+}
+/* A finger's own size. (The one line in the top bar has its area over and under it, styles/touch.css.) */
+@media (pointer: coarse) {
+  .toast:not(.toast-pill):has(.btn) {
+    align-items: center;
+    padding-block: 6px;
+  }
+  .toast:not(.toast-pill):has(.btn) > .toast-icon {
+    margin-top: 0;
+  }
+  .toast .btn-sm {
+    height: 44px;
+    min-height: 44px;
+    padding-inline: 16px;
+  }
+}
+.toast-x {
+  width: 24px !important;
+  height: 24px !important;
+}
+/* "+2": the others behind the newest; a tap shows them all. */
+.toast-more {
+  flex: none;
+  height: 24px;
+  min-width: 28px;
+  padding: 0 6px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--r);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.toast-more:hover,
+.toast-more[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+@keyframes toast-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* In the top bar (an unfolded phone, a computer): the newest as one line in the bar's free middle,
+   never over a tile or the bar's own buttons; the others drop down under it on request.
+   .tb-toasts is that free middle (TopBar.tsx); the toasts are drawn over it. */
+.tb-toasts {
+  flex: 1;
+  min-width: 44px;
+  align-self: stretch;
+}
+.toasts.in-bar {
+  top: var(--bar-y);
+  left: var(--bar-x);
+  right: auto;
+  bottom: auto;
+  width: var(--bar-w);
+  height: var(--bar-h);
+  transform: none;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+}
+.toast-pill {
+  pointer-events: auto;
+  position: relative;
+  min-width: 0;
+  max-width: min(560px, 100%);
+  height: 30px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 3px 0 9px;
+  border-radius: var(--r);
+  font-size: var(--fs-s);
+  animation: toast-drop var(--t) var(--ease-out) backwards;
+}
+.toast-pill:not(.newest) {
+  display: none;
+}
+.toast:is(.toast-pill, .toast-news) .toast-icon {
+  margin-top: 0;
+}
+.toast-line {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+}
+.toast-line > span + span::before {
+  content: " · ";
+  color: var(--faint);
+  font-weight: 400;
+}
+.toast-line .toast-msg {
+  display: inline;
+}
+.toast-line .toast-title {
+  color: var(--text);
+}
+.toast-pill .btn-sm {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+}
+@media (pointer: coarse) {
+  .toast-pill {
+    height: 40px;
+  }
+  .toast-pill .btn-sm {
+    height: 34px;
+    min-height: 34px;
+    padding: 0 14px;
+  }
+}
+.toast-pill .toast-more {
+  height: 22px;
+}
+.toast-pill .toast-x {
+  width: 22px !important;
+  height: 22px !important;
+}
+.toast-list {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: var(--list-x);
+  width: var(--list-w);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+.toast-list .toast {
+  pointer-events: auto;
+  animation-name: toast-drop;
+}
+
+/* ── Tooltip ───────────────────────────────────────────────────────────── */
+.tooltip {
+  position: fixed;
+  z-index: 130;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: 280px;
+  padding: 4px 8px;
+  border-radius: var(--r);
+  background: var(--text);
+  color: var(--grout);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  white-space: pre-line;
+  animation: fade-in var(--t) var(--ease);
+}
+.tooltip kbd {
+  height: 16px;
+  min-width: 16px;
+  font-size: var(--fs-xs);
+  color: inherit;
+  opacity: 0.75;
+  border-color: currentColor;
+  border-bottom-width: 1px;
+}
+
+/* ── Directory browser ─────────────────────────────────────────────────── */
+.dirb-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+.dirb-path {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  color: var(--faint);
+}
+.crumb {
+  padding: 2px 6px;
+  border-radius: var(--r);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+/* A finger gets the whole space between the field and the list. */
+[data-touch] .crumbs {
+  margin-block: -10px;
+}
+[data-touch] .crumb {
+  min-width: 44px;
+  height: 44px;
+}
+[data-touch] :is(.dirb-item, .dirb-new-btn, .dirb-path .btn, .dirb-foot .inline-toggle) {
+  height: 44px;
+}
+.crumb:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.dirb-list {
+  height: min(46vh, 380px);
+  overflow-y: auto;
+  border-radius: var(--r);
+  padding: 4px;
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+.dirb-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r);
+  text-align: left;
+  font-size: var(--fs-m);
+}
+.dirb-item span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.dirb-item .icon:first-child {
+  color: var(--muted);
+}
+.dirb-item.file .icon:first-child {
+  color: var(--faint);
+}
+.dirb-item:hover:not(:disabled) {
+  background: var(--hover);
+}
+.dirb-item.file {
+  color: var(--muted);
+}
+/* "New folder": the first row of the list, kept in view while the list scrolls. */
+.dirb-new {
+  position: sticky;
+  top: calc(var(--hair) - 4px);
+  z-index: 1;
+  /* The list's own line stays in sight around it. */
+  margin: calc(var(--hair) - 4px) calc(var(--hair) - 4px) 2px;
+  padding: calc(4px - var(--hair));
+  background: var(--sunken);
+  border-radius: var(--r) var(--r) 0 0;
+}
+.dirb-new-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r);
+  text-align: left;
+  font-size: var(--fs-m);
+  color: var(--accent-text);
+}
+.dirb-new-btn:hover {
+  background: var(--hover);
+}
+.dirb-new-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 4px 0 10px;
+}
+.dirb-new-form > .icon:first-child {
+  flex: none;
+  color: var(--muted);
+}
+.dirb-new-name {
+  flex: 1;
+  min-width: 0;
+  height: var(--ctl);
+}
+.dirb-new-error {
+  margin: 2px 10px 4px;
+  font-size: var(--fs-s);
+  line-height: 1.35;
+}
+.dirb-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ── Empty states & skeletons ──────────────────────────────────────────── */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px 16px;
+  color: var(--muted);
+  text-align: center;
+}
+.empty-state p {
+  margin: 0;
+  max-width: 44ch;
+  line-height: 1.55;
+}
+.empty-state .empty-icon {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r);
+  background: var(--raised);
+  box-shadow: 0 0 0 var(--hair) var(--hairline);
+  color: var(--muted);
+}
+.empty-state strong {
+  color: var(--text);
+  font-weight: 600;
+}
+/* Skeletons: still stone, no shimmer. */
+.sk {
+  height: 11px;
+  border-radius: var(--r-xs);
+  background: var(--hover);
+}
+.w80 {
+  width: 80%;
+}
+.w70 {
+  width: 70%;
+}
+.w60 {
+  width: 60%;
+}
+.w40 {
+  width: 40%;
+}
+
+
+
+

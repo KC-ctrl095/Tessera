@@ -1,0 +1,69 @@
+[
+  {
+    "ms": 982,
+    "text": "the",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1332,
+    "text": "the weather",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1546,
+    "text": "the weather tomorrow",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1705,
+    "text": "the weather tomorrow will execute",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1739,
+    "text": "the weather tomorrow we'll explain",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 2089,
+    "text": "the weather tomorrow looks clear",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 2660,
+    "text": "the weather tomorrow looks clear bought for",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 2847,
+    "text": "the weather tomorrow looks clear but bring a",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 3236,
+    "text": "the weather tomorrow looks clear but bring a jacket",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 3439,
+    "text": "the weather tomorrow looks clear but bring a jacket for",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 3736,
+    "text": "the weather tomorrow looks clear but bring a jacket for the evening",
+    "stable": 67,
+    "endpoint": false,
+    "final": true
+  }
+]

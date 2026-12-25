@@ -1,0 +1,45 @@
+/* The whole turn has one handle: one of the small lines (chat.css). */
+.item-fold:not(:has(.turn-fold-head:not([hidden]))) { display: none; }
+.turn-fold { min-width: 0; overflow-wrap: anywhere; }
+/* The mark moves while the agent works and nothing below it says so: opened, that is the step that runs. */
+.work-mark .tess i { background: currentColor; }
+:where(:not(.turn-fold.live)) > .small-line > .work-mark .tess i, .turn-fold.open .work-mark .tess i { opacity: .5; }
+.turn-fold-words { display: flex; min-width: 0; }
+/* What goes with a finished turn's words stands there only with room for all of it. */
+.turn-fold:not(.live) .turn-fold-words { flex-wrap: wrap; max-height: 1.5em; overflow: hidden; }
+.turn-fold-sum { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.turn-fold-now { color: var(--text-2); }
+/* It waits for the person and did nothing before that: its card says it all. (Its room stays, nothing moves.) */
+.turn-fold-head:has(.turn-fold-now:empty) { visibility: hidden; }
+/* (Not where it stands under what was said: there only the card comes after it.) */
+.item.turn-fold:has(.turn-fold-now:empty) { display: none; }
+/* Behind the words, and never cut: how far a plan is that doesn't stand above them, and for how long it has been at it. */
+.turn-step, .turn-time { flex: none; white-space: pre; }
+:is(.turn-step, .turn-time)::before { content: " · "; }
+/* What helps stands by the words that say what is wrong, and under them where there is no room beside. */
+.turn-fold:has(> .turn-help), .failed-row { display: flex; flex-wrap: wrap; align-items: center; }
+.turn-fold:has(> .turn-help) > .turn-fold-head { flex: 0 1 auto; width: auto; max-width: 100%; }
+.turn-fold:has(> .turn-help) > .plan-block { flex: 0 0 100%; min-width: 0; }
+.turn-help { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 4px 22px; }
+.item-foot > .turn-help { margin-left: 0; }
+.turn-signin { flex: 0 0 100%; min-width: 0; padding: 6px 0 8px 22px; }
+.failed .notice { flex: 0 1 auto; width: auto; }
+/* Signed in again since: it is told, it needs nothing. */
+.failed[data-over] .notice { color: var(--muted); }
+.failed-more { white-space: pre-line; }
+.step-time { font-size: var(--fs-s); font-weight: 400; color: var(--muted); white-space: pre; font-variant-numeric: tabular-nums; flex: none; }
+/* What the turn says stands close under its line, also while the words it takes the place of are still there, unseen. */
+:is(.item-fold, .turn-fold) + .item:has(.msg-assistant):not(.work-history),
+.item-fold + .work-note[hidden] + .item:has(.msg-assistant):not(.work-history) { margin-top: calc(8px - var(--gap)); }
+.item-fold:not(:has(.turn-fold-head:not([hidden]))) + .item { margin-top: 0; }
+@container pane (max-width: 390px) {
+  /* Let the question and the copy row fit together in short tiles. (Not less than the 8 px that row reaches into it.) */
+  .transcript-inner:is(.at-work, :has(> .item-foot .turn-foot.last)) { --end: 8px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .goal-details { animation: reveal var(--t) var(--ease-out) backwards; }
+  .plan-mark { transition: color var(--t); }
+}
+/* (Not the turn just watched: what was read under its line stays where it is. And not one of which something goes on.) */
+.no-work > .item-fold:not(.watched):has(.turn-fold:not(.open, .live, .goes)):not(:has(.plan-mark:not([data-state="done"]))) { display: none; }

@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.log
+# What a unit test that was cut off leaves behind (tests/unsent.test.mjs).
+.unsent-test-*/

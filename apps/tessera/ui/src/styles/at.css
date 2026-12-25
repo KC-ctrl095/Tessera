@@ -1,0 +1,74 @@
+/* "@" in the message box (components/chat/ComposerAt.tsx): the list, and the names that were picked. */
+.at-pop {
+  max-height: min(368px, var(--room, 368px));
+}
+.at-item {
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.at-sign {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  color: var(--muted);
+}
+.at-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--fs-s);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.at-title mark {
+  background: none;
+  color: inherit;
+  font-weight: 600;
+}
+.at-where {
+  flex: 1 1000 auto;
+  min-width: 0;
+  text-align: right;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+@media (pointer: coarse) {
+  .at-item {
+    min-height: 44px;
+  }
+}
+
+/* A name in the text: the box draws the words, this lies under them. */
+.comp-field {
+  position: relative;
+  z-index: 0;
+}
+.at-marks {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: -1;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: transparent;
+  pointer-events: none;
+}
+.at-marks mark,
+.at-name {
+  color: inherit;
+  background: var(--active);
+  border-radius: var(--r-xs);
+  box-shadow: 0 0 0 2px var(--active);
+}
+/* In my message, on its own ground. */
+.at-link {
+  cursor: pointer;
+}
+.at-link:hover {
+  color: var(--accent-text);
+}

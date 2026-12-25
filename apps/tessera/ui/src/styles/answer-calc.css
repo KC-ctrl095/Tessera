@@ -1,0 +1,211 @@
+/* The controls and results share the answer's edges, even in a narrow tile. */
+.answer-visual.answer-calc {
+  container: calculator / inline-size;
+  font-variant-numeric: normal;
+  line-height: 1.4;
+  --calc-target: 32px;
+  /* One of a few choices: with the frame around them as high as a field. A finger has all of its 44 px. */
+  --calc-cell: 28px;
+}
+@media (pointer: coarse) {
+  .answer-visual.answer-calc { --calc-target: 44px; --calc-cell: 44px; }
+}
+[data-touch] .answer-visual.answer-calc { --calc-target: 44px; --calc-cell: 44px; }
+.calc-body .answer-chart-title { margin-bottom: 14px; }
+.calc-inputs { display: grid; gap: 12px; padding-bottom: 16px; }
+.calc-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.calc-label { color: var(--text-2); font-weight: 500; font-size: .95em; }
+.calc-current, .calc-limits, .calc-field input, .calc-body .answer-value, .calc-legend span:last-child {
+  font-variant-numeric: tabular-nums;
+}
+.calc-body input:focus-visible, .calc-segments input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The fill follows the centre of the native thumb, including at both stops. */
+.calc-range { display: grid; }
+.calc-range .calc-row { display: grid; grid-template-columns: 1fr 1fr; }
+.calc-current { color: var(--accent-text); font-weight: 600; text-align: right; }
+.calc-slider { display: grid; align-items: center; }
+.calc-rail, .calc-slider input { grid-area: 1 / 1; }
+.calc-rail { background: var(--hairline-strong); border-radius: 2px; height: 4px; }
+.calc-rail span { display: block; background: var(--muted); border-radius: inherit; height: 100%; }
+.calc-slider input {
+  position: relative;
+  appearance: none;
+  cursor: pointer;
+  margin: 0;
+  width: 100%;
+  height: var(--calc-target);
+  background: none;
+  border-radius: var(--r);
+}
+.calc-slider input::-webkit-slider-thumb {
+  appearance: none;
+  background: var(--accent);
+  width: 16px;
+  height: 16px;
+  border-radius: var(--r-xs);
+}
+.calc-slider input::-moz-range-thumb {
+  background: var(--accent);
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: var(--r-xs);
+}
+.calc-limits { display: flex; justify-content: space-between; gap: 8px; font-size: .84em; color: var(--muted); }
+.calc-limits span:last-child { text-align: right; }
+
+.calc-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 65%;
+  color: var(--muted);
+  font-size: .92em;
+}
+.calc-field input {
+  background: var(--sunken);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r);
+  min-height: var(--calc-target);
+  width: 8em;
+  min-width: 0;
+  padding: 4px 8px;
+  text-align: right;
+  font-weight: 550;
+  color: var(--text);
+  appearance: textfield;
+}
+.calc-field input::-webkit-inner-spin-button { appearance: none; }
+.calc-field [aria-invalid="true"] { border-color: var(--err); }
+.calc-allowed { display: block; margin-block: -1px -2px; font-size: .86em; line-height: 1.2; font-weight: 500; color: var(--err); }
+.calc-allowed[hidden] { display: none; }
+.calc-toggle { min-height: var(--calc-target); cursor: pointer; }
+.calc-toggle input[type="checkbox"] {
+  flex: none;
+  display: grid;
+  align-items: center;
+  /* The app's switch (.toggle). */
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  padding: 3px;
+  appearance: none;
+  cursor: inherit;
+  border-radius: var(--r);
+  background: var(--switch-off);
+}
+.calc-toggle input::before { content: ''; width: 14px; height: 14px; border-radius: var(--r-xs); background: var(--switch-knob); }
+.calc-toggle input:checked { background: var(--accent); }
+.calc-toggle input:checked::before { justify-self: end; background: var(--accent-fg); }
+
+.calc-segments {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 1;
+  /* The app's choice of a few (.segmented). */
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+  font-size: .9em;
+}
+.calc-segments label { display: grid; position: relative; flex: 1 0 4.6em; max-width: 100%; min-width: min-content; }
+.calc-segments input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.calc-segments span {
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 4px 7px;
+  border-radius: var(--r-xs);
+  font-weight: 520;
+  color: var(--muted);
+  min-height: var(--calc-cell);
+}
+@media (hover: hover) {
+  .calc-segments label:hover span { background: var(--hover); color: var(--text); }
+}
+.calc-segments input:checked + span { color: var(--text); background: var(--active); box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong); }
+.calc-choice .calc-label { flex: 0 0 7.5em; }
+.calc-track.over { position: relative; }
+.calc-track.over::after { content: ""; position: absolute; inset-block: 0; left: var(--limit); width: 3px; background: var(--text); box-shadow: 0 0 0 2px var(--figure-bg); }
+
+/* Keep the graph and verdict together on short, split screens. */
+.calc-body .answer-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 0 14px;
+  border-top: var(--hair) solid var(--hairline);
+}
+.calc-body .answer-stat { padding-block: 15px; }
+.calc-body .answer-stat:last-child { padding-right: 0; }
+.calc-body .answer-value {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  height: 1.24em;
+  font-size: 1.5em;
+}
+.calc-body .answer-value > span { font-size: min(1em, 142cqi / var(--calc-chars)); white-space: nowrap; }
+.calc-track { display: flex; height: 10px; overflow: hidden; border-radius: 2px; background: var(--hairline-strong); }
+.calc-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  row-gap: 4px;
+  margin-top: 8px;
+  color: var(--text-2);
+  font-size: .9em;
+}
+.calc-legend > div { display: flex; align-items: baseline; gap: 7px; }
+.calc-legend > div:not(:last-child) { padding-right: 14px; }
+.calc-legend i { flex: none; width: 8px; height: 8px; border-radius: 2px; }
+.calc-legend span:last-child { color: var(--text); font-weight: 550; text-align: right; }
+.calc-message { display: grid; margin-top: 12px; color: var(--text-2); font-size: .96em; font-weight: 550; }
+.calc-message > * { grid-area: 1 / 1; }
+.calc-message > [aria-hidden] { visibility: hidden; padding-left: 23px; }
+.calc-verdict { display: flex; gap: 7px; }
+.calc-verdict svg { flex: none; width: 16px; height: 16px; margin-top: calc(.7em - 8px); }
+.calc-verdict.good { color: var(--ok); }
+.calc-verdict.warn { color: var(--warn); }
+.calc-verdict.bad { color: var(--err); }
+.calc-note { font-size: .86em; line-height: 1.5; color: var(--muted); }
+.calc-body:has(.calc-message, .calc-bar) .calc-note { margin-top: 7px; }
+
+@container calculator (max-width: 489.98px) {
+  .calc-choice { flex-direction: column; align-items: stretch; gap: 6px; }
+  .calc-segments, .calc-choice .calc-label { flex: auto; }
+  .calc-body .answer-grid, .calc-legend { grid-template-columns: 1fr; }
+  .calc-legend > div:not(:last-child) { padding-right: 0; }
+  .calc-body .answer-stat {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    align-items: center;
+    padding: 10px 0;
+    gap: 8px;
+  }
+  .calc-body .answer-stat + .answer-stat { border-top: var(--hair) solid var(--hairline); }
+  .calc-body .answer-value { font-size: 1.32em; margin-top: 0; text-align: right; }
+  .calc-body .answer-value small { font-size: .7em; }
+  .calc-track { margin-top: 4px; }
+  .calc-legend span:last-child { margin-left: auto; }
+}
+@media (max-height: 800px) {
+  @container calculator (max-width: 489.98px) {
+    .calc-body .answer-chart-title { margin-bottom: 8px; }
+    .calc-body .calc-legend { margin-top: 6px; }
+    .calc-body .calc-note { margin-top: 4px; }
+    .calc-inputs { gap: 8px; padding-bottom: 8px; }
+    .calc-choice { gap: 3px; }
+    .calc-body .answer-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 126px), 1fr)); }
+    .calc-body .answer-stat { display: block; padding: 8px 0; }
+    .calc-body .answer-stat + .answer-stat { border-top: none; }
+    .calc-body .answer-value { text-align: left; margin-top: 3px; }
+    .calc-legend { grid-template-columns: repeat(auto-fit, minmax(min(100%, 80px), 1fr)); gap: 4px; }
+    .calc-legend > div { flex-wrap: wrap; gap: 1px 5px; }
+    .calc-legend span:last-child { flex-basis: 100%; text-align: left; padding-left: 13px; }
+  }
+}

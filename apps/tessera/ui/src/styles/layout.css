@@ -1,0 +1,1899 @@
+/* ── App shell ─────────────────────────────────────────────────────────── */
+.app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--grout);
+}
+
+.splash {
+  flex: 1;
+  display: grid;
+  place-items: center;
+}
+
+.shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  padding-left: var(--safe-l);
+  padding-right: var(--safe-r);
+}
+
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  padding-top: var(--safe-t);
+  /* One layer for the top bar, the tiles and everything floating in them (the note editor's
+     format bubble and suggestions sit at z-index 500, its find bar at 300): whatever their own
+     z-index, they stay under dialogs, drawers, sheets and menus, which live above this layer. */
+  isolation: isolate;
+}
+
+/* ── Sidebar: set in the grout, beside the tiles ─────────────────────────── */
+.sidebar {
+  position: relative;
+  /* Grows with the text, so that names stay readable (components/SidebarEdge.tsx has the same sum). */
+  width: max(260px, min(18.5rem, 40vw));
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--grout);
+  padding-top: var(--safe-t);
+  min-height: 0;
+}
+.sidebar.drawer {
+  width: 100%;
+  height: 100%;
+  padding-bottom: var(--safe-b);
+  background: var(--stone);
+}
+
+.sb-top {
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px;
+  justify-content: space-between;
+  flex: none;
+}
+
+.sb-search {
+  margin: 2px 8px 6px;
+}
+
+.sb-ws {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* As wide as the search box over it. */
+  padding: 2px 8px 10px;
+  flex: none;
+}
+/* Whole names only (TopBar.tsx `fit`), and All beside them however many there are. */
+.sb-ws .ws-strip {
+  overflow: hidden;
+  padding: 4px;
+  margin: -4px;
+}
+.sb-ws .ws-pill {
+  flex: none;
+  max-width: 180px;
+  padding: 0 10px;
+}
+.sb-ws-all {
+  flex: none;
+  margin-left: auto;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border-radius: var(--r);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+.sb-ws-all:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.sb-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 8px 16px;
+  overscroll-behavior: contain;
+}
+
+.sb-sub {
+  padding: 8px 8px 3px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--faint);
+}
+.sb-sub.private {
+  color: var(--muted);
+}
+
+.srows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.srow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--r);
+}
+.srow:hover,
+.srow:focus-within {
+  background: var(--hover);
+}
+.srow.active {
+  background: var(--active);
+}
+.srow:active {
+  background: var(--pressed);
+}
+.srow.shown:not(.active) .srow-main {
+  color: var(--text);
+}
+.srow.paused .srow-title {
+  color: var(--faint);
+}
+.srow-main {
+  flex: 1;
+  min-width: 0;
+  height: var(--row-h);
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 0 var(--s1) 0 var(--s2);
+  text-align: left;
+  color: var(--text-2);
+  font-size: var(--fs-m);
+  border-radius: var(--r);
+}
+.srow.active .srow-main {
+  color: var(--text);
+}
+.srow-lead {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--faint);
+}
+.srow:hover .srow-lead,
+.srow.active .srow-lead {
+  color: var(--muted);
+}
+.srow.private .srow-lead {
+  color: var(--muted);
+}
+.srow-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.srow-meta {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.srow-more {
+  opacity: 0;
+  margin-right: 2px;
+}
+.srow:hover .srow-more,
+.srow:focus-within .srow-more,
+.srow-more[aria-expanded="true"] {
+  opacity: 1;
+}
+/* The row is what lights up, not a box in it that is taller than the row. */
+:root .srow .srow-more {
+  background: none;
+}
+.srow:has(> .srow-more[aria-expanded="true"]) {
+  background: var(--active);
+}
+/* Where a pinned chat that is being dragged would land. */
+.srow:is(.drop-before, .drop-after)::before {
+  content: "";
+  position: absolute;
+  inset: -1px 0 auto;
+  height: 2px;
+  background: var(--accent);
+}
+.srow.drop-after::before {
+  inset: auto 0 -1px;
+}
+/* An answer nobody has seen yet. */
+:is(.srow, .recent-row).news .srow-title {
+  color: var(--text);
+  font-weight: 650;
+}
+/* A chat: its name in the middle of the row, and what it is doing under it, where there is
+   something to say. All rows are as tall as two lines, so nothing below moves when a chat
+   starts or ends: only its name glides up and back. */
+.srow-chat .srow-main {
+  height: var(--chat-h);
+}
+.srow-text {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+.srow-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  line-height: 1.25rem;
+  transition: transform var(--t) var(--ease-out);
+}
+:is(.srow, .recent-row).says .srow-name {
+  transform: translateY(-0.5rem);
+}
+/* Two names that begin alike: what tells them apart, their end, stays whole beside as much of the beginning as has room.
+   Where that is less than 6.5em, the pair fills a line of its own and the name as a whole falls to a second one, the one
+   that shows: cut once, at its end. */
+.srow-title.apart {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-end;
+  height: 1.25rem;
+  white-space: pre;
+}
+.srow-title.apart > span {
+  flex: 9999 0 auto;
+  display: flex;
+}
+.srow-title.apart > span > :first-child {
+  flex: 1 1 auto;
+  width: 6.5em;
+  max-width: max-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.srow-title.apart > span > :last-child {
+  flex: none;
+}
+.srow-title.apart::after {
+  content: attr(data-whole);
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.srow-text > .state-line {
+  position: absolute;
+  inset: calc(50% + 1px) 0 auto;
+  animation: fade-in var(--t) var(--ease-out) backwards;
+}
+@media (pointer: coarse) {
+  .srow-text > .state-line {
+    top: calc(50% + 2px);
+  }
+}
+/* Compact with a mouse: one line, the sign and the time at its end. Its words are in the tooltip. */
+@media not all and (pointer: coarse) {
+  [data-density="compact"] .srow.says .srow-name {
+    transform: none;
+  }
+  [data-density="compact"] .srow-text > .state-line {
+    position: static;
+    flex: none;
+    margin-left: var(--s2);
+  }
+  [data-density="compact"] .srow-text > .state-line .state-text {
+    display: none;
+  }
+}
+@media (hover: none) {
+  .srow-more {
+    opacity: 0.55;
+  }
+  /* A finger's room beside the three dots begins under the time: what is empty there belongs to the name. */
+  .srow-main + .srow-more {
+    margin-left: -8px;
+  }
+}
+/* From text size Large on (lib/prefs.ts `tallRows`) a row is as tall as what it says: the name on up to two lines, one
+   small line under it, and clearly more room to the next row than inside one. The list counts with these numbers
+   (Sidebar.tsx `itemHeight`). The options have a place of their own: no line breaks anew under a pointer. */
+[data-tall-rows] .vrows > .srow-chat {
+  height: calc((1.2 * var(--lines, 1) + 2) * 1rem);
+}
+:root[data-tall-rows] :is(.srow-chat > .srow-main, .ux-job-row > .srow-main, .recent-row) {
+  height: auto;
+  min-height: 44px;
+  padding-block: 0.5rem;
+}
+[data-tall-rows] .srow > .srow-main {
+  padding-inline: var(--s2) var(--s1);
+}
+[data-tall-rows] :is(.srow-chat, .ux-job-row, .nrow) > .srow-more {
+  flex: 0 0 44px;
+  height: 44px;
+  margin: 0;
+}
+[data-tall-rows] .srow-text {
+  flex-direction: column;
+  align-items: stretch;
+  height: auto;
+}
+[data-tall-rows] :is(.srow, .recent-row) .srow-name {
+  flex: none;
+  flex-wrap: wrap;
+  gap: 0 var(--s2);
+  line-height: 1.2rem;
+  transform: none;
+  transition: none;
+}
+[data-tall-rows] :is(.srow-text, .nrow) .srow-title {
+  flex: 1 0 100%;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--lines, 2);
+  white-space: normal;
+  text-wrap-style: auto;
+  overflow-wrap: anywhere;
+}
+[data-tall-rows] .srow-meta {
+  font-size: var(--fs-xs);
+  line-height: 1rem;
+}
+[data-tall-rows] .srow-text > .state-line {
+  position: static;
+}
+/* (A task's row is as tall as its words need: nothing counts with it.) */
+[data-tall-rows] .ux-job-row .state-line {
+  height: auto;
+}
+[data-tall-rows] .ux-job-row .state-words {
+  white-space: normal;
+}
+/* With a mouse the ⋯ takes the place of the time at the row's end, or a place of its own where none
+   stands: names, times and signs have the whole width. The chat on screen always shows it, beside
+   them, and so does the row the keyboard is at. */
+@media (hover: hover) {
+  .srow-main {
+    padding-right: var(--s2);
+  }
+  :root:not([data-tall-rows]) .srow:not(.active, :focus-within) > .srow-more {
+    position: absolute;
+    right: 0;
+  }
+  :root:not([data-tall-rows]) .srow:not(.active, :focus-within):is(:hover, :has(> .srow-more[aria-expanded="true"])) :is(.srow-meta, .state-since) {
+    visibility: hidden;
+  }
+  :root:not([data-tall-rows]) .srow:not(.active, :focus-within):is(:hover, :has(> .srow-more[aria-expanded="true"])) :is(.srow-name:not(:has(.srow-meta)), .state-line:not(:has(.state-since))) {
+    padding-right: 24px;
+  }
+}
+.srow.dm .srow-title {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-xs);
+}
+.srow .av-stack {
+  --av-ring: var(--grout);
+}
+.srow.active .av-stack {
+  --av-ring: var(--stone);
+}
+
+.brow-av {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.brow .srow-name > .srow-title {
+  flex: 0 1 auto;
+  font-weight: 540;
+  color: var(--text);
+}
+.brow-yolo {
+  color: var(--yolo);
+  flex: none;
+}
+
+.sb-empty {
+  padding: 6px 10px;
+  margin: 0;
+  color: var(--faint);
+  font-size: var(--fs-s);
+}
+/* The empty chat list reads like the other empty ones (.sb-none). */
+.sb-first {
+  color: var(--muted);
+  line-height: 1.5;
+}
+.sb-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 10px;
+}
+
+.sb-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px calc(8px + var(--safe-b));
+  border-top: 1px solid var(--hairline-soft);
+}
+.sidebar.drawer .sb-foot {
+  padding-bottom: 8px;
+}
+
+/* Collapsed rail */
+.rail {
+  width: 52px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: calc(9px + var(--safe-t)) 0 10px;
+  background: var(--grout);
+}
+/* Showing the sidebar (Ctrl B, or the logo on the rail): the panel slides in and the tiles take
+   their new width at once (nothing is laid out frame by frame); hiding it, the rail fades in. Only
+   on a person's toggle (App.tsx data-sb-anim). */
+@keyframes sb-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+}
+.shell[data-sb-anim="open"] > .sidebar {
+  animation: sb-panel-in var(--t-slow) var(--ease-out);
+}
+.shell[data-sb-anim="close"] > .rail {
+  animation: fade-in var(--t) var(--ease-out);
+}
+.rail-logo {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r);
+  margin-bottom: 6px;
+}
+.rail-logo:hover {
+  background: var(--hover);
+}
+.rail-sep {
+  width: 18px;
+  height: var(--hair);
+  background: var(--hairline);
+  margin: 6px 0;
+}
+.rail-bot {
+  position: relative;
+}
+.rail-busy {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+}
+
+/* ── Drawer ────────────────────────────────────────────────────────────── */
+.drawer-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+}
+.drawer-layer.open {
+  pointer-events: auto;
+}
+.drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  transition: opacity var(--t) var(--ease);
+}
+.drawer-panel {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: min(86vw, 320px);
+  transform: translateX(-102%);
+  transition: transform var(--t-slow) var(--ease-out);
+  box-shadow: var(--hair) 0 0 var(--hairline-strong);
+  padding-left: var(--safe-l);
+  background: var(--stone);
+  touch-action: pan-y;
+}
+.drawer-layer.open .drawer-panel {
+  transform: translateX(0);
+}
+.drawer-layer.dragging .drawer-panel,
+.drawer-layer.dragging .drawer-backdrop {
+  transition: none;
+}
+.edge-swipe {
+  position: absolute;
+  left: 0;
+  /* The swipe gutter must not cover header controls or the top bar. */
+  top: calc(var(--safe-t) + max(44px, var(--head-h)));
+  bottom: 0;
+  width: 16px;
+  z-index: 20;
+  touch-action: none;
+}
+.main:has(> .topbar) > .edge-swipe {
+  top: calc(var(--safe-t) + 42px + var(--tile-gap) + max(44px, var(--head-h)));
+}
+@media (pointer: fine) {
+  .edge-swipe {
+    display: none;
+  }
+}
+
+/* ── Top bar ───────────────────────────────────────────────────────────── */
+.topbar {
+  position: relative;
+  flex: none;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--tile-gap) 0 calc(var(--tile-gap) + 2px);
+  background: var(--grout);
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* Match BP_DUAL even before the resize event unmounts the bar. Otherwise the
+   first phone layout still reserves a row above the tile and a tap can miss. */
+@media (width < 640px) {
+  .main > .topbar { display: none; }
+}
+/* Mosaics: each a number and a few tesserae, one per tile. */
+.ws-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+/* Named tabs stay in one row, whole ones only (TopBar.tsx `fit`). */
+.topbar .mosaic-tabs {
+  overflow: hidden;
+  padding: 4px;
+  margin: -4px 0 -4px -6px;
+}
+.mosaic-tabs .ws-pill {
+  flex: none;
+  min-width: 104px;
+  max-width: 180px;
+  justify-content: flex-start;
+}
+/* With a mouse the tab starts on the tile's edge, so its name sits on the tile title's line. It has as much room after it:
+   the tab's end stands in there, and nothing moves when it has something to say. */
+@media (pointer: fine) {
+  .topbar .mosaic-tabs .ws-pill { padding-inline: 24px; }
+  .topbar .mosaic-tabs .ws-end { position: absolute; right: 5px; }
+  .topbar .mosaic-tabs .ws-del { right: 1px; }
+}
+/* The open mosaic is the filled one. The others are plain names until the pointer is on them. */
+.mosaic-tabs .ws-pill.active {
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+/* Half a window: one name for all of them, with its list behind it. */
+.topbar .ws-pick {
+  flex: none;
+  max-width: 220px;
+  margin-left: -6px;
+  padding: 0 10px 0 24px;
+  color: var(--text);
+}
+.ws-title {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.topbar .tb-mosaics {
+  width: auto;
+  display: inline-flex;
+  gap: 6px;
+  padding: 0 8px;
+  white-space: nowrap;
+  font-size: var(--fs-s);
+}
+.topbar .tb-new {
+  flex: none;
+}
+.ws-pill[hidden] {
+  display: none;
+}
+.ws-pill {
+  position: relative;
+  height: 32px;
+  min-width: 40px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: var(--r);
+  color: var(--faint);
+  font-size: var(--fs-m);
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.ws-pill:hover {
+  background: var(--hairline-soft);
+  color: var(--text);
+}
+/* The open mosaic: a filled tab in the tile's own stone, no rule across its top. */
+.ws-pill.active {
+  background: var(--active);
+  color: var(--text);
+}
+.ws-pill.hint {
+  background: var(--active);
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
+  color: var(--text);
+}
+.ws-pill .ws-lock {
+  margin-left: -3px;
+  color: var(--muted);
+}
+/* Its end: the tiles as they lie, or the one sign there is something to say with. As wide with either. */
+.ws-end {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 14px;
+}
+.ws-map {
+  position: relative;
+  width: 14px;
+  height: 11px;
+}
+.ws-map i {
+  position: absolute;
+  background: currentColor;
+  opacity: 0.35;
+}
+.ws-pill.active .ws-map .f {
+  background: var(--accent);
+  opacity: 1;
+}
+/* Delete a mosaic: a small × in that place while the pointer is on the tab (right-click and long-press offer it too). */
+.ws-del {
+  position: absolute;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r);
+  color: var(--muted);
+  opacity: 0;
+}
+.ws-del:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+@media (hover: hover) {
+  .mosaic-tabs .ws-pill:is(:hover, :focus-visible) .ws-del {
+    opacity: 1;
+  }
+  .mosaic-tabs .ws-pill:has(.ws-del):is(:hover, :focus-visible) .ws-end {
+    visibility: hidden;
+  }
+}
+@media (hover: none) {
+  .ws-del {
+    display: none;
+  }
+}
+.tb-icon {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r);
+  color: var(--muted);
+}
+.tb-icon:hover,
+.tb-icon[aria-expanded="true"] {
+  background: var(--hairline-soft);
+  color: var(--text);
+}
+/* New: a chat with one click; the chevron offers a web view or a note. */
+.tb-new {
+  height: 32px;
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: var(--r);
+  overflow: hidden;
+  color: var(--accent-fg);
+  background: var(--accent);
+}
+.tb-new > button {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+}
+.tb-new-main {
+  gap: 7px;
+  padding: 0 10px 0 10px;
+  font-size: var(--fs-s);
+  font-weight: 560;
+}
+.tb-new-more {
+  padding: 0 7px;
+  box-shadow: inset var(--hair) 0 0 color-mix(in srgb, var(--accent-fg) 22%, transparent);
+}
+.tb-new .icon {
+  color: currentColor;
+}
+.tb-new > button:hover,
+.tb-new > button[aria-expanded="true"] {
+  background: var(--primary-hover);
+}
+.tb-new > button:focus-visible {
+  outline: 2px solid var(--accent-fg);
+  outline-offset: -3px;
+}
+@media (max-width: 820px) {
+  .tb-new-main span {
+    display: none;
+  }
+  .tb-new-main {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+  .tb-new-more {
+    padding: 0 5px;
+  }
+}
+
+/* ── The mosaic: tiles set in grout ──────────────────────────────────────── */
+.workspace {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  background: var(--grout);
+  /* The strokes the browser takes for itself on phones and foldables. */
+  --strokes: pan-y pinch-zoom;
+}
+/* Two side by side: two fingers spread give one of them the screen, pinched they take it back (Workspace.tsx), and the page stays as big as it is. */
+.workspace.multi[data-mode="dual"] { --strokes: pan-y; }
+
+.ws-track {
+  position: absolute;
+  inset: 0;
+}
+.workspace[data-mode="mobile"],
+.workspace[data-mode="dual"] {
+  touch-action: var(--strokes);
+}
+/* The rule above doesn't reach inside a scroll container: the browser lets every
+   scroller pan sideways again, so a stroke that starts on one without a rule of its
+   own (a new chat's welcome, tool output, the notes editor) would be taken by the
+   browser and the swipe would never start. Everything in a tile pans up and down
+   only; a component's own touch-action still wins (zero specificity), and text
+   fields keep theirs. Wide things still scroll sideways: Workspace.tsx does it. */
+:where(.workspace[data-mode="mobile"], .workspace[data-mode="dual"]) :where(.pane *:not(input, textarea:not([data-swipe]))) {
+  touch-action: var(--strokes);
+}
+
+/* Page position. */
+.ws-dots {
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  z-index: 5;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 3px;
+  pointer-events: none;
+}
+.topbar > .ws-dots {
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+/* In the middle while there is one mosaic. Beside the tabs of several they stand at the other end, and the
+   names have the room. */
+.topbar:has(.mosaic-tabs > :nth-child(2)) > .ws-dots {
+  position: static;
+  flex: none;
+  margin: 0 var(--s2);
+  transform: none;
+}
+/* A message has room whatever stands in the bar: the tabs' end makes it. It never shares it with the page marks. */
+.tb-toasts.taken {
+  min-width: min(280px, 36%);
+}
+.topbar:has(> .tb-toasts.taken) > .ws-dots {
+  visibility: hidden;
+}
+.ws-dots button {
+  width: 4px;
+  height: 4px;
+  border-radius: 0;
+  background: var(--faint);
+  opacity: 0.6;
+}
+.ws-dots button.on {
+  background-color: var(--text);
+  opacity: 1;
+}
+/* As the signs on tabs: look here, and something new. */
+.ws-dots button:is([data-state="needs"], [data-state="stopped"]) {
+  background-color: var(--warn);
+  opacity: 1;
+}
+.ws-dots button[data-state="done"] {
+  background-color: var(--accent);
+  opacity: 1;
+}
+/* With a mouse: a mark to see and room around it to press. */
+.ws-dots[role="group"] {
+  gap: 0;
+  pointer-events: auto;
+}
+.ws-dots[role="group"] button {
+  width: 22px;
+  height: 28px;
+  padding: 10px 7px;
+  background-clip: content-box;
+}
+.ws-dots[role="group"] button:hover {
+  opacity: 1;
+}
+
+/* A tile: a stone slab. The grout around it is its border. */
+.pane {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--stone);
+  container-type: size;
+  container-name: pane;
+  /* Geometry changes at once; the tile glides there with a transform (FLIP in Workspace.tsx). */
+}
+.workspace.framed .pane {
+  border-radius: var(--tile-r);
+}
+/* The tile you're in: slightly lighter stone and a single focus line. */
+.workspace.framed .pane.focused {
+  background: var(--stone-focus);
+}
+.pane::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: var(--hair);
+  z-index: 26;
+  pointer-events: none;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease);
+  /* Drawn as one piece: on a screen that scales by a fraction the tile's top falls between two device
+     pixels, and a line painted with the tile came out bright on one stretch and faint on the next. */
+  will-change: opacity;
+}
+.workspace.framed.multi .pane.focused::before {
+  opacity: 1;
+}
+/* A file dragged over it may be let go anywhere on it (lib/fileDrop.ts). */
+.pane.takes-files::after {
+  content: "";
+  position: absolute;
+  z-index: 26;
+  inset: 0;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  border-radius: inherit;
+}
+.workspace.framed:not(.multi) .pane::before {
+  opacity: 0;
+}
+/* Unfocused tiles are only slightly dimmed: their chrome recedes. */
+[data-dim="1"] .workspace.framed.multi .pane:not(.focused) .pane-head {
+  color: var(--muted);
+}
+[data-dim="1"] .workspace.framed.multi .pane:not(.focused) .title-text,
+[data-dim="1"] .workspace.framed.multi .pane:not(.focused) .bot-name {
+  color: var(--text-2);
+}
+.workspace[data-mode="mobile"] .pane {
+  animation: none;
+}
+/* A tile picked up by its header: it lifts off the grout and follows the pointer
+   (transform set per frame by lib/drag.ts). */
+.pane.lifted {
+  z-index: 40;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
+  will-change: transform;
+  transition: none;
+}
+.dragging-now,
+.dragging-now * {
+  cursor: grabbing !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+/* A page drawn in a chat or a tile would swallow the pointer on its way across: none takes it during a drag. */
+.dragging-now iframe { pointer-events: none !important; }
+/* The place it left: a quiet dashed outline in the grout. */
+.drag-socket {
+  position: absolute;
+  border-radius: var(--tile-r);
+  background: color-mix(in srgb, var(--sunken) 55%, transparent);
+  outline: 1px dashed var(--faint);
+  outline-offset: -1px;
+  pointer-events: none;
+}
+@keyframes tile-close {
+  to {
+    opacity: 0;
+  }
+}
+.tile-ghost {
+  position: absolute;
+  border-radius: var(--tile-r);
+  background: var(--stone);
+  animation: tile-close var(--t) var(--ease-out) forwards;
+  pointer-events: none;
+}
+
+/* Where a drop lands: one preview for the workspace, gliding between zones. */
+.drop-preview {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  border-radius: var(--tile-r);
+  background: var(--hairline);
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
+  transform-origin: center;
+  animation: drop-in var(--t) var(--ease-out);
+}
+@keyframes drop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+.drop-chip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  /* Above the lifted tile, which hangs below the pointer. */
+  z-index: 45;
+  pointer-events: none;
+  padding: 5px 11px;
+  border-radius: var(--r);
+  background: var(--overlay);
+  box-shadow:
+    0 0 0 var(--hair) var(--hairline-strong),
+    var(--shadow-pop);
+  font-size: var(--fs-s);
+  font-weight: 560;
+  color: var(--text);
+  white-space: nowrap;
+  transition: transform var(--t) var(--ease-out);
+  animation: fade-in var(--t) var(--ease-out);
+}
+/* A chat or bot dragged from the sidebar. */
+.drag-card {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 95;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  padding: 7px 12px 7px 9px;
+  border-radius: var(--r);
+  background: var(--overlay);
+  box-shadow:
+    0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
+  font-size: var(--fs-s);
+  font-weight: 550;
+  color: var(--text);
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.drag-card > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drag-card-mark {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--r-xs);
+  background: var(--text);
+  margin-right: 10px;
+}
+
+/* Dividers live in the grout. */
+.divider {
+  position: absolute;
+  z-index: 6;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.divider.h {
+  cursor: col-resize;
+}
+.divider.v {
+  cursor: row-resize;
+}
+/* On hover the whole joint lights up faintly, with a grip in its middle. */
+.divider::before {
+  content: "";
+  position: absolute;
+  border-radius: 0;
+  background: transparent;
+}
+.divider.h::before {
+  top: 6px;
+  bottom: 6px;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+}
+.divider.v::before {
+  left: 6px;
+  right: 6px;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+}
+.divider:hover::before {
+  background: var(--hairline);
+}
+/* The grab handle: a small pill in the middle of the grout, always there
+   (quietly), brighter under the pointer, accent while dragging. The same
+   pill is the handle between the two tiles of a foldable. */
+.divider-grip,
+.dual-grip {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-radius: var(--r-xs);
+  background: color-mix(in srgb, var(--muted) 42%, transparent);
+  transition: transform var(--t-fast) var(--ease-out);
+}
+.divider.h .divider-grip,
+.dual-grip {
+  width: 4px;
+  height: 36px;
+}
+.divider.v .divider-grip {
+  height: 4px;
+  width: 36px;
+}
+.divider:hover .divider-grip,
+.divider:focus-visible .divider-grip {
+  background: var(--muted);
+}
+.divider.h:hover .divider-grip {
+  transform: scaleY(1.3333);
+}
+.divider.v:hover .divider-grip {
+  transform: scaleX(1.3333);
+}
+.workspace.resizing .divider:active .divider-grip,
+.workspace.resizing .divider-grip.on {
+  background: var(--accent);
+}
+.workspace.resizing .divider:active::before {
+  background: var(--faint);
+}
+/* The cursor of a held grip shows over all of the tiles, from one sheet on top of them: on the workspace
+   every element in it would inherit it, and all of them were styled anew at the press and at the release. */
+.workspace.resizing::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  cursor: col-resize;
+}
+
+/* Monocle tabs */
+.ws-tabs {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 5;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 0 var(--tile-gap);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ws-tab {
+  flex: 0 1 220px;
+  min-width: 90px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  border-radius: var(--r);
+  color: var(--muted);
+}
+.ws-tab:hover {
+  background: var(--hairline-soft);
+  color: var(--text-2);
+}
+.ws-tab.active {
+  background: var(--stone-focus);
+  color: var(--text);
+}
+.ws-tab-main {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 4px 0 10px;
+  font-size: var(--fs-s);
+  text-align: left;
+}
+.ws-tab-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ws-tab-x {
+  width: 22px;
+  height: 22px;
+  margin-right: 4px;
+  border-radius: var(--r);
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  opacity: 0;
+}
+.ws-tab:hover .ws-tab-x,
+.ws-tab.active .ws-tab-x,
+.ws-tab-x:focus-visible {
+  opacity: 1;
+}
+.ws-tab-x:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.ws-tab-add {
+  margin-bottom: 3px;
+}
+.ws-tab.news .ws-tab-label {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.placeholder-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+/* ── Connection ────────────────────────────────────────────────────────── */
+/* No connection: a word in the bar's own space (the top bar, a phone's tile header), nothing over the tiles. */
+.offline {
+  position: relative;
+  flex: none;
+  height: 30px;
+  padding: 0 8px;
+  font-size: var(--fs-s);
+  white-space: nowrap;
+  color: var(--muted);
+  animation: fade-in var(--t) var(--ease) both;
+}
+.offline::after {
+  content: "";
+  position: absolute;
+  inset: -7px 0;
+}
+.offline:hover {
+  color: var(--text);
+}
+/* It can't get better by itself. */
+.offline.warn {
+  color: var(--warn);
+}
+
+.conn-badge {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 8px;
+  border-radius: var(--r);
+  text-align: left;
+}
+.conn-badge:hover {
+  background: var(--hover);
+}
+.conn-badge.compact {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  justify-content: center;
+}
+.conn-dot {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 0;
+  flex: none;
+  background: var(--faint);
+}
+[data-state="connected"] > .conn-dot,
+.conn-dot[data-state="connected"] {
+  background: var(--ok);
+}
+.conn-badge.warn[data-state="connected"] > .conn-dot {
+  background: var(--warn);
+}
+[data-state="connecting"] > .conn-dot,
+.conn-dot[data-state="connecting"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 var(--hair) var(--warn);
+}
+[data-state="offline"] > .conn-dot,
+.conn-dot[data-state="offline"] {
+  background: var(--err);
+}
+.conn-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+.conn-name {
+  font-size: var(--fs-s);
+  font-weight: 560;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.conn-sub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.conn-lock {
+  color: var(--ok);
+}
+.conn-badge.warn .conn-sub {
+  color: var(--warn);
+}
+.conn-pop {
+  width: 340px;
+}
+.conn-details {
+  width: 340px;
+  max-width: calc(100vw - 16px);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.conn-details-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 4px 2px;
+}
+.sec-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  font-size: var(--fs-s);
+  line-height: 1.45;
+}
+.sec-note > .icon {
+  margin-top: 1px;
+  color: var(--muted);
+}
+.sec-note.ok > .icon {
+  color: var(--ok);
+}
+.sec-note.warn > .icon,
+.sec-note.warn .sec-title {
+  color: var(--warn);
+}
+.sec-note.subtle {
+  background: transparent;
+}
+.sec-note .btn {
+  align-self: center;
+  flex: none;
+}
+.sec-title {
+  font-weight: 600;
+  color: var(--text);
+}
+.sec-sub {
+  color: var(--muted);
+}
+.sec-sub .mono {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.conn-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--r);
+  background: var(--raised);
+  font-size: var(--fs-s);
+  color: var(--err);
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.conn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 0;
+}
+.endpoint-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.endpoint-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--r);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  min-width: 0;
+}
+.endpoint-list li .icon {
+  color: var(--faint);
+}
+.endpoint-list li.active {
+  color: var(--text);
+  background: var(--hover);
+}
+.ep-kind {
+  font-family: var(--font);
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  flex: none;
+}
+
+.connect-screen {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: calc(40px + var(--safe-t)) 16px calc(24px + var(--safe-b));
+  background: var(--grout);
+}
+.connect-card {
+  width: min(440px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+  animation: rise-in var(--t) var(--ease);
+}
+.connect-mark {
+  position: relative;
+  padding: 18px;
+  margin-bottom: 6px;
+}
+.connect-card h1 {
+  margin: 0;
+  font-size: 2rem;
+  line-height: 1.15;
+}
+.connect-card p {
+  margin: 0;
+}
+.connect-card .endpoint-list {
+  width: 100%;
+  margin: 6px 0;
+  padding: 6px;
+  border-radius: var(--r);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+.connect-card .conn-error {
+  width: 100%;
+}
+.connect-recovery {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.connect-recovery .conn-error {
+  overflow-wrap: anywhere;
+}
+.connect-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* ── Shared by forms (the pairing screens have styles/onboarding.css) ──── */
+.disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-s);
+  font-weight: 580;
+  color: var(--muted);
+  align-self: flex-start;
+  padding: 2px 0;
+  text-align: left;
+}
+.disclosure:hover {
+  color: var(--text);
+}
+.disclosure .count {
+  font-weight: 500;
+  color: var(--faint);
+}
+.disc-chev {
+  transition: transform var(--t) var(--ease);
+}
+[aria-expanded="true"] > .disc-chev {
+  transform: rotate(90deg);
+}
+.advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  animation: rise-in var(--t) var(--ease);
+}
+.endpoint-row,
+.header-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.header-row > .input {
+  flex: 0.9;
+}
+.header-row > .secret {
+  flex: 1.1;
+}
+.add-row {
+  align-self: flex-start;
+}
+.modal-lede {
+  margin: 0 0 14px;
+  line-height: 1.5;
+}
+
+/* ── All mosaics: a page of its own (the level above a mosaic's tile
+   overview), each mosaic a big card drawn as its tiles. It shares the
+   overview's frame (.overview) on every screen size. ─────────────────── */
+.overview.mosaics-page {
+  z-index: 66;
+}
+.mosaics-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  align-content: start;
+  gap: 10px;
+  padding: 2px 12px 16px;
+  touch-action: pan-y;
+}
+@media (min-width: 1100px) {
+  /* A few of them are large: as wide as there is room, but none fills a whole screen. */
+  .mosaics-grid {
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    max-width: calc(var(--n) * 654px + 40px);
+    gap: 14px;
+    padding: 4px 20px 20px;
+  }
+  .mosaics-page .overview-head {
+    padding-right: 20px;
+  }
+}
+/* Cards are divs, not buttons: a button's flex children don't always stretch (Android's WebView). */
+.mz-card {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 10px 11px;
+  border-radius: var(--r);
+  background: var(--stone);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+  outline: none;
+}
+/* The mosaic on the screen has the accent's edge; under the pointer the edge is one step lighter. */
+.mz-card:hover {
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.mz-card.current {
+  box-shadow: inset 0 0 0 var(--hair) var(--accent);
+}
+.mz-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.mz-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 28px;
+  margin-bottom: 8px;
+  padding: 0 0 0 2px;
+}
+.mz-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-m);
+  font-weight: 560;
+  color: var(--text);
+}
+.mz-lock {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted);
+}
+.mz-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+}
+.mz-more {
+  flex: none;
+  margin: -4px -4px -4px 0;
+}
+.mz-preview {
+  position: relative;
+  display: block;
+  width: 100%;
+  border-radius: var(--r);
+  overflow: hidden;
+  background: var(--grout);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+.mz-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: var(--fs-s);
+  color: var(--faint);
+}
+/* Scoped class names only: plain ones (.board, .approval) belong to other parts of the app. */
+.mz-tile {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--r);
+  background: var(--raised);
+  color: var(--text-2);
+}
+.mz-tile.is-private {
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.mz-card.news .mz-name,
+.mz-tile.news .mz-tile-title {
+  color: var(--text);
+  font-weight: 700;
+}
+.mz-tile-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 14px;
+  color: var(--faint);
+}
+.mz-tile-top > :is(.sq, .tess) {
+  flex: none;
+  margin-left: auto;
+}
+/* A flat one: its name beside the sign. */
+.mz-tile.flat {
+  justify-content: center;
+  padding-block: 0;
+}
+.mz-tile-top > .mz-tile-title {
+  flex: 1;
+  min-width: 0;
+}
+.mz-tile.is-board .mz-tile-top {
+  color: var(--muted);
+}
+/* As many whole lines as the tile has room for (MosaicsPage.tsx counts them): its name, and what it asks. */
+.mz-tile-text {
+  flex: none;
+  width: 100%;
+  font-size: var(--fs-xs);
+  line-height: 16px;
+  color: var(--warn);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mz-tile-title {
+  font-size: var(--fs-xs);
+  font-weight: 560;
+  color: var(--text);
+}
+.mz-more-tiles {
+  position: absolute;
+  right: 6px;
+  bottom: 5px;
+  padding: 0 5px;
+  border-radius: var(--r-xs);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  background: var(--overlay);
+}
+/* Two-up on foldables: a grip in every gap of the row, so it slides with the tiles beside it. At rest only
+   the one between the two on screen shows (the next one stands on the very edge), and only that one takes a finger. */
+.gap-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 7;
+  width: 16px;
+  margin-left: -8px;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: opacity var(--t) var(--ease);
+}
+.gap-grip.dual-handle {
+  opacity: 1;
+  pointer-events: auto;
+  cursor: col-resize;
+  touch-action: none;
+}
+.workspace.sliding:not(.dragging) .gap-grip {
+  opacity: 1;
+}
+/* Taken on to the side: this tile goes when the finger lets go. */
+.pane {
+  transition: opacity var(--t) var(--ease);
+}
+.pane.leaving {
+  opacity: 0.35;
+}
+.pane.beside::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+}
+/* The grip is the big target for a finger (its ::before reaches past it). */
+.dual-grip {
+  position: relative;
+  inset: auto;
+  margin: 0;
+}
+.dual-grip::before {
+  content: "";
+  position: absolute;
+  inset: -22px -16px;
+}
+.dual-handle:hover .dual-grip,
+.dual-handle:focus-visible .dual-grip {
+  background: var(--muted);
+}
+.dual-handle.active .dual-grip {
+  height: 56px;
+  background: var(--accent);
+}
+.dual-handle:focus-visible {
+  outline: none;
+}
+
+/* ── One tile over the whole screen, and back (FullScreenButton.tsx): as quiet as the close beside it ── */
+.head-max[aria-pressed="true"] {
+  color: var(--text);
+}
+
+/* Dragging a tile to a side or corner of the mosaic: where it would snap. */
+.drop-preview.snap-zone {
+  background: var(--hairline-strong);
+}
+/* A tile carried to a side of the screen (phones, foldables): the page turns that way. */
+.page-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 40;
+  width: 44px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  color: var(--text);
+  animation: fade-in var(--t) var(--ease);
+}
+.page-edge[data-side="left"] {
+  left: 0;
+  background: var(--scrim);
+}
+.page-edge[data-side="right"] {
+  right: 0;
+  background: var(--scrim);
+}
+/* The notification center's bell (NotificationBell.tsx); its own styles load with it. */
+.notification-bell { position: relative; }
+/* (Its number stands over its right edge: from there it is 8 px to "New chat".) */
+@media (pointer: fine) {
+  .topbar .notification-bell { margin-right: 6px; }
+}
+/* The unread count: small, on the bell's shoulder (wherever the button's edge is), set off from the
+   bell by a ring of the bar's colour; past 9 it says 9+ (the label has the number). */
+.notification-badge {
+  position: absolute;
+  left: calc(50% + 2px);
+  top: calc(50% - 13px);
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3.5px;
+  border-radius: var(--r-xs);
+  background: var(--accent);
+  color: var(--accent-fg);
+  box-shadow: 0 0 0 var(--hair) var(--grout);
+  font-size: 9px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+/* How many need the person, in their colour; else how many are new, which can wait. */
+.notification-badge:not(.asks) {
+  background: var(--muted);
+  color: var(--grout);
+}
+.notification-badge.asks {
+  background: var(--warn);
+}
+.sidebar.drawer .notification-badge {
+  box-shadow: 0 0 0 var(--hair) var(--stone);
+}
+/* The way to the list of chats while it is not on the screen: each tile's button on a phone, the top bar's on an unfolded
+   one, the narrow bar's logo on a computer. Another chat waits for the person: the sign it has in the list. On a phone,
+   whose bell is in there too, else something unread. */
+.head-menu {
+  position: relative;
+}
+:where(.inbox-news .icon-btn, .others-wait *).head-menu::after {
+  content: "";
+  position: absolute;
+  /* On the icon's shoulder, however big the button around it is. */
+  top: calc(50% - 12px);
+  left: calc(50% + 5px);
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+  /* A gap between it and the icon's lines, in the colour of what they stand on. */
+  box-shadow: 0 0 0 var(--hair) var(--stone);
+  pointer-events: none;
+}
+/* A new version nobody has looked at here: the same small mark on Settings. */
+.has-news { position: relative; }
+.has-news > .icon { overflow: visible; }
+.has-news::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 11px);
+  left: calc(50% + 5px);
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  box-shadow: 0 0 0 var(--hair) var(--grout);
+  pointer-events: none;
+}
+.sb-settings.has-news::after { left: 20px; }
+:is(.topbar, .rail) .head-menu::after {
+  box-shadow: 0 0 0 var(--hair) var(--grout);
+}
+/* As .sq-approval in the list. */
+.others-wait .head-menu::after {
+  background: var(--warn);
+}

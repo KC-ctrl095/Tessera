@@ -1,0 +1,15 @@
+/* The numbers of an answer, beside the line that says who wrote it and when. */
+.answer-facts { padding: 10px 14px; }
+.answer-facts dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 6px 24px;
+  margin: 0;
+  font-size: var(--fs-s);
+}
+.answer-facts dt { color: var(--muted); }
+.answer-facts dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

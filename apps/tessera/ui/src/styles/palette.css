@@ -1,0 +1,121 @@
+/* ── Command palette (CommandPalette.tsx), loaded with it ──────────────── */
+.modal-backdrop:has(.palette) {
+  align-items: flex-start;
+  padding-top: max(12vh, calc(16px + var(--safe-t)));
+}
+.palette {
+  max-width: 640px;
+}
+@media (max-width: 700px) {
+  .modal-backdrop:has(.palette) {
+    align-items: flex-start;
+    padding: calc(8px + var(--safe-t)) 8px 8px;
+  }
+  .palette.modal-md {
+    border-radius: var(--r);
+    animation: rise-spring var(--t-slow) var(--spring) both;
+  }
+}
+.palette-input {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 54px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--hairline);
+  color: var(--muted);
+  flex: none;
+}
+.palette-input input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 1rem;
+}
+.palette-input input::placeholder {
+  color: var(--faint);
+}
+.palette-list {
+  overflow-y: auto;
+  max-height: min(60vh, 520px);
+  padding: 4px 6px 6px;
+}
+.palette-group + .palette-group {
+  margin-top: 4px;
+}
+.palette-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: var(--r);
+  text-align: left;
+  color: var(--text-2);
+  font-size: var(--fs-m);
+}
+.palette-item:has(.hit-lines) {
+  height: auto;
+  padding-block: 7px;
+}
+/* A picture and a sign have the same place, so every name starts on one line. */
+.palette-lead {
+  width: 18px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.palette-item .icon {
+  color: var(--muted);
+}
+.palette-item.active {
+  background: var(--active);
+  color: var(--text);
+}
+.palette-item.active .icon {
+  color: var(--accent-text);
+}
+.palette-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.palette-sub {
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.palette-foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--hairline);
+  font-size: var(--fs-xs);
+  color: var(--faint);
+}
+.palette-foot[hidden] {
+  display: none;
+}
+.palette-foot span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+@media (pointer: coarse) {
+  .palette-foot {
+    display: none;
+  }
+  .palette-item {
+    height: 48px;
+  }
+}

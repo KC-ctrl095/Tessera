@@ -1,0 +1,134 @@
+/* What a search found (components/Found.tsx), in the sidebar and in Ctrl+K. */
+.hits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.hit {
+  display: flex;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px var(--s2);
+  border-radius: var(--r);
+  text-align: left;
+}
+.hit:hover {
+  background: var(--hover);
+}
+.hit:active {
+  background: var(--pressed);
+}
+/* A picture as small as the two lines beside it. */
+.hit-still {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  overflow: hidden;
+  border-radius: var(--r);
+  color: var(--muted);
+  background: var(--raised);
+}
+.hit-still img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.hit .hit-still {
+  margin-right: var(--s2);
+}
+.palette-lead:has(.hit-still) {
+  width: 36px;
+}
+.hit-lines {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+.hit-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.hit-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-m);
+  color: var(--text);
+}
+.hit-when {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.hit-snippet {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  color: var(--muted);
+}
+/* From text size Large on, as the rows of chats (layout.css): the name has its lines for itself, the time stands under it. */
+[data-tall-rows] .hit { padding-block: 0.5rem; }
+[data-tall-rows] .hit-line { flex-wrap: wrap; gap: 0 8px; }
+[data-tall-rows] .hit-title {
+  flex: 1 0 100%;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.2rem;
+  white-space: normal;
+}
+[data-tall-rows] .hit-when { font-size: var(--fs-xs); }
+/* The words that were looked for: bold, nothing else. */
+:is(.hit, .srow, .palette-item) mark {
+  background: none;
+  color: var(--text);
+  font-weight: 700;
+}
+/* Remembered entries say it all in their own words: two lines of them, then where that is. */
+.sb-group:is([data-group="remembered"], [data-group="settings"]) .hit-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  line-height: 1.35;
+}
+.sb-group {
+  margin-top: 6px;
+  scroll-margin-top: 4px;
+}
+/* A heading can be a sentence, at every size of text. */
+:root .sb-scroll .sb-group > .sb-sub.vsub {
+  height: auto;
+  white-space: normal;
+  line-height: 1.35;
+}
+/* A note says its line with the words, on up to two. (Where its day has a line of its own, that begins at the left.) */
+.nrow-main:has(> .hit-snippet) {
+  padding-block: 6px;
+  justify-content: flex-start;
+}
+.sb-rest {
+  width: 100%;
+  min-height: var(--row-h);
+  padding: 0 var(--s2);
+  border-radius: var(--r);
+  font-size: var(--fs-s);
+  color: var(--faint);
+  text-align: left;
+}
+.sb-rest:hover {
+  background: var(--hover);
+  color: var(--text);
+}

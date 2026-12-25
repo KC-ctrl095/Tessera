@@ -1,0 +1,105 @@
+[
+  {
+    "ms": 1301,
+    "text": "after",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1466,
+    "text": "after early",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1632,
+    "text": "after early night",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1763,
+    "text": "after early nightfall",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1931,
+    "text": "after early nightfall the",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 2251,
+    "text": "after early nightfall the yellow",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 2491,
+    "text": "after early nightfall the yellow labs",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 2741,
+    "text": "after early nightfall the yellow lamps would",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 2888,
+    "text": "after early nightfall the yellow lamps would light",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 3200,
+    "text": "after early nightfall the yellow lamps would light up",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 3724,
+    "text": "after early nightfall the yellow lamps would light up here and",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 4111,
+    "text": "after early nightfall the yellow lamps would light up here and there",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 4480,
+    "text": "after early nightfall the yellow lamps would light up here and there the",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 4564,
+    "text": "after early nightfall the yellow lamps would light up here and there the squalid",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 5241,
+    "text": "after early nightfall the yellow lamps would light up here and there the squalid quarter of",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 5699,
+    "text": "after early nightfall the yellow lamps would light up here and there the squalid quarter of the",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 5908,
+    "text": "after early nightfall the yellow lamps would light up here and there the squalid quarter of the brothels",
+    "stable": 104,
+    "endpoint": false,
+    "final": true
+  }
+]

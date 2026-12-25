@@ -1,0 +1,969 @@
+/* ── Settings → Models → Usage and cost (components/UsageTab.tsx) ───────── */
+
+/* Series colours: a fixed order, checked for colour blindness on these
+   surfaces (dark: stone #0a0a0a; light: white cards). "Other" is grey. */
+.usage {
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #008300;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+  --series-other: #5c5954;
+  /* The next eight models: the same colours, paler. */
+  --series-9: color-mix(in oklab, #3987e5 45%, #fff);
+  --series-10: color-mix(in oklab, #d95926 45%, #fff);
+  --series-11: color-mix(in oklab, #199e70 45%, #fff);
+  --series-12: color-mix(in oklab, #c98500 45%, #fff);
+  --series-13: color-mix(in oklab, #d55181 45%, #fff);
+  --series-14: color-mix(in oklab, #008300 45%, #fff);
+  --series-15: color-mix(in oklab, #9085e9 45%, #fff);
+  --series-16: color-mix(in oklab, #e66767 45%, #fff);
+}
+[data-theme="light"] .usage {
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #4a3aa7;
+  --series-8: #e34948;
+  --series-other: #bdb8ae;
+  --series-9: color-mix(in oklab, #2a78d6 55%, #000);
+  --series-10: color-mix(in oklab, #eb6834 55%, #000);
+  --series-11: color-mix(in oklab, #1baf7a 55%, #000);
+  --series-12: color-mix(in oklab, #eda100 55%, #000);
+  --series-13: color-mix(in oklab, #e87ba4 55%, #000);
+  --series-14: color-mix(in oklab, #008300 55%, #000);
+  --series-15: color-mix(in oklab, #4a3aa7 55%, #000);
+  --series-16: color-mix(in oklab, #e34948 55%, #000);
+}
+
+/* What time is shown, from edge to edge on a phone. */
+.usage-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.usage-bar .segmented {
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+}
+.usage-ranges button {
+  min-width: 46px;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+.usage-bar .icon-btn {
+  flex: none;
+  margin-left: auto;
+}
+@container (max-width: 560px) {
+  .usage-bar .usage-ranges {
+    flex: 1 1 auto;
+  }
+  .usage-bar .usage-ranges button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding-inline: 0;
+  }
+}
+@container (max-width: 380px) {
+  /* A folded phone: six ranges and Refresh, each still a finger wide. */
+  .usage-bar {
+    gap: 4px;
+  }
+  .usage-bar .usage-ranges {
+    gap: 0;
+  }
+}
+/* Prices, right over the numbers they change. */
+.usage-prices-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.usage-checked {
+  font-size: var(--fs-s);
+  color: var(--faint);
+}
+/* The numbers of another time are on their way: the last ones stay, quieter once it takes a moment. */
+.usage :is(.usage-subs, .ux-usage-breakdown, .usage-table-models) {
+  transition: opacity var(--t) var(--ease);
+}
+.usage.refreshing :is(.usage-subs, .ux-usage-breakdown, .usage-table-models) {
+  opacity: 0.5;
+  transition-delay: 300ms;
+}
+.usage-spinner {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--hairline-strong);
+  border-top-color: var(--accent);
+  animation: usage-spin var(--t-spin) var(--ease-linear) infinite;
+}
+@keyframes usage-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The page lays itself out by its own width (a narrow Settings window on a
+   wide screen reads like a phone). */
+.usage {
+  container-type: inline-size;
+}
+
+/* Totals: three across, six on a wide page, two on a phone. */
+.usage-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@container (min-width: 900px) {
+  .usage-kpis {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+@container (max-width: 480px) {
+  .usage-kpis {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+@container (max-width: 380px) {
+  .kpi {
+    padding: 10px 12px;
+  }
+  .kpi-value {
+    font-size: 1.12rem;
+  }
+}
+/* Large letters on a phone: one under the other, so no number is cut. */
+@container (max-width: 18rem) {
+  .usage-kpis {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.kpi {
+  padding: 12px 14px;
+  border-radius: var(--r);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  min-width: 0;
+}
+[data-theme="light"] .kpi {
+  background: #fff;
+}
+.kpi-label {
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.kpi-value {
+  margin-top: 4px;
+  font-size: 1.3rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.kpi-sub {
+  margin-top: 2px;
+  font-size: var(--fs-s);
+  color: var(--faint);
+}
+
+.usage-stack-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+
+/* The chart (UsageChart.tsx): what is being looked at in big, the columns, the whole history under them. */
+.usage-viz {
+  min-width: 0;
+}
+.usage-read,
+.usage-when {
+  display: flex;
+  align-items: center;
+}
+/* Both lines keep their height, whatever buttons they have right now: the chart under them never moves. */
+.usage-read {
+  height: 32px;
+}
+.usage-when {
+  height: 30px;
+  margin-bottom: 6px;
+  gap: 2px;
+}
+.usage-read-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.usage-read-value strong {
+  font-size: 1.6rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.usage-read .icon-btn,
+.usage-when .icon-btn {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+.usage-when .icon-btn {
+  height: 30px;
+}
+.usage-read .icon-btn:disabled {
+  opacity: 0.3;
+}
+.usage-when-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-s);
+  color: var(--text-2);
+}
+.usage-when-unit {
+  margin-left: 4px;
+  color: var(--faint);
+}
+.usage-when .btn {
+  flex: none;
+}
+/* As tall as its line, not as the other buttons in Settings: the line above it has buttons too. */
+.settings-body .usage .usage-when .btn {
+  height: 100%;
+  min-height: 0;
+}
+@media (pointer: coarse) {
+  /* One row under the other: ‹ › and × are each their own to touch. */
+  .usage-read,
+  .usage-when {
+    height: 40px;
+  }
+  .usage-read .icon-btn,
+  .usage-when .icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+}
+.usage-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-xs);
+  flex: none;
+}
+.usage-plot {
+  position: relative;
+  width: 100%;
+}
+.usage-plot svg,
+.usage-strip {
+  display: block;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  /* Sideways a finger goes through time, up and down it scrolls the page. */
+  touch-action: pan-y;
+}
+.usage-plot svg {
+  overflow: visible;
+  cursor: pointer;
+  /* (The chart asks for it: how much room its words need.) */
+  font-size: var(--fs-s);
+}
+.usage-plot svg.held {
+  cursor: grabbing;
+}
+.usage-plot svg:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: var(--r);
+}
+.usage-grid {
+  stroke: var(--hairline);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.usage-base {
+  stroke: var(--hairline-strong);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.usage-hair {
+  stroke: var(--faint);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+  opacity: 0.6;
+}
+.usage-tick {
+  fill: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.usage-bars {
+  transition: opacity var(--t-fast) var(--ease);
+}
+.usage-bars.dim {
+  opacity: 0.4;
+}
+.usage-wait {
+  position: absolute;
+  inset: 0 0 22px 30px;
+  display: grid;
+  place-items: center;
+  font-size: var(--fs-s);
+  color: var(--faint);
+  pointer-events: none;
+}
+.usage-wait .usage-spinner {
+  opacity: 0;
+  animation:
+    usage-spin var(--t-spin) var(--ease-linear) infinite,
+    usage-late 1ms 300ms forwards;
+}
+@keyframes usage-late {
+  to {
+    opacity: 1;
+  }
+}
+/* The whole history, the part that isn't shown dimmed. */
+.usage-strip {
+  margin-top: 6px;
+  cursor: grab;
+}
+.usage-strip:active {
+  cursor: grabbing;
+}
+.usage-strip-bars {
+  fill: var(--muted);
+  opacity: 0.75;
+}
+.usage-strip-rest {
+  fill: var(--surface);
+  opacity: 0.66;
+}
+[data-theme="light"] .usage-strip-rest {
+  fill: #fff;
+}
+.usage-strip-frame {
+  fill: none;
+  stroke: var(--muted);
+  stroke-opacity: 0.55;
+  stroke-width: 1;
+}
+.usage-strip-grip {
+  stroke: var(--muted);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.usage-chart-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+}
+.usage-chart-bar .segmented {
+  flex-wrap: nowrap;
+}
+.usage-chart-bar .usage-stack-toggle {
+  margin-left: auto;
+  white-space: nowrap;
+}
+@container (max-width: 380px) {
+  .usage-chart-bar .segmented button {
+    padding-inline: 8px;
+  }
+}
+@media (pointer: coarse) {
+  .usage-chart-bar .segmented button {
+    min-width: 44px;
+  }
+}
+/* The models: the chart's colours, and how much each is of what is being looked at. */
+.usage-models {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-s);
+  color: var(--text-2);
+}
+.usage-models li {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto 40px;
+  align-items: center;
+  gap: 9px;
+  min-height: 28px;
+}
+.usage-models-name {
+  min-width: 0;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.usage-models strong {
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.usage-models-share {
+  text-align: right;
+  font-size: var(--fs-s);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.usage-models li.none {
+  color: var(--faint);
+}
+.usage-models li.none strong {
+  color: var(--faint);
+  font-weight: 400;
+}
+.usage-models li.none .usage-swatch {
+  opacity: 0.4;
+}
+@container (min-width: 640px) {
+  .usage-models {
+    columns: 2;
+    column-gap: 36px;
+  }
+  .usage-models li {
+    break-inside: avoid;
+  }
+}
+
+.usage-days {
+  margin-top: 10px;
+}
+.usage-days summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
+  cursor: pointer;
+  width: fit-content;
+  min-height: 32px;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.usage-days summary::-webkit-details-marker { display: none; }
+.usage-days summary:hover {
+  color: var(--text);
+}
+.usage-days[open] summary {
+  margin-bottom: 8px;
+}
+
+/* Tables. */
+.usage-table-wrap {
+  overflow-x: auto;
+  margin: 0 -4px;
+}
+.usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-s);
+  font-variant-numeric: tabular-nums;
+}
+.usage-table th,
+.usage-table td {
+  padding: 7px 8px;
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+.usage-table thead th {
+  font-size: var(--fs-s);
+  font-weight: 500;
+  color: var(--faint);
+}
+.usage-table th:first-child {
+  text-align: left;
+}
+.usage-table tbody th {
+  font-weight: 500;
+  color: var(--text);
+}
+.usage-table td {
+  color: var(--text-2);
+}
+.usage-table tbody tr:last-child th,
+.usage-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.usage-model {
+  display: inline-flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+.usage-model-provider,
+.usage-model-rate {
+  font-size: var(--fs-s);
+  font-weight: 400;
+  color: var(--faint);
+}
+.usage-model-scroll { margin-top: 8px; }
+/* A table while all its columns fit their letters, else each model's numbers under its name. */
+@container (min-width: 36rem) {
+  .usage-model-scroll {
+    /* Last on the page. Let Settings own the scroll and sticky headings. */
+    overflow: visible;
+  }
+  .usage-table-models {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+  .usage-table-models thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    height: 32px;
+    background: var(--surface);
+    box-shadow: 0 var(--hair) var(--hairline), 0 var(--hair) var(--surface);
+  }
+  .usage-table-models tbody :is(th, td) { padding-block: 5px; height: 45px; }
+  .usage-table-models tbody th { min-width: 110px; } /* What the numbers leave goes to the names. */
+  .usage-model-provider { display: block; }
+}
+.usage-table-models tbody th {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Its narrowest: the numbers stand 12px apart. */
+@container (max-width: 44rem) {
+  .usage-table-models :is(th, td) { padding-inline: 6px; }
+  .usage-table-models thead th { font-size: var(--fs-s); padding-block: 1px; }
+  .usage-table-models .usage-rate-details summary { padding-right: 12px; }
+  .usage-table-models thead th:nth-child(n+5) { white-space: normal; }
+  .usage-table-models tbody th { width: 30%; }
+}
+.usage-model-fast {
+  white-space: nowrap;
+  font-size: var(--fs-s);
+  color: var(--text-2);
+}
+.usage-model-fast > .icon { display: inline-block; vertical-align: -1.5px; }
+.usage-rate-details { line-height: 1.15; }
+.usage-rate-details summary {
+  position: relative;
+  padding-right: 16px;
+  list-style: none;
+  cursor: pointer;
+}
+.usage-rate-details summary::-webkit-details-marker { display: none; }
+.usage-rate-details summary > .icon {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+}
+.usage-rate-details[open] > summary > .icon.unfold { transform: translateY(-50%) rotate(180deg); }
+.usage-rate-details summary::after {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 44px;
+  transform: translateY(-50%);
+}
+.usage-model-rate, .usage-cache-rate { display: block; padding-top: 2px; font-size: var(--fs-s); color: var(--text-2); }
+@container (max-width: 35.99rem) {
+  .usage-table-models, .usage-table-models :is(thead, tbody) { display: block; }
+  /* The name, its rate, and the numbers as one line of text. What they cost stands at the right of the name. */
+  .usage-table-models tr {
+    position: relative;
+    display: block;
+    padding: 5px 4px;
+    min-height: 44px;
+    border-bottom: 1px solid var(--hairline-soft);
+  }
+  .usage-table-models tr > :is(th, td) { padding: 0; border: 0; }
+  .usage-table-models tr > :first-child { display: block; width: auto; min-width: 0; padding-right: 62px; }
+  .usage-table-models thead tr { min-height: 0; }
+  .usage-table-models thead th:not(:first-child, :last-child) { display: none; }
+  .usage-table-models .usage-model-name { display: inline-block; }
+  .usage-table-models tr > :last-child { position: absolute; top: 5px; right: 4px; }
+  .usage-table-models tbody td:last-child { line-height: 1.15; }
+  .usage-table-models tbody td:not(:last-child) {
+    display: inline;
+    font-size: var(--fs-s);
+    color: var(--muted);
+  }
+  .usage-table-models .usage-rate-details summary > .icon { top: 0.575em; }
+  .usage-table-models .usage-rate-details summary::after { top: -5px; transform: none; }
+  .usage-table-models td:nth-child(2)::after { content: " " attr(data-label) " · " / ""; }
+  .usage-table-models td:nth-child(3)::after { content: " in · " / ""; }
+  .usage-table-models td:nth-child(4)::after { content: " out" / ""; }
+  .usage-table-models td:nth-child(5)::before { content: "\a" attr(data-label) " " / ""; white-space: pre; }
+  .usage-table-models td:nth-child(5)::after { content: " · " / ""; }
+  .usage-table-models td:nth-child(6)::before { content: attr(data-label) " " / ""; }
+  .usage-table-models tr:not(:has(details[open])) td:is(:nth-child(5), :nth-child(6)) { display: none; }
+}
+
+/* By kind: one line each, with its share of the tokens. */
+.usage-kinds {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.usage-kind-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  font-size: var(--fs-s);
+}
+.usage-kind-name {
+  color: var(--text);
+}
+.usage-kind-value {
+  color: var(--muted);
+  font-size: var(--fs-s);
+  font-variant-numeric: tabular-nums;
+}
+.usage-kind-value strong {
+  color: var(--text-2);
+  font-weight: 600;
+}
+.usage-kind-track {
+  margin-top: 5px;
+  height: 6px;
+  border-radius: var(--r-xs);
+  background: var(--hairline-soft);
+  overflow: hidden;
+}
+.usage-kind-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-xs);
+  background: var(--series-1);
+}
+
+.usage-note {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  color: var(--faint);
+}
+.usage-note .icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* Subscriptions first: a card each with its limits (settings/Limits.tsx). */
+.usage-subs {
+  display: grid;
+  gap: 8px;
+}
+.usage-sub .usage-sub-head + .usage-limits,
+.usage-sub .usage-sub-head + .usage-limits-none {
+  margin-top: 14px;
+}
+.usage-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px 28px;
+}
+/* Meters: blue, amber when close, red once reached (with a mark and words, never colour alone). */
+.usage-limit {
+  --limit-rgb: 57, 135, 229;
+  min-width: 0;
+}
+[data-theme="light"] .usage-limit {
+  --limit-rgb: 42, 120, 214;
+}
+.usage-limit.warn {
+  --limit-rgb: 201, 133, 0;
+}
+[data-theme="light"] .usage-limit.warn {
+  --limit-rgb: 184, 121, 0;
+}
+.usage-limit.full {
+  --limit-rgb: var(--err-rgb);
+}
+.usage-limit-line {
+  display: flex;
+  align-items: center;
+  min-height: 20px;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: var(--fs-s);
+}
+.usage-limit-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.usage-limit-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.usage-limit-value .icon {
+  color: rgb(var(--limit-rgb));
+}
+.usage-limit.warn .usage-limit-value,
+.usage-limit.full .usage-limit-value {
+  color: var(--text);
+  font-weight: 600;
+}
+.usage-sub .usage-credits {
+  text-align: center;
+  margin: 12px 0 0;
+  overflow-wrap: anywhere;
+}
+.usage-limit-track {
+  margin-top: 6px;
+  height: 8px;
+  border-radius: var(--r-xs);
+  background: var(--active);
+  overflow: hidden;
+}
+.usage-limit-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-xs);
+  background: rgb(var(--limit-rgb));
+  width: 100%;
+  transform-origin: left;
+  transition: transform var(--t) var(--ease);
+}
+.usage-limit-reset {
+  margin-top: 5px;
+  font-size: var(--fs-s);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.usage-limits-asof {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 12px 0 0;
+  font-size: var(--fs-s);
+  color: var(--faint);
+}
+.usage-limits-asof .icon {
+  flex: none;
+}
+.usage-limits-none {
+  margin: 0;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+/* With plans: the plan below the limits, set apart by a line. */
+.usage-limits-asof + .usage-plan-form,
+.usage-limits-asof + .usage-compare,
+.usage-limits-none + .usage-plan-form,
+.usage-limits-none + .usage-compare,
+.usage-limits-asof + .usage-sub-empty,
+.usage-limits-none + .usage-sub-empty {
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline-soft);
+}
+
+/* Subscriptions and prices (components/settings/Pricing.tsx). */
+.usage-sub-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.usage-sub-icon {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r);
+  background: var(--hover);
+  color: var(--muted);
+}
+
+
+
+
+
+
+
+
+.usage-plan-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 132px auto;
+  align-items: end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.usage-plan-actions {
+  display: flex;
+  gap: 6px;
+}
+.usage-usd {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.usage-usd > span {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: var(--fs-s);
+  color: var(--faint);
+  pointer-events: none;
+}
+.usage-usd .input {
+  padding-left: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.usage-plan-clear {
+  margin-top: 10px;
+  font-size: var(--fs-s);
+}
+.usage-sub .form-error {
+  margin-top: 10px;
+}
+.usage-sub-empty {
+  margin: 12px 0 0;
+}
+.usage-compare {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+.usage-compare-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) 64px;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--fs-s);
+}
+.usage-compare-label {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.usage-compare-track {
+  height: 10px;
+  border-radius: var(--r-xs);
+  background: var(--hairline-soft);
+  overflow: hidden;
+}
+.usage-compare-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-xs);
+  background: var(--series-1);
+  width: 100%;
+  transform-origin: left;
+  transition: transform var(--t) var(--ease);
+}
+.usage-compare-fill.plan {
+  background: var(--accent);
+}
+.usage-compare-value {
+  text-align: right;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.usage-verdict {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 0;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.usage-verdict.good {
+  color: var(--ok);
+  font-weight: 560;
+}
+.usage-verdict .icon {
+  flex: none;
+}
+.usage-in-plan {
+  color: var(--faint);
+}
+.usage-unpriced {
+  padding: 10px 12px 10px 14px;
+  border-radius: var(--r);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+.usage-unpriced-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: var(--fs-s);
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.usage-unpriced-line > .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.usage-unpriced-line .link-btn,
+.usage-sub .setting-help .link-btn {
+  padding: 0;
+  font-size: inherit;
+  font-weight: 560;
+}
+.usage-prices {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.usage-price + .usage-price {
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline-soft);
+}
+.usage-price .usage-model {
+  overflow-wrap: anywhere;
+  font-size: var(--fs-s);
+  font-weight: 550;
+  margin-bottom: 4px;
+}
+
+@media (max-width: 560px) {
+  .usage-plan-form {
+    grid-template-columns: minmax(0, 1fr) 112px;
+  }
+  .usage-plan-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+  .usage-compare-row {
+    grid-template-columns: 88px minmax(0, 1fr) 56px;
+    gap: 10px;
+  }
+}

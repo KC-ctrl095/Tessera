@@ -1,0 +1,97 @@
+/* Settings → Devices and Activity. Loaded with their lazy tabs. */
+.dev .dev-group { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.dev .dev-group:not(:first-child) { margin-top: 8px; }
+.dev .dev-item,
+.dev .dev-add,
+.dev .dev-mbadge,
+.dev .mach-admin-pw { border-radius: var(--r); }
+.dev .dev-item { padding-block: 5px; }
+.dev .dev-item[data-state="stopped"] .device-icon { color: var(--warn); }
+.dev .dev-name,
+.dev .dev-meta,
+.dev .dev-mbadge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dev .dev-name,
+.dev .dev-meta { overflow: visible; }
+.dev .dev-mbadge > svg { flex: none; }
+/* What agents may do there: plain words beside the computer, no outline. Offline is quiet, paused is the warning. */
+.dev .dev-mbadge { display: inline-flex; align-items: center; gap: 5px; height: 19px; font-size: var(--fs-s); font-weight: 520; white-space: nowrap; color: var(--text-2); }
+.dev .dev-mbadge > svg { color: var(--muted); }
+.dev .dev-mbadge.off { color: var(--faint); }
+.dev .dev-mbadge.off > svg { color: var(--faint); }
+.dev .dev-mbadge.warn, .dev .dev-mbadge.warn > svg { color: var(--warn); }
+.dev .dev-row,
+.dev .dev-add .btn,
+.dev .dev-add-head .icon-btn,
+.dev .dev-details .icon-btn,
+.dev .dev-add .mach-cmd .icon-btn,
+.dev .dev-add .pair-copies button,
+.dev .disclosure,
+.dev .page-row,
+.act .act-row,
+.act .mach-log-head button { min-height: 44px; }
+.dev .dev-add-head .icon-btn,
+.dev .dev-details .icon-btn,
+.dev .dev-add .mach-cmd .icon-btn,
+.act .mach-log-head .icon-btn { min-width: 44px; }
+.dev .pair-access { margin: 12px 0 0; text-align: center; text-wrap: balance; }
+.dev .pair-access + .setting-help { margin: 8px 0 0; text-align: center; }
+.dev .pair-joined .setting-title { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.dev .pair-joined .icon { flex: none; color: var(--accent); }
+.dev .pair-app { margin: 14px 0 0; text-align: center; overflow-wrap: anywhere; }
+.dev .pair-qr { min-width: 248px; }
+.dev .pair-get { gap: 12px; }
+.dev .pair-get .small { text-wrap: balance; overflow-wrap: anywhere; }
+.dev :is(.pair-app, .pair-get) .link-btn { display: inline; padding: 0; font-size: inherit; text-align: inherit; }
+.dev .pair-key { font-size: var(--fs-s); color: var(--muted); text-align: center; }
+.dev .pair-key > summary { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; cursor: pointer; }
+.dev .pair-key > summary::-webkit-details-marker { display: none; }
+.dev .pair-key[open] > summary .icon { transform: rotate(90deg); }
+@media (pointer: coarse) { .dev .pair-key > summary { min-height: 44px; } }
+.dev .pair-key p { margin: 4px 0 0; text-wrap: pretty; }
+.dev .dev-add .qr-card { max-width: 100%; aspect-ratio: 1; height: auto !important; }
+.dev .dev-voice-select { width: 100%; }
+.dev .mach-ask button { min-width: 0; white-space: normal; line-height: 1.2; }
+.dev .sec-status .grow { min-width: 0; overflow-wrap: anywhere; }
+.dev .dev-machine .setting-row { padding: 0; border: 0; }
+[data-touch] .dev .dev-machine .setting-row { padding-bottom: 4px; } /* a finger's room for Details above the buttons */
+.dev .mach-startup-what { min-width: 0; overflow-wrap: anywhere; }
+.act .mach-log-what { min-width: 0; }
+.dev .mach-startup-what .mono,
+.act .mach-log-target { white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere; }
+.act h3 { margin: 0 0 3px; }
+.act .act-filter { align-items: center; gap: 10px; }
+.act .act-filter select { width: auto; min-width: 0; max-width: 100%; }
+.act .act-row .act-line { display: block; overflow: visible; white-space: pre-wrap; }
+.act .act-outcome:not(.badge) { flex: none; font-size: var(--fs-s); color: var(--muted); }
+.act .act-chev { flex: none; margin-top: 2px; color: var(--faint); }
+.act .act-row[aria-expanded="true"] .act-chev { transform: rotate(180deg); }
+
+@media (max-width: 700px), (any-pointer: coarse) {
+  .dev .btn,
+  .dev .segmented button,
+  .act .act-filter select { min-width: 44px; min-height: 44px; }
+}
+@media (max-width: 560px) {
+  .dev .mach-ask {
+    align-self: stretch;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .dev .mach-ask button { padding-inline: 5px; }
+  .dev .mach-startup-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; }
+  .dev .mach-startup-what { display: contents; }
+  .dev .mach-startup-what .mono { grid-column: 1 / -1; }
+  .dev .mach-startup-list .btn { grid-area: 2 / 2; }
+  .dev .sec-folder:has(.segmented) { flex-wrap: wrap; }
+  .dev .sec-folder:has(.segmented) .sec-folder-path { flex-basis: calc(100% - 36px); overflow-wrap: anywhere; white-space: normal; }
+  .act .mach-log-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .act .mach-log-time { grid-column: 1 / -1; }
+}
+
+@media (max-width: 400px) {
+  .dev .mach-actions .btn { padding-inline: 7px; }
+  .dev .mach-actions .btn > .icon { display: none; }
+}

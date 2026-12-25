@@ -1,0 +1,266 @@
+/* ─────────────────────────────────────────────────────────────────────────
+   Touch: whole-finger targets (44 px) on touch screens, the look unchanged.
+
+   What a finger presses side by side (the rows of a list, icon buttons in a
+   row, the top bar's buttons) gets 44 px of its own: two targets can only
+   both be 44 px when they are 44 px apart. Their resting look stays (no box
+   until pressed); only the spacing grows. Marks that keep their size (a
+   switch, an avatar, a link in a line, a toast's close and count, a colour
+   swatch, small buttons, the rows between messages) get an invisible 44 px
+   hit area around them instead. A fine pointer (a desktop) is
+   untouched. Loaded after the base styles (main.tsx), each rule behind
+   :root so a part's own stylesheet, loaded later with its chunk, can't undo it.
+   ───────────────────────────────────────────────────────────────────────── */
+@media (pointer: coarse) {
+  /* ── Rows and buttons in a row: 44 px of their own ── */
+  :root .icon-btn.sm {
+    width: 44px;
+    height: 44px;
+  }
+  :root :is(.menu-item, .dev-row, .conn-badge, .model-group-toggle, .settings-tab, .srow-main, .recent-row, .disclosure) {
+    min-height: 44px;
+  }
+  /* Files side by side: the one that is cut off says that there are more. */
+  :root .attachments {
+    scrollbar-width: none;
+  }
+  /* The thinking levels in the model menu: chips a finger wide. */
+  :root .think-chip {
+    min-width: 44px;
+    height: 44px;
+  }
+  /* The grip in a field's corner is for a mouse. */
+  :root body textarea {
+    resize: none;
+  }
+  /* Fields: the field is the target. */
+  :root :is(.sb-search, .menu-search, .settings-search) {
+    height: auto;
+    min-height: 44px;
+  }
+  :root :is(.sb-search, .menu-search, .settings-search, .be-handle) input {
+    align-self: stretch;
+  }
+  :root :is(.input, .select) {
+    min-height: 44px;
+  }
+  /* Its 1 px edge isn't part of the field. */
+  :root .be-handle {
+    min-height: 46px;
+  }
+  /* A range's track keeps its line; the thumb gets the height to land on. */
+  :root .range {
+    height: 44px;
+  }
+  /* A single row above the tiles, as high as a finger, and so is every button in it: 44 px each, side by side.
+     Pressed, a smaller box lights up. Its outer glyphs line up with the title and close below. */
+  :root .topbar {
+    height: 44px;
+    gap: 0;
+    padding: 0 calc(var(--tile-gap) + 4px) 0 max(0px, var(--tile-gap) - 1px);
+  }
+  :root .topbar :is(.tb-icon, .tb-new > button) {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    padding: 6px;
+    justify-content: center;
+    border-radius: 0;
+    background-clip: content-box;
+  }
+  :root .main:has(> .topbar) > .edge-swipe {
+    top: calc(var(--safe-t) + 44px + var(--tile-gap) + max(44px, var(--head-h)));
+  }
+  /* The row of mosaic tabs clips: it is a finger high so their areas fit. */
+  :root .topbar .mosaic-tabs {
+    padding: 7px 0;
+    margin: -7px 0;
+  }
+  /* Page marks already describe the current mosaic. */
+  :root .topbar:has(> .ws-dots) .ws-pill.active .ws-map {
+    display: none;
+  }
+  /* A quiet tab: the name and its tesserae, no box. With more than one mosaic, a short accent
+     line under the one you're in. */
+  :root .topbar .mosaic-tabs .ws-pill {
+    height: 32px;
+    min-width: 44px;
+    padding: 0 10px;
+  }
+  :root .topbar .mosaic-tabs .ws-pill:not(.hint) {
+    box-shadow: none;
+    background: transparent;
+  }
+  :root .topbar .mosaic-tabs .ws-pill.active {
+    color: var(--text-2);
+  }
+  :root .topbar .mosaic-tabs .ws-pill:active {
+    background: var(--hairline-soft);
+  }
+  :root .topbar .mosaic-tabs:has(.ws-pill ~ .ws-pill) .ws-pill.active::before {
+    content: "";
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 1px;
+    height: 2px;
+    border-radius: 0;
+    background: var(--accent);
+  }
+  /* With nothing after the name the line ends where the name does (a sign's place stays free, so the tab never grows). */
+  :root .topbar .mosaic-tabs .ws-pill.active:has(> .ws-end:empty)::before,
+  :root .topbar:has(> .ws-dots) .mosaic-tabs .ws-pill.active:has(.ws-map)::before {
+    right: 32px;
+  }
+  :root .topbar .tb-icon {
+    position: relative;
+  }
+  :root .topbar .ws-pill::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    z-index: 1;
+    width: max(100%, 44px);
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+  :root .topbar :is(.tb-mosaics, .tb-new-main) span {
+    display: none;
+  }
+  :root .topbar .tb-new {
+    height: 44px;
+    background: transparent;
+    color: var(--text);
+  }
+  :root .topbar .tb-new-more {
+    box-shadow: none;
+    color: var(--muted);
+  }
+  :root .topbar .tb-new > button:is(:hover, :active, [aria-expanded="true"]) {
+    background-color: var(--hairline-soft);
+  }
+  :root .topbar .tb-new > button:focus-visible {
+    outline-color: var(--accent);
+  }
+  /* The tile you're in: a fine accent line (the lighter stone says the rest). */
+  :root .pane:not(.private)::before {
+    height: var(--hair);
+  }
+
+  /* ── Marks that keep their size: an invisible 44 px hit area ── */
+  /* Every mark given an area below is its area's containing block (a .btn, .swatch and .toggle
+     already are): without it the area would span its row and take the neighbours' taps. */
+  :root :is(.head-av, .link-btn, .toast-x, .toast-more, .thinking-head, .tool-head, .suggestion) {
+    position: relative;
+  }
+  :root :is(.head-av, .link-btn, .toast-x, .toast-more, .swatch, .toggle)::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    z-index: 1;
+    width: max(100%, 46px);
+    height: max(100%, 46px);
+    transform: translate(-50%, -50%);
+  }
+  /* A switch ends its row: its area grows from its right edge inward, so it never sticks out of the
+     panel (that would make the panel scroll sideways). */
+  :root .toggle::after {
+    left: auto;
+    right: 0;
+    transform: translateY(-50%);
+  }
+  /* Rows between messages, small buttons and suggestions: the area grows up and down into the
+     space around them. */
+  :root :is(.thinking-head, .tool-head, .btn-sm, .btn-xs, .suggestion)::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    z-index: 1;
+    height: max(100%, 46px);
+    transform: translateY(-50%);
+  }
+  /* Swatches in a row stand a finger apart (their areas meet, never overlap). */
+  :root .swatches {
+    gap: 18px;
+  }
+  /* Suggestions wrap with room for their areas between the lines and under the last one; a new
+     chat's Hide suggestions keeps its corner clear of them. */
+  :root .suggestions {
+    row-gap: 18px;
+    padding-top: 8px;
+    padding-bottom: 10px;
+  }
+  :root .hero-tips {
+    padding-inline: 48px;
+  }
+  @container pane (max-width: 560px) {
+    :root .hero-inner > .hero-tips {
+      padding-left: 0;
+    }
+  }
+  :root .hero-tips .tips-x {
+    z-index: 2;
+  }
+  /* Two words side by side on a bot's first page. */
+  :root .bot-greet-meta .link-btn + .link-btn {
+    margin-left: 14px;
+  }
+  /* A toast's count and close stand apart for the same reason. */
+  :root .toast-more {
+    margin-left: 4px;
+  }
+  :root .toast-x {
+    margin-left: 14px;
+  }
+  /* A code block clips what sticks out of it, so its header is a finger high here and Copy fills it. */
+  :root .code-head {
+    height: 44px;
+  }
+  :root .code-copy {
+    height: 44px;
+  }
+  /* A table in a note: while a cell is written in, a new row and a new column are a finger high under it. Read, the
+     table is only the table. */
+  :root .note-ed .cm-table {
+    padding: 0;
+  }
+  :root .note-ed .cm-table-add {
+    display: none;
+    z-index: 2;
+    bottom: -44px;
+    height: 44px;
+    background: var(--stone);
+    color: var(--muted);
+    font-size: var(--fs-s);
+    opacity: 1;
+  }
+  :root .note-ed .cm-table:focus-within .cm-table-add {
+    display: grid;
+    grid-auto-flow: column;
+    justify-content: center;
+    gap: 6px;
+  }
+  :root .note-ed .cm-table-add span {
+    display: inline;
+  }
+  :root .note-ed .cm-table-add-row {
+    left: 0;
+    right: 50%;
+  }
+  :root .note-ed .cm-table-add-col {
+    top: auto;
+    left: 50%;
+    right: 0;
+    width: auto;
+  }
+  /* The dots beside a cell's words are slim: a finger reaches them from both sides. */
+  :root .note-ed .cm-cell-menu::after {
+    content: "";
+    position: absolute;
+    inset: -8px -10px -8px -14px;
+  }
+}

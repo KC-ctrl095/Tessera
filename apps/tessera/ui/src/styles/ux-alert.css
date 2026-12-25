@@ -1,0 +1,24 @@
+/* Settings → Notifications, loaded with it. */
+.ux-alert-settings .input { width: auto; max-width: 100%; font-variant-numeric: tabular-nums; }
+.notify-times { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: var(--fs-s); }
+.notify-until { display: inline-flex; align-items: center; gap: 8px; }
+.notify-times:has(:disabled) { opacity: 0.45; }
+/* Under its switch, across the card. */
+.setting-row > .toggle + .notify-times { flex-basis: 100%; }
+.notify-system { margin-top: 12px; }
+.notify-tests { display: flex; flex-wrap: wrap; gap: 8px; }
+/* On a phone the words have their lines to themselves, and what is chosen stands under them. What came of a test comes
+   under its buttons, which don't move for it: its line is kept free. */
+@media (max-width: 639px) {
+  .ux-alert-settings .setting-row > .input, .setting-row > .notify-times { width: 100%; }
+  #notification-test > .setting-text { display: contents; }
+  #notification-test .setting-title { flex-basis: 100%; }
+  #notification-test .setting-help { order: 1; flex-basis: 100%; min-height: 1.5em; margin-top: -8px; }
+}
+.notify-list { list-style: none; margin: 0; padding: 0; }
+.notify-list li { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 4px 0; }
+.notify-list li + li { border-top: 1px solid var(--hairline-soft); }
+.notify-list .icon { flex: none; color: var(--muted); }
+.notify-list .grow { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.notify-list .name { color: var(--text); font-size: var(--fs-m); }
+.notify-list .sub { color: var(--muted); font-size: var(--fs-xs); }

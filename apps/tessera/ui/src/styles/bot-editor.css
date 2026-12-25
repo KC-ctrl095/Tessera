@@ -1,0 +1,389 @@
+/* The bot editor, the channel editor and the bot profile's shared parts (bot/BotForm.tsx,
+   bot/BotProfile.tsx, ChannelEditor.tsx). Loaded with them, on first use; the bots' look in
+   chats and the sidebar stays in bots.css. */
+
+/* ── Bot editor ────────────────────────────────────────────────────────
+   The frame, the column and the foot are the long forms' (form.css). */
+.be-form {
+  container-type: inline-size;
+  container-name: be;
+}
+.be .form-column { gap: 0; }
+.be .form-foot .form-column { gap: 10px; }
+/* The portrait beside the name. A press leads to its look. */
+.be-id {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.be-portrait { display: block; align-self: end; border-radius: var(--r); line-height: 0; }
+.be-id-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+}
+@container be (max-width: 460px) {
+  /* The name beside the portrait, the name for @mentions under both. */
+  .be-id-fields { display: contents; }
+  .be-id { grid-template-columns: minmax(0, 1fr) auto; }
+  .be-portrait { order: 1; }
+  .be-id-fields > .field + .field { order: 2; grid-column: 1 / -1; }
+}
+.be-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 0 20px;
+  border-bottom: 1px solid var(--hairline);
+}
+.be-sec:first-child {
+  padding-top: 8px;
+}
+/* What a new bot has under More: the same parts, each with its own line. */
+.be .form-more { margin-top: 0; border-top: 0; }
+.be .form-more-body:not([hidden]) { gap: 0; padding: 0; }
+
+
+@container be (max-width: 340px) {
+
+
+}
+.be-h {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-s);
+  font-weight: 620;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+.be-h .icon {
+  color: var(--muted);
+}
+.be-h .disclosure {
+  width: 100%;
+  min-height: 44px;
+  margin: -8px 0;
+  padding: 0;
+  gap: inherit;
+  font: inherit;
+  text-align: left;
+  border-radius: var(--r);
+}
+.be-h .disclosure .disc-chev {
+  margin-left: auto;
+  color: inherit;
+}
+.be-note {
+  margin: -4px 0 0;
+}
+/* Home folder: a folder made for the bot right here (components/bot/BotForm.tsx). */
+.be-home-new {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: -4px;
+}
+.be-home-btn {
+  max-width: 100%;
+  min-width: 0;
+}
+.be-home-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.be-home-note {
+  margin-top: -6px;
+  line-height: 1.4;
+}
+/* Machines (components/bot/BotMachines.tsx): one row per machine. */
+.be-mach-list {
+  display: flex;
+  flex-direction: column;
+}
+.be-mach {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 9px 0;
+}
+.be-mach + .be-mach {
+  border-top: 1px solid var(--hairline);
+}
+.be-mach .field-help {
+  grid-column: 1 / -1;
+}
+.be-mach-head {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+.be-mach-head .icon {
+  flex: none;
+  align-self: center;
+  color: var(--muted);
+}
+.be-mach-name {
+  font-weight: 600;
+  font-size: var(--fs-m);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.be-mach-preset {
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.be-mach-seg {
+  flex-wrap: nowrap;
+}
+.be-mach-seg button {
+  white-space: nowrap;
+}
+.be-mach-legacy {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-2);
+}
+.be-mach-legacy .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+/* Narrow (folded phones): the choice goes under the machine's name, full width. */
+@container be (max-width: 460px) {
+  .be-mach {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .be-mach-seg {
+    display: flex;
+  }
+  .be-mach-seg button {
+    flex: 1 1 0;
+    justify-content: center;
+    padding: 0 6px;
+  }
+}
+.be-handle {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--ctl);
+  padding: 0 11px;
+  border-radius: var(--r);
+  border: 1px solid var(--hairline-strong);
+  background: var(--sunken);
+}
+.be-handle > span {
+  color: var(--muted);
+  font-weight: 600;
+}
+.be-handle input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+}
+.be-handle:focus-within {
+  border-color: var(--accent);
+}
+.be-handle.invalid {
+  border-color: var(--err);
+}
+.tool-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.tool-preset {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: var(--r);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  text-align: left;
+}
+.tool-preset:hover {
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.tool-preset.active {
+  background: var(--active);
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
+}
+.tp-label {
+  font-weight: 620;
+  font-size: var(--fs-m);
+}
+.tp-desc {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  line-height: 1.35;
+}
+.tool-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+.tool-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--r);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  font-size: var(--fs-s);
+  cursor: pointer;
+}
+.tool-check.on {
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+  background: var(--active);
+}
+.tool-check input {
+  accent-color: var(--accent);
+}
+.tool-check .muted {
+  margin-left: auto;
+  text-align: right;
+}
+.msg-chip {
+  gap: 6px;
+  padding-left: 5px;
+}
+.duty-empty {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--r);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+  color: var(--muted);
+  text-align: left;
+  font-size: var(--fs-s);
+}
+.duty-empty:hover {
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+  color: var(--text);
+}
+.be-danger {
+  border-bottom: 0;
+}
+@container be (min-width: 640px) {
+  .tool-presets {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+/* ── Channel editor ────────────────────────────────────────────────────── */
+.member-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+}
+.member-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: var(--r);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  text-align: left;
+}
+.member-card:hover {
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.member-card.on {
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
+  background: var(--active);
+}
+.member-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+.member-check {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r);
+  display: grid;
+  place-items: center;
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+  color: var(--accent-fg);
+}
+.member-card.on .member-check {
+  background: var(--accent);
+  box-shadow: none;
+}
+/* ── Bot editor on phones: one column, the form scrolls, the actions stay put ── */
+@media (max-width: 700px) {
+  /* Three ways to go on: the first on a line of its own. */
+  .be-actions:has(> :nth-child(3)) { flex-wrap: wrap; }
+  .be-actions:has(> :nth-child(3)) .btn { flex: 1 1 auto; min-width: 0; padding-inline: 12px; white-space: normal; line-height: 1.2; }
+  .be-actions:has(> :nth-child(3)) .btn-primary { flex-basis: 100%; order: -1; }
+  .be textarea.input { min-height: 88px; }
+  .be .chip {
+    min-height: 40px;
+  }
+  .tool-presets {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tool-preset {
+    min-height: 52px;
+  }
+  .tool-check {
+    min-height: 44px;
+  }
+  .be .setting-row {
+    gap: 12px;
+  }
+  .be * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Channel editor: roles under names, and "New bot" at the end of the grid. */
+.member-role {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.member-new {
+  box-shadow: none;
+  outline: 1px dashed var(--hairline-strong);
+  outline-offset: -1px;
+}
+.member-new:hover {
+  box-shadow: none;
+  outline-color: var(--muted);
+}
+.member-new-icon {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r);
+  color: var(--muted);
+  background: var(--hover);
+}

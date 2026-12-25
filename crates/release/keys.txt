@@ -1,0 +1,5 @@
+# The public keys whose signature makes a release count (Ed25519, base64, one a line).
+# The private half signs `releases/latest.json` and is never in this repository.
+# Two lines while a key is being replaced: releases signed by either are taken.
+# Without a line here a build can't look for updates (scripts/check-release.py refuses such a release).
+tI7+8hKkWke3pa3+KbqEMDQRLoMFtmeFuC71HdWzwF0=

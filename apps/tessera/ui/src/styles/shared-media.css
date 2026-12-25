@@ -1,0 +1,114 @@
+/* A picture, video or recording in the chat (components/chat/SharedMedia.tsx). Its frame is in files.css. */
+.shared-media { margin: 4px 0 2px; min-width: 0; }
+.shared-media-open { display: block; width: 100%; height: 100%; padding: 0; background: none; cursor: zoom-in; }
+.shared-media-open img { display: block; width: 100%; height: 100%; object-fit: contain; object-position: 0 0; }
+.shared-media-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* Waiting for its first picture: to see on black, too. */
+.shared-media .media-frame:not(.seen) { background: var(--hover); }
+
+/* The block under it: as wide as the frame, but never too narrow to read. */
+.media-line {
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: max(var(--media-w, 0px), min(100%, 19.5rem));
+  max-width: 100%;
+  min-height: 56px;
+  padding: 6px 8px 0 0;
+}
+/* A phone's column is one card wide: under a picture of any shape the buttons end where the cards' do. */
+@container pane (max-width: 480px) {
+  .shared-media > .media-line { width: 100%; }
+}
+.shared-media[data-media="audio"] .media-line { --media-w: min(100%, 32.5rem); }
+.media-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding-right: 8px; line-height: 1.35; }
+/* Its letters and the buttons' height are the card's (files.css). */
+.media-save { flex: none; gap: 7px; min-width: 40px; }
+.media-act { flex: none; width: 36px; height: 36px; }
+[data-touch] .media-save { min-width: 44px; }
+[data-touch] .media-act { width: 44px; height: 44px; }
+@container (max-width: 339px) {
+  .media-save { width: 40px; padding: 0; justify-content: center; }
+  .media-save .media-word { display: none; }
+}
+
+.media-sign { display: block; fill: currentColor; }
+.media-sign .line { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.media-ring { display: block; fill: none; }
+.media-ring circle { stroke: currentColor; stroke-width: 2; opacity: .28; }
+.media-ring .part { opacity: 1; transform: rotate(-90deg); transform-origin: center; transition: stroke-dasharray var(--t) linear; }
+.media-ring path { fill: currentColor; }
+
+/* ── The bar to scrub on: thin to see, tall to hit. ── */
+.scrub { flex: 1; min-width: 40px; height: 36px; display: flex; align-items: center; cursor: pointer; touch-action: pan-y; outline: none; }
+[data-touch] .scrub { height: 44px; }
+.scrub-bar { position: relative; flex: 1; height: 3px; background: color-mix(in srgb, currentColor 22%, transparent); border-radius: 2px; }
+.scrub-bar i { position: absolute; top: 0; left: 0; height: 100%; border-radius: 2px; }
+.scrub-loaded { background: color-mix(in srgb, currentColor 30%, transparent); }
+.scrub-played { background: var(--accent); }
+.scrub-bar .scrub-knob { top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: currentColor; }
+.scrub.held .scrub-knob, .scrub:focus-visible .scrub-knob { box-shadow: 0 0 0 3px var(--accent-ring); }
+.scrub-tip { position: absolute; bottom: 14px; translate: -50% 0; padding: 2px 6px; border-radius: var(--r); background: rgba(0, 0, 0, .82); color: #fff; font-size: var(--fs-s); font-variant-numeric: tabular-nums; pointer-events: none; }
+/* On the picture the light theme's accent would be dark on black. */
+[data-theme="light"] .vp .scrub-played { background: color-mix(in srgb, var(--accent) 45%, #fff); }
+.scrub[aria-disabled="true"] { cursor: default; }
+.scrub[aria-disabled="true"] .scrub-knob { display: none; }
+
+/* ── A recording ── */
+.shared-audio { display: flex; align-items: center; gap: 10px; width: min(100%, 32.5rem); height: 44px; color: var(--text); }
+.shared-audio-play { flex: none; width: 44px; height: 44px; margin-left: -10px; color: var(--text); }
+.shared-audio-time { flex: none; color: var(--faint); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.shared-audio-speed { flex: none; width: 44px; height: 44px; margin: 0 -10px 0 -8px; color: var(--muted); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+
+/* ── The video player: always light on dark, whatever the theme, it lies on the picture. ── */
+.vp { container-type: inline-size; position: absolute; inset: 0; overflow: hidden; border-radius: inherit; color: #fff; outline: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.vp video { display: block; width: 100%; height: 100%; object-fit: contain; }
+/* WebKitGTK draws a video's first pictures in the shape of an empty one (2:1), squashed; filling its frame it can't. */
+.media-frame.fits .vp:not(.full) video { object-fit: fill; }
+.vp:not(.full):focus-visible::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--accent); border-radius: inherit; pointer-events: none; }
+.vp-big { position: absolute; top: 50%; left: 50%; display: grid; place-items: center; width: 60px; height: 60px; margin: -30px 0 0 -30px; padding: 0; border-radius: 50%; background: rgba(0, 0, 0, .62); color: #fff; }
+@media (hover: hover) { .vp-big:hover { background: rgba(0, 0, 0, .8); } }
+.vp-big:focus-visible, .vp-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.vp-length { position: absolute; right: 8px; bottom: 8px; padding: 2px 6px; border-radius: var(--r); background: rgba(0, 0, 0, .72); font-size: var(--fs-s); font-variant-numeric: tabular-nums; pointer-events: none; }
+.vp-part { position: absolute; left: 0; bottom: 0; width: 100%; height: 3px; background: var(--accent); transform-origin: 0 0; transition: transform var(--t) linear; }
+
+.vp-bar { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 2px; padding: 0 4px; background: rgba(0, 0, 0, .66); cursor: default; }
+.vp-btn { flex: none; display: grid; place-items: center; width: 36px; height: 40px; padding: 0; border-radius: var(--r); background: none; color: #fff; }
+.touch .vp-btn { width: 42px; height: 44px; }
+@media (hover: hover) { button.vp-btn:hover { background: rgba(255, 255, 255, .14); } }
+.vp-none { opacity: .7; }
+.vp-speed { font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.vp-time { flex: none; padding: 0 4px; font-size: var(--fs-s); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vp-time b { font-weight: inherit; }
+.touch .vp-time { padding-left: 8px; }
+.vp .scrub { margin: 0 10px; }
+.vp-sound { display: flex; align-items: center; }
+.vp-sound input { width: 0; height: 20px; margin: 0; opacity: 0; accent-color: #fff; transition: width var(--t) var(--ease-out), opacity var(--t) var(--ease-out); }
+/* Too narrow for all of it: what matters stays, the rest is in full screen. */
+@container (min-width: 480px) { .vp-sound:is(:hover, :focus-within) input { width: 64px; margin: 0 6px 0 2px; opacity: 1; } }
+@container (max-width: 359px) { .vp-time span { display: none; } }
+@container (max-width: 299px) { .vp-speed, .vp-sound, .vp-none { display: none; } .vp-bar { gap: 0; padding: 0 2px; } .vp .scrub { margin: 0 6px; } }
+
+.vp-fades { transition: opacity var(--t) var(--ease-out), visibility 0s; }
+.vp.asleep .vp-fades { opacity: 0; visibility: hidden; transition: opacity var(--t-slow) var(--ease-out), visibility 0s var(--t-slow); }
+.vp.asleep.full { cursor: none; }
+.vp-wait { position: absolute; top: 50%; left: 50%; translate: -50% -50%; opacity: 0; animation: vp-wait-in var(--t) .4s forwards; pointer-events: none; }
+@keyframes vp-wait-in { to { opacity: 1; } }
+.vp-jump { position: absolute; top: 50%; right: 12%; translate: 0 -50%; padding: 6px 10px; border-radius: var(--r); background: rgba(0, 0, 0, .72); font-size: var(--fs-m); font-variant-numeric: tabular-nums; pointer-events: none; }
+.vp-jump.back { right: auto; left: 12%; }
+
+/* Full screen: the picture on black, its buttons beside it (viewer.css) and larger controls under it. */
+.vp.full { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l); border: 0; border-radius: 0; background: #000; }
+.vp::backdrop { background: #000; }
+.vp.full video { position: absolute; top: calc(50% - var(--pic-h, 100%) / 2); left: calc(50% - var(--pic-w, 100%) / 2); width: var(--pic-w, 100%); height: var(--pic-h, 100%); }
+.vp.full .vp-bar { gap: 6px; bottom: var(--safe-b); padding: 4px calc(12px + var(--safe-r)) 4px calc(12px + var(--safe-l)); background: none; }
+/* No place for them there: on the picture, from one edge of it to the other and no further. */
+.vp.full:not([data-buttons="above"]) .vp-bar { left: calc(50% - var(--pic-w, 100%) / 2); right: calc(50% - var(--pic-w, 100%) / 2); bottom: calc(50% - var(--pic-h, 100%) / 2); padding: 36px 8px 0; background: linear-gradient(transparent, rgba(0, 0, 0, .8)); }
+.vp.full .vp-btn { width: 48px; height: 48px; }
+.vp.full .vp-time { font-size: var(--fs-m); }
+.vp.full .scrub { height: 48px; touch-action: none; }
+.vp.full .scrub-bar { height: 4px; }
+.vp.full .scrub-bar .scrub-knob { width: 16px; height: 16px; margin: -8px 0 0 -8px; }
+.vp.full .vp-big { width: 76px; height: 76px; margin: -38px 0 0 -38px; }

@@ -1,0 +1,23 @@
+/* The sidebar's right edge (components/SidebarEdge.tsx): a line that shows when the pointer is there. */
+.sb-edge {
+  position: absolute;
+  z-index: 6;
+  inset: 0 -4px 0 auto;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.sb-edge::after {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+}
+.sb-edge:is(:hover, :focus-visible)::after {
+  background: var(--hairline-strong);
+}
+.sb-edge:active::after {
+  background: var(--accent);
+}
+.sb-edge:focus-visible {
+  outline: none;
+}

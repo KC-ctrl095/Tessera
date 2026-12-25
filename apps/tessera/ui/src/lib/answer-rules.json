@@ -1,0 +1,11 @@
+{
+  "space": "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000",
+  "lineBreak": "\r\n\u0085\u2028\u2029",
+  "briefTail": 160,
+  "maxLeadIn": 160,
+  "planHeads": ["first i will ", "first i'll ", "i will ", "i'll ", "let me ", "next, i'll "],
+  "planActions": ["check", "compare", "inventory", "look", "read", "review", "run", "update", "verify"],
+  "resultWords": ["although", "but", "failed", "found", "passed", "revealed", "showed", "succeeded"],
+  "numberedLead": "checking group ",
+  "leadIns": ["checking the draft", "checking the file", "checking the ledger", "checking the log", "checking the logs", "checking the manifest", "checking the order", "comparing the hashes", "one more look at the log before wrapping this up", "saving my progress"]
+}

@@ -1,0 +1,115 @@
+/* Keep the form and its grants in one reading order. These screens load on demand. */
+@media (pointer: coarse), (max-width: 700px) {
+  .bot-editor .be-handle { min-height: 44px; height: auto; }
+  .bot-editor .be-handle input { min-height: 42px; font-size: max(16px, 1rem); }
+}
+.bot-editor .bot-access { display: block; }
+.bot-editor .setting-row:not(.col) { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.bot-editor .setting-row:not(.col) > .setting-details-body { grid-column: 1 / -1; }
+.bot-editor .bot-access .setting-row { gap: 4px 12px; }
+.bot-editor .bot-access .setting-row + .setting-row { margin-top: 4px; padding-top: 8px; }
+.bot-editor .setting-switch { padding: 12px 0; }
+.bot-editor .setting-switch .toggle::after,
+.bot-editor .be-cred .toggle::after,
+.bot-editor .be-cred-later .toggle::after { content: ""; position: absolute; inset: -12px -5px; }
+.bot-editor .be-cred, .bot-editor .be-cred-later { min-height: 48px; }
+.be-creds .bot-fold-body > p { margin: 0; }
+/* A part on one line: its name, and how it stands in a column of its own beside it (under it on a phone). */
+.bot-editor .be-form :is(.bot-fold, .be-creds) { padding-block: 0; gap: 0; }
+.bot-fold-text { flex: 1; min-width: 0; display: grid; grid-template-columns: 200px minmax(0, 1fr); align-items: baseline; gap: 0 12px; }
+.bot-fold-text > .setting-help { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@container be (max-width: 520px) {
+  .bot-fold-text { grid-template-columns: minmax(0, 1fr); }
+  .bot-fold-toggle { padding-block: 7px; }
+}
+.bot-fold-body:not([hidden]) { display: flex; flex-direction: column; gap: 16px; padding: 4px 0 20px; }
+.bot-tasks { display: flex; flex-direction: column; gap: 12px; }
+.bot-task-add { align-self: flex-start; }
+.bot-task-list { list-style: none; margin: -6px 0 0; padding: 0; }
+.bot-task { display: flex; align-items: center; gap: 4px; min-height: 52px; }
+.bot-task + .bot-task { border-top: 1px solid var(--hairline-soft); }
+.bot-task-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 7px 0; text-align: left; line-height: 1.4; }
+.bot-task-name { font-size: var(--fs-m); font-weight: 540; overflow-wrap: anywhere; }
+.bot-task-main:hover .bot-task-name { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--faint); }
+.bot-task-when { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: var(--fs-s); }
+.bot-task-more { flex: none; margin-right: -7px; }
+[data-touch] .bot-task-more { width: 44px; height: 44px; margin-right: -13px; }
+@media (pointer: coarse), (max-width: 700px) {
+  .bot-editor .be-sec .btn, .bot-editor .be-sec .icon-btn, .bot-editor .be-sec .chip,
+  .bot-editor .be-sec .think-chip, .bot-editor .be-sec .segmented button, .bot-editor .be-actions .btn,
+  .bot-editor .modal-close, .bot-profile .bp-x, .bot-profile .bp-actions .btn,
+  .bot-profile .bp-row, .bot-profile .suggestion, .channel-editor .form-actions .btn,
+  .channel-editor .modal-close, .channel-editor .be-handle { min-height: 44px; }
+  .bot-editor .be-sec .icon-btn, .bot-editor .modal-close, .channel-editor .modal-close { min-width: 44px; }
+}
+.bot-editor .kn-title, .bot-editor .be-mach-name, .bot-editor .be-mach-preset,
+.bot-profile .bp-row-title, .channel-editor .member-role { white-space: normal; overflow-wrap: anywhere; }
+.bot-editor .tpl-duty { min-height: 44px; border-radius: var(--r); cursor: pointer; }
+.bot-editor .tpl-duty input, .bot-editor .tool-check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: inherit;
+}
+.bot-editor .tpl-duty .setting-help { display: block; }
+.bot-editor .bot-template-task { padding: 10px 0 2px; border-bottom: 1px solid var(--hairline); }
+.bot-editor .bot-template-task .bot-detail { margin-left: 24px; }
+.bot-editor .bot-template-task .setting-help { overflow-wrap: anywhere; }
+.bot-editor .bot-template-task .bot-detail .setting-help { margin: 0 0 8px; }
+.bot-editor .kn-actions { gap: 4px 12px; }
+.bot-editor .kn-actions .setting-help { margin: 0; flex: 1 1 300px; }
+.bot-editor .kn-actions + .kn-actions { margin-top: 4px; }
+.bot-editor .bot-detail summary, .bot-profile .bp-history summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  cursor: pointer;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.bot-editor .bot-detail summary > span + span, .bot-editor .bot-detail summary .icon { flex: none; }
+.bot-editor .bot-detail summary::-webkit-details-marker, .bot-profile .bp-history summary::-webkit-details-marker { display: none; }
+.bot-editor .bot-detail[open] > summary .icon, .bot-profile .bp-history[open] > summary .icon { transform: rotate(90deg); }
+.bot-editor .bot-detail summary:hover, .bot-profile .bp-history summary:hover { color: var(--text); }
+.bot-editor .bot-tool-list { grid-column: 1 / -1; }
+.bot-editor .bot-tool-list ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 4px 12px;
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+/* In a multi-column picker the named inventory gets a full row, not a hole in the grid. */
+@media (min-width: 701px) {
+  .bot-editor .bot-tool-list { order: 1; }
+}
+@media (pointer: coarse), (max-width: 700px) {
+  .bot-editor .bot-detail summary, .bot-profile .bp-history summary,
+  .bot-editor .kn-search, .bot-editor .kn-option, .bot-editor .tool-check { min-height: 44px; }
+}
+.bot-folder-input { position: relative; min-width: 0; }
+.bot-folder-input > input { width: 100%; padding-right: 40px; }
+.bot-folder-input:not(:focus-within):has(.bot-folder-tail) > input { color: transparent; }
+.bot-folder-tail { position: absolute; inset: 0 40px 0 12px; pointer-events: none; display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; overflow: hidden; }
+.bot-folder-tail > span { justify-self: end; min-width: 100%; white-space: pre; font-size: var(--fs-m); }
+.bot-folder-input:focus-within .bot-folder-tail { display: none; }
+.bot-profile .bp-facts { gap: 4px; }
+.bot-profile .bp-facts p { margin: 0; }
+.bot-profile .bp-access-link { margin-bottom: 3px; border-bottom: 1px solid var(--hairline); }
+.bot-profile .bp-access-link .setting-help { display: block; }
+.channel-fields { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
+.channel-editor .member-card { min-height: 44px; border-radius: var(--r); }
+.channel-editor .member-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
+.channel-audience { border-block: 1px solid var(--hairline); padding-block: 8px; }
+.channel-audience p { margin: 0; }
+.channel-audience p + p { margin-top: 4px; }
+.bot-editor .bot-folder-tail > span { width: max-content; }
+.bot-profile .bp-history summary { font-weight: 600; }
+.bot-editor .be textarea.be-purpose { min-height: 52px; }
+.bot-profile .bp-x { min-width: 44px; }
+.channel-editor .channel-body { overflow: hidden; min-height: 0; }
+.channel-scroll { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+.channel-editor .form-actions { flex: none; }

@@ -1,0 +1,293 @@
+/* ── Mosaic avatars ─────────────────────────────────────────────────────
+   Portraits are pre-cut SVG images (one data URL per avatar), so a grid of
+   them is just <img> elements. Glyphs need a plain ground for contrast,
+   independent of the bot's colour. Uses the app's tokens, with fallbacks so the
+   components also work on their own (the dev gallery).
+   ─────────────────────────────────────────────────────────────────────── */
+
+.mav {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  border-radius: var(--r);
+  background: var(--active, #333);
+  overflow: hidden;
+  vertical-align: middle;
+  line-height: 1;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.mav-ring {
+  box-shadow: 0 0 0 var(--hair, 1px) var(--hairline-strong, #888);
+}
+.mav-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+.mav:has(> .mav-text) > .mav-img {
+  display: none;
+}
+.mav-text {
+  position: relative;
+  font-family: var(--display);
+  color: var(--text, #fff);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.mav-text.is-emoji {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", var(--font, sans-serif);
+  text-shadow: none;
+}
+
+/* ── Picker ─────────────────────────────────────────────────────────── */
+
+/* Zero-specificity reset, so the component classes below always win. */
+:where(.mavp) :where(button) {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  margin: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mavp {
+  --mavp-cell: 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  border-radius: var(--r);
+  background: var(--sunken, #050505);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline, rgba(255, 255, 255, 0.07));
+  padding: 8px 8px 6px;
+  color: var(--text, #ededed);
+  font-family: var(--font, system-ui, sans-serif);
+}
+.mavp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+.mavp-title,
+.mavp-label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--faint, #a0a0a0);
+}
+.mavp-shuffle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: var(--r);
+  color: var(--text-2, #c4c4c4);
+  font-size: var(--fs-s);
+  font-weight: 550;
+  background: transparent;
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong, rgba(255, 255, 255, 0.12));
+  transition: transform var(--t-fast) var(--ease);
+}
+.mavp-shuffle:hover {
+  background: var(--hover, #222);
+  color: var(--text, #ededed);
+}
+.mavp-shuffle:active {
+  transform: scale(0.96);
+}
+.mavp-shuffle:active svg {
+  transform: rotate(90deg);
+}
+.mavp-shuffle svg {
+  transition: transform var(--t) var(--ease);
+}
+.mavp-scroll {
+  max-height: var(--mavp-max-h, 312px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 2px 4px 4px;
+  margin: 0 -4px;
+}
+.mavp-section + .mavp-section {
+  margin-top: 8px;
+}
+.mavp-label {
+  position: sticky;
+  top: -2px;
+  z-index: 1;
+  padding: 4px 2px 5px;
+  background: var(--sunken, #050505);
+}
+.mavp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--mavp-cell), 1fr));
+  gap: 4px;
+}
+.mavp-opt {
+  display: grid;
+  place-items: center;
+  height: var(--mavp-cell);
+  border-radius: var(--r);
+  background: transparent;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.mavp-opt .mav {
+  transition: transform var(--t-fast) var(--ease);
+}
+.mavp-opt:hover .mav {
+  transform: translateY(-1px) scale(1.06);
+}
+.mavp-opt:active .mav {
+  transform: scale(0.94);
+}
+.mavp-opt[aria-selected="true"] .mav {
+  box-shadow:
+    0 0 0 var(--hair, 1px) var(--text, #ededed);
+}
+.mavp-opt.popped .mav {
+  animation: mavp-pop var(--t) var(--spring);
+}
+.mavp-opt:focus-visible {
+  outline: 2px solid var(--accent, #8aaff5);
+  outline-offset: 0;
+}
+@keyframes mavp-pop {
+  0% {
+    transform: scale(0.82);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* The emoji option stays quiet: a small link until asked for. */
+.mavp-foot {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+.mavp-link {
+  font-size: var(--fs-xs);
+  color: var(--faint, #a0a0a0);
+  background: none;
+  border: 0;
+  padding: 4px 2px;
+  cursor: pointer;
+  border-radius: var(--r);
+}
+.mavp-link:hover {
+  color: var(--text-2, #c4c4c4);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.mavp-emoji {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline, rgba(255, 255, 255, 0.07));
+  animation: mavp-rise var(--t-slow) var(--ease-out);
+}
+.mavp-emoji .mavp-link {
+  align-self: center;
+}
+.mavp-emoji-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mavp-input {
+  flex: 1;
+  min-width: 0;
+  height: var(--ctl);
+  padding: 0 10px;
+  border-radius: var(--r);
+  border: 1px solid var(--hairline-strong, rgba(255, 255, 255, 0.12));
+  background: var(--stone, #0a0a0a);
+  color: var(--text, #ededed);
+  font-size: var(--fs-m);
+  outline: none;
+}
+.mavp-input::placeholder {
+  color: var(--faint, #a0a0a0);
+}
+.mavp-input:focus {
+  border-color: var(--accent, #8aaff5);
+}
+.mavp-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+  gap: 2px;
+}
+.mavp-em {
+  height: 36px;
+  border-radius: var(--r);
+  font-size: 19px;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: transform var(--t-fast) var(--ease);
+}
+.mavp-em:hover {
+  background: var(--hover, #222);
+  transform: scale(1.1);
+}
+.mavp-em[aria-pressed="true"] {
+  background: var(--active, #2d2d2d);
+  box-shadow: inset 0 0 0 var(--hair, 1px) var(--faint, #a0a0a0);
+}
+@keyframes mavp-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* Touch: every target at least 44px. */
+@media (pointer: coarse) {
+  .mavp {
+    --mavp-cell: 52px;
+  }
+  .mavp-shuffle {
+    min-height: 44px;
+  }
+  .mavp-link {
+    min-height: 44px;
+    padding: 0 8px;
+  }
+  .mavp-em {
+    height: 44px;
+  }
+  .mavp-emoji-grid {
+    grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mavp-opt .mav,
+  .mavp-shuffle,
+  .mavp-shuffle svg,
+  .mavp-em {
+    transition: none;
+  }
+  .mavp-opt.popped .mav,
+  .mavp-emoji {
+    animation: none;
+  }
+}

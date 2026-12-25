@@ -1,0 +1,10 @@
+.media-search, .media-browser, .media-voice { min-width: 0; }
+.media-search .setting-help, .media-browser .setting-help, .media-voice .setting-help { overflow-wrap: anywhere; }
+.media-search .search-key-top { flex-wrap: wrap; }
+.media-search .search-key-host { white-space: normal; overflow-wrap: anywhere; }
+.media-search .search-own { margin-top: 14px; }
+.media-browser .setting-row.col, .media-voice .setting-row.col, .media-search .setting-row.col { gap: 10px; }
+.media-browser .setting-row.col > button, .media-voice .voice-delete { align-self: flex-start; }
+.media-voice .voice-delete { margin-top: 14px; }
+.media-voice .media-assistant-facts p { margin: 0; }
+.media-voice .media-assistant-facts p + p { margin-top: 4px; }

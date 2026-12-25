@@ -1,0 +1,23 @@
+/* As far from both edges of a narrow screen; every row as high as the next. */
+.new-menu { max-width: min(340px, calc(100vw - 16px)); }
+.chat-members-menu .menu-heading + .menu-heading {
+  padding-top: 0;
+  font-size: var(--fs-s);
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: normal;
+  color: var(--text-2);
+}
+@media (pointer: coarse), (max-width: 700px) {
+  .new-menu .menu-item, .chat-members-menu .menu-item { min-height: 44px; }
+}
+.chat-members-menu .menu-desc {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.chat .composer-wrap > .private-where {
+  display: block;
+  margin: 0 8px 6px;
+  line-height: 1.4;
+}
+.head-members { min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }

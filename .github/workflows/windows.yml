@@ -1,0 +1,223 @@
+# Tessera built and tried on GitHub's Windows computers, by hand (Actions, Windows, Run workflow) or by pushing a branch
+# `windows/…`: the setup, the first chat, closing and coming back, updates, what agents run, removing it. release.yml
+# does the same with the files it is about to publish. Nothing is published here, and nothing secret is used: the keys
+# of the test's own releases are made during the run and thrown away. docs/TESTING.md says what it shows and what it
+# can't.
+name: Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or tag to try (empty: the one chosen above)"
+        required: false
+  push:
+    branches: ["windows/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.event.inputs.ref || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Two versions, for the test of updates
+    runs-on: windows-2022
+    # (One of them takes half an hour there.)
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: This version
+        shell: pwsh
+        run: ./scripts/release-windows.ps1
+      - name: The next one
+        shell: pwsh
+        run: ./scripts/next-windows.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-files
+          path: out
+          retention-days: 7
+          if-no-files-found: error
+
+  try:
+    name: ${{ matrix.os }}, ${{ matrix.shell }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # What Windows brings itself, and the newest of both.
+          - { os: windows-2022, shell: powershell }
+          - { os: windows-2025, shell: pwsh }
+          # Windows 11 itself, as people have it. GitHub has it only with an ARM processor, where it translates these
+          # programs while they run: to know, never to block.
+          - { os: windows-11-arm, shell: powershell }
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'windows-11-arm' }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-files
+          path: out
+      - name: The version before, for the way over it
+        shell: pwsh
+        run: |
+          # (When it isn't on the releases page any more, that part is left out, and the test says so.)
+          try { Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 5 -Uri https://github.com/KC-ctrl095/Tessera/releases/download/v0.2.0/tessera-desktop-windows-x86_64-setup.exe -OutFile before.exe }
+          catch { if ($_.Exception.Response.StatusCode -ne 'NotFound') { throw }; exit 0 }
+          if ((Get-FileHash before.exe -Algorithm SHA256).Hash -ne '07e384b09b7b5ada0c55577bfbf28c8fb0b0ca419549c831ed1d53c7ee292583') { throw 'This is not the setup of 0.2.0.' }
+      - name: Installed, used, updated and removed
+        run: ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File scripts/test-windows.ps1 -Zip out/tessera-windows-x86_64.zip -Setup out/tessera-desktop-windows-x86_64-setup.exe -Before before.exe -Next out/next/setup.exe -NextVersion (Get-Content out/next/version.txt) -Out windows-test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: seen-on-${{ matrix.os }}
+          path: windows-test
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # What people say and hear. Apart from the rest: it fetches Tessera's speech programs from where they are published
+  # (560 MB, twice), and waits for them.
+  speech:
+    name: Speech on ${{ matrix.os }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-files
+          path: out
+      - name: The app's microphone and a spoken conversation
+        shell: powershell
+        run: ./scripts/test-windows.ps1 -Zip out/tessera-windows-x86_64.zip -Setup out/tessera-desktop-windows-x86_64-setup.exe -Parts setup, guard, speech -Out windows-test
+      - name: The server's speech, also in a folder with letters that an English Windows doesn't have
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p programs && 7z x -y -oprograms out/tessera-windows-x86_64.zip > /dev/null
+          TESSERA_BIN="$(cygpath -w "$PWD/programs/tessera.exe")" E2E_OUT="$(cygpath -w "$PWD/windows-test")" PORT=19771 MINUTES=20 node apps/tessera/ui/tests/e2e/real/voice.mjs > voice.txt 2>&1 || red=1
+          # (As notes of the run too: those can be read without signing in.)
+          cat voice.txt; split -C 3300 voice.txt part-
+          for f in part-*; do echo "::notice title=speech in a folder::$(sed 's/%/%25/g' "$f" | awk '{printf "%s%%0A", $0}')"; done
+          exit "${red:-0}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: speech-on-${{ matrix.os }}
+          path: windows-test
+          retention-days: 7
+          if-no-files-found: ignore
+
+  rust:
+    name: Rust tests on Windows, ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [what has to work, all of the core]
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: The scripts' own functions
+        if: matrix.part == 'what has to work'
+        shell: powershell
+        run: |
+          # What goes wrong also becomes a note of the run, here and below: those can be read without signing in.
+          try { ./scripts/test-install-windows.ps1; ./scripts/test-windows-helpers.ps1 }
+          catch { Write-Host "::error title=scripts::$("$_ $($_.InvocationInfo.PositionMessage)" -replace '%', '%25' -replace '\s+', ' ')"; exit 1 }
+      # What has to work: commands, how many run at once, winding down, the launcher, the terminal, who may use a folder,
+      # web views, with the Chrome that is there, and the server's own tests: other devices let in and kept out again.
+      - name: Commands, the terminal and the background service
+        if: always() && matrix.part == 'what has to work'
+        shell: bash
+        run: |
+          try() { cargo test --locked "$@" 2>&1 | tee part.log || { python scripts/ci-notes.py part.log; red=1; }; }
+          red=0; try -p tessera-service
+          for part in tools::bash budget winding pty:: terminal:: guard::windows on_windows browser::; do try -p tessera-core --lib -- "$part"; done
+          try -p tessera-server --lib
+          exit $red
+      # A PC as one of the user's computers shows web views too. Tessera's own program starts the browser there, so the
+      # tests get a real one.
+      - name: Web views a PC shows itself
+        if: always() && matrix.part == 'what has to work'
+        shell: bash
+        run: |
+          mkdir -p apps/tessera/ui/dist; [ -f apps/tessera/ui/dist/index.html ] || echo '<!doctype html>' > apps/tessera/ui/dist/index.html
+          cargo build --locked -p tessera
+          export TESSERA_TEST_PROGRAM="$(cygpath -w "$PWD/target/debug/tessera.exe")"
+          cargo test --locked -p tessera-core --lib -- node::browser 2>&1 | tee part.log || { python scripts/ci-notes.py part.log; exit 1; }
+      # To know, never to block: most of the core's tests were written on Linux.
+      - name: All of the core (for information)
+        if: matrix.part == 'all of the core'
+        continue-on-error: true
+        timeout-minutes: 70
+        shell: bash
+        run: |
+          mkdir -p rust-test
+          cargo test --locked -p tessera-core --no-run
+          # (Not `timeout`: it leaves the tests running, and one that waits for ever takes all the results with it.)
+          cargo test --locked -p tessera-core --no-fail-fast > rust-test/all.txt 2>&1 &
+          for _ in $(seq 120); do sleep 12; kill -0 $! 2> /dev/null || break; done
+          taskkill //F //T //IM cargo.exe > /dev/null 2>&1 || true
+          names() { tr -d '\r' | sed 's/^test //; s/ \.\.\. FAILED$//; s/ has been running.*//; s/::/./g' | sort -u; }
+          grep -E '^test .* FAILED' rust-test/all.txt | names > rust-test/failed.txt || true
+          grep 'has been running for over' rust-test/all.txt | names > rust-test/long.txt || true
+          grep -E '^test result' rust-test/all.txt || true
+          echo "::notice title=core::$(grep -c '^test .* ok' rust-test/all.txt) pass here, $(wc -l < rust-test/failed.txt) fail: $(head -c 3000 rust-test/failed.txt | tr '\n' ' ')"
+          echo "::notice title=core, slow::$(head -c 1500 rust-test/long.txt | tr '\n' ' ')"
+          python scripts/ci-notes.py --short rust-test/all.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && matrix.part == 'all of the core'
+        with:
+          name: rust-tests-windows
+          path: rust-test
+          retention-days: 7
+          if-no-files-found: ignore

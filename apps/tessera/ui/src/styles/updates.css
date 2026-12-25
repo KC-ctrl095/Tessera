@@ -1,0 +1,40 @@
+/* Settings → Updates (UpdatesTab.tsx). Loaded with the page. */
+.update-card { display: grid; gap: 14px; }
+/* What it says at the left, what to press at the right. While it works its progress has the button's place. */
+.update-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
+.update-text { flex: 1 1 15rem; min-width: 0; }
+.update-title { margin: 0; font-size: 1.125rem; font-weight: 640; line-height: 1.3; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.update-title:focus { outline: none; }
+/* Its line is there from the first moment: what is said later pushes nothing. */
+.update-line { margin: 2px 0 0; min-height: 1lh; color: var(--text-2); font-size: var(--fs-m); line-height: 1.45; overflow-wrap: anywhere; }
+.update-go { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-height: 32px; }
+.update-go .btn { min-width: 6.5rem; justify-content: center; }
+[data-touch] .update-go { min-height: 44px; }
+.update-track { flex: 1; width: 9rem; height: 3px; background: var(--hairline-strong); overflow: hidden; }
+.update-track i { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform var(--t-slow) linear; }
+.update-far { display: flex; justify-content: flex-end; min-width: 2.6em; color: var(--text-2); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+
+.update-check { position: relative; margin-left: 6px; font: inherit; }
+[data-touch] .update-check::after { content: ""; position: absolute; inset: -14px -10px; }
+.update-check[aria-disabled="true"] { opacity: .5; }
+
+.update-news { display: grid; justify-items: start; gap: 10px; }
+.update-news ul { display: grid; gap: 6px; margin: 0; padding: 0 0 0 1.1em; }
+.update-news li { padding-left: 2px; font-size: var(--fs-m); line-height: 1.5; overflow-wrap: anywhere; }
+.update-news li::marker { color: var(--faint); }
+.update-card > .update-news { padding-top: 14px; border-top: 1px solid var(--hairline); }
+/* (A closed one has a finger's height of its own: no more room under it than over the title.) */
+[data-touch] .update-card > .advanced-block:last-child:has(> .disclosure[aria-expanded="false"]) { margin: -8px 0 -12px; }
+.update-hand { display: grid; gap: 10px; }
+.update-hand p { margin: 0; font-size: var(--fs-m); line-height: 1.5; }
+.update-where .cmd-line { flex: 1 1 100%; }
+.update-fact { display: flex; gap: 14px; font-variant-numeric: tabular-nums; }
+.update-says { color: var(--text-2); }
+.update-says:empty { display: none; }
+.update-version { min-width: 3em; text-align: right; }
+.update-retry { display: flex; justify-content: center; }
+
+@media (max-width: 639px) {
+  .update-go { flex: 1 1 100%; }
+  .update-go .btn { width: 100%; }
+}

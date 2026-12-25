@@ -1,0 +1,237 @@
+/* A page is a still picture until the user enters it. Keep its place in history. */
+.inline-web, .ivis { position: relative; width: 100%; min-width: 0; margin: 4px 0; font-size: 1rem; }
+.inline-web { container: inline-web / inline-size; }
+.inline-web-card {
+  display: flex;
+  overflow: hidden;
+  background: var(--figure-bg);
+  border: var(--hair) solid var(--hairline-strong);
+  border-radius: var(--r);
+}
+.inline-web-card:hover { border-color: var(--muted); }
+.inline-web-open {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+/* The picture's shape is known before its bytes: the frame never changes height. */
+.inline-web-shot {
+  display: block;
+  width: 100%;
+  max-height: min(320px, 40vh);
+  overflow: hidden;
+  background: var(--figure-bg);
+  border-bottom: var(--hair) solid var(--hairline);
+}
+.inline-web-shot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+  animation: inline-web-in var(--t-fast) var(--ease);
+}
+@keyframes inline-web-in { from { opacity: 0; } }
+/* The small picture standing in for a large one that failed or mustn't be fetched:
+   at its own size in the kept frame, never stretched. */
+.inline-web-shot.stand-in { display: grid; place-items: center; }
+.inline-web-shot.stand-in img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  border: var(--hair) solid var(--hairline);
+  border-radius: var(--r);
+}
+.inline-web-line { display: flex; align-items: center; height: var(--page-caption); gap: 10px; padding: 0 14px; color: var(--muted); }
+.inline-web-name { min-width: 0; }
+.inline-web-line strong, .inline-web-line small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.35; }
+.inline-web-line strong { color: var(--text); font-weight: 600; }
+.inline-web-line small { font-size: .87em; }
+.inline-web-go { flex: none; margin-left: auto; display: flex; gap: 7px; align-items: center; color: var(--accent-text); font-size: .94em; font-weight: 550; }
+/* The small picture beside the name: a still of the page, never stretched. */
+.inline-web-thumb {
+  flex: none;
+  display: block;
+  width: 58px;
+  height: 36px;
+  overflow: hidden;
+  background: var(--sunken);
+  border: var(--hair) solid var(--hairline);
+  border-radius: var(--r);
+}
+.inline-web-thumb img:not([hidden]) { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+/* On a metered link the picture is its own button: it brings the large one. */
+button.inline-web-thumb {
+  align-self: center;
+  margin-left: 14px;
+  padding: 0;
+  cursor: zoom-in;
+}
+button.inline-web-thumb:hover { border-color: var(--muted); }
+.inline-web-thumb + .inline-web-open .inline-web-line { padding-left: 10px; }
+/* Compact first where it counts: a phone's own width hides the label with a
+   plain media query (an engine without container queries still gets it), a
+   narrow tile on a wider screen by its container. */
+@media (max-width: 400px) {
+  .inline-web-go-text { display: none; }
+}
+@container inline-web (max-width: 329.98px) {
+  .inline-web-go-text { display: none; }
+}
+/* An engine without container queries can't tell a narrow tile on a wide screen:
+   the compact card everywhere there. */
+@supports not (container-type: inline-size) {
+  .inline-web-go-text { display: none; }
+}
+@media (pointer: coarse) {
+  button.inline-web-thumb { width: 70px; height: 44px; }
+}
+[data-touch] button.inline-web-thumb { width: 70px; height: 44px; }
+@media (prefers-reduced-motion: reduce) {
+  .inline-web-shot img { animation: none; }
+}
+.inline-full .web-view { flex: 1; min-height: 0; min-width: 0; container-type: inline-size; }
+.inline-full .wv-bar { cursor: default; }
+.inline-full :is(.wv-addr, .wv-zoom) { border-radius: var(--r); }
+.inline-full .wv-nav:disabled { display: none; }
+/* In the chat's full view the bar's neighbours are finger sized: so are its page buttons. */
+@media (pointer: coarse) { .inline-full .wv-nav { width: 44px; height: 44px; } }
+[data-touch] .inline-full .wv-nav { width: 44px; height: 44px; }
+.inline-full .wv-input { font-size: var(--fs-m); }
+/* A phone screen (plain media query) or a narrow tile (its container). */
+@media (max-width: 539.98px) {
+  .inline-full .wv-bar { flex-wrap: wrap; height: auto; padding-block: 2px 7px; }
+  .inline-full .head-controls { margin-left: auto; }
+  .inline-full .wv-bar .wv-addr { order: 1; flex-basis: 100%; margin: 0 5px; height: 35px; }
+}
+@container pane (max-width: 539.98px) {
+  .inline-full .wv-bar { flex-wrap: wrap; height: auto; padding-block: 2px 7px; }
+  .inline-full .head-controls { margin-left: auto; }
+  .inline-full .wv-bar .wv-addr { order: 1; flex-basis: 100%; margin: 0 5px; height: 35px; }
+}
+/* Without container queries a narrow tile looks like a wide screen: the bar may
+   wrap everywhere there (the address takes its own line only when it must). */
+@supports not (container-type: inline-size) {
+  .inline-full .wv-bar { flex-wrap: wrap; height: auto; }
+  .inline-full .wv-bar .wv-addr { min-width: 200px; }
+}
+
+/* The sandbox never owns or overlaps the action. */
+.ivis-title { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; color: var(--text); font-size: 1.08em; line-height: 1.35; font-weight: 600; overflow-wrap: anywhere; }
+/* Reserve room for Open so it never wraps a previously single-line caption. */
+.ivis-title > span:first-child { max-width: calc(100% - 5rem); }
+/* The chat scrolls, never the figure: what is taller waits under "Show all". */
+.ivis-body { position: relative; min-width: 0; overflow: hidden; }
+.ivis-image .ivis-body > .ivis-image { height: 100%; }
+.ivis-image .ivis-body img { max-height: 100%; }
+/* A slot shown before this part loaded keeps its frame (markdown.css): the figure fills it. */
+.ivis.fill { display: flex; flex-direction: column; height: 100%; margin: 0; }
+.ivis.fill > .ivis-body { flex: 1; min-height: 0; }
+/* The one control of a tall visual: over its fade while closed, so opening is the only thing that adds height. */
+.ivis-more { position: relative; z-index: 0; display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 44px; color: var(--text-2); font-size: var(--fs-m); font-weight: 550; border-radius: var(--r); }
+.ivis-more.over { margin-top: -44px; }
+/* A fade in the figure's own colour (a mask over a page costs far more to draw). */
+.ivis-more.over::before { content: ""; position: absolute; z-index: -1; inset: auto 0 0; height: 104px; background: linear-gradient(transparent, var(--figure-under) 72%); pointer-events: none; }
+.ivis { --figure-under: var(--figure-bg); isolation: isolate; }
+.ivis-markdown { --figure-under: var(--stone); }
+.workspace.framed .pane.focused .ivis-markdown { --figure-under: var(--stone-focus); }
+/* Its lower edge, watched while it is held at another height than its own. */
+.ivis-foot { position: absolute; inset: auto 0 0; height: 1px; pointer-events: none; }
+.ivis-more:hover { color: var(--text); }
+.ivis-more:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A tool row's figure still being written, or waiting for the answer to place it: its row takes no
+   room (it must not push the opening paragraph down) and nothing of it is seen. Its page is laid out all
+   the same, over the end of the chat: a browser neither loads nor runs a page that is clipped away or
+   `visibility: hidden`, and the agent's call waits to hear how it came out. */
+.item[data-tucked] { position: relative; height: 0; margin-bottom: calc(-1 * var(--gap)); }
+.item[data-tucked] > * { position: absolute; inset: auto 0 0; opacity: 0; pointer-events: none; }
+.ivis.staging { opacity: 0; }
+.ivis.staging .ivis-frame-box .ivis-frame { pointer-events: none; }
+.ivis-html.drawing, .ivis.staging button { visibility: hidden; }
+/* The page at its own height (its frame can be taller: lib/visualFrame.ts sizeGuard); the body shows as much of it as it has room for. */
+.ivis-frame-box { position: relative; width: 100%; overflow: clip; transform-origin: 0 0; }
+/* Drawn smaller, it is still laid out at its own width: out of the flow, that leaves nothing to scroll to. */
+.ivis-frame-box.small { position: absolute; top: 0; left: 0; }
+.ivis-frame {
+  display: block;
+  /* Laid out in whole pixels, never wider than its box (inline.css has the rest). */
+  width: 100%;
+  width: round(down, 100%, 1px);
+  height: 100%;
+  border: 0;
+  background: transparent;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-fast) var(--ease);
+}
+.ivis-frame-box.ready .ivis-frame { opacity: 1; pointer-events: auto; }
+.ivis-zoom { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; background: none; border-radius: var(--r); cursor: zoom-in; }
+.ivis-zoom:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ivis-wait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--faint);
+  font-size: var(--fs-s);
+  pointer-events: none;
+}
+.ivis.drawing .ivis-body,
+.ivis-markdown .ivis-wait,
+.ivis-image .ivis-wait {
+  min-height: 96px;
+}
+/* Nothing to see: its name and a way to try again, in a line. The page stays under it,
+   unseen (not `visibility`: a browser stops laying out a hidden frame), in case it still draws. */
+.ivis.quiet { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; padding-block: 8px; overflow: hidden; }
+.ivis.quiet > .ivis-title { flex: 0 1 auto; margin: 0; font-size: 1em; font-weight: 550; }
+.ivis.quiet > .ivis-title > span:first-child { max-width: none; }
+.ivis.quiet .figure-open { display: none; }
+.ivis.quiet > .ivis-body { position: absolute; inset: 0 14px auto; height: 280px; opacity: 0; pointer-events: none; }
+.ivis-line { flex: 0 1 auto; display: flex; align-items: center; gap: 12px; min-height: 44px; color: var(--muted); font-size: var(--fs-s); }
+.ivis-line .link-btn { flex: none; min-height: 44px; }
+button.ivis-image {
+  display: block;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+.ivis-image img {
+  display: block;
+  margin: 0;
+  max-width: 100%;
+  max-height: min(var(--ivis-cap, 70vh), 560px);
+  object-fit: contain;
+}
+.ivis-prose img {
+  max-height: var(--ivis-cap, 70vh);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ivis-frame { transition: none; }
+}
+
+/* An earlier showing of a visual that was updated since: one quiet line, all of it a way there. */
+.ivis-moved {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0 8px 0 0;
+  color: var(--muted);
+  font-size: var(--fs-m);
+  border-radius: var(--r);
+}
+.ivis-moved:hover { color: var(--text); }
+.ivis-moved:focus-visible { outline: 2px solid var(--accent); }
+.ivis-moved-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ivis-moved-to { flex: none; color: var(--faint); }

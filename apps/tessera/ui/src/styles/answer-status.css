@@ -1,0 +1,32 @@
+/* The `status` answer fence: rows with a hairline over each, on the text's own edges. */
+.answer-status .answer-status-list { list-style: none; margin: 0; padding: 0; border-top: var(--hair) solid var(--hairline); }
+.answer-status .answer-status-list > li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) fit-content(46%);
+  column-gap: 10px;
+  align-items: start;
+  margin: 0;
+  padding: 9px 0;
+  line-height: 1.45;
+}
+.answer-status-list > li + li { border-top: var(--hair) solid var(--hairline); }
+.answer-status li { --state: var(--muted); }
+.answer-status li.done { --state: var(--ok); }
+.answer-status li.warn { --state: var(--warn); }
+.answer-status li.bad { --state: var(--err); }
+.answer-status li.active { --state: var(--accent-text); }
+.answer-status li.todo { --state: var(--hairline-strong); }
+.answer-status li.skip { --state: var(--hairline-strong); }
+/* The glyph is centred on the label's first line. */
+.answer-status-glyph { margin-top: calc((1.45em - 16px) / 2); fill: none; stroke: var(--state); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.answer-status-glyph .fill { fill: var(--state); stroke: none; }
+.answer-status li:is(.todo, .skip) .answer-status-glyph { stroke: var(--faint); }
+.answer-status-label { color: var(--text); overflow-wrap: anywhere; }
+.answer-status li:is(.todo, .skip) .answer-status-label { color: var(--text-2); }
+.answer-status-value { color: var(--text-2); text-align: right; overflow-wrap: anywhere; }
+.answer-status li:is(.warn, .bad) .answer-status-value { color: var(--state); font-weight: 550; }
+.answer-status-detail { grid-column: 2 / -1; color: var(--muted); font-size: .89em; overflow-wrap: anywhere; }
+.answer-status-note { margin: 8px 0 0; color: var(--muted); font-size: .89em; }
+[data-touch] .answer-status .answer-status-list > li { padding-block: 11px; }
+/* The last one ends as far from the edge as the title begins. */
+.answer-status .answer-status-list > li:last-child { padding-bottom: 2px; }

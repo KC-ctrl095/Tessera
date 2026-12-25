@@ -1,0 +1,1303 @@
+[
+  {
+    "name": "bookkeeping",
+    "answer": ["The picnic is on Saturday at noon. Bring a blanket and meet at the north gate.", "Saved that to memory."],
+    "parts": [[2, 0], [4, 0]],
+    "first": "Saved that to memory.",
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "When is the picnic?"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The picnic is on Saturday at noon. Bring a blanket and meet at the north gate."}, {"type": "tool_call", "name": "task", "id": "t1", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 3, "ts": 3000, "call_id": "t1", "tool": "task", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "assistant", "seq": 4, "ts": 4000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Saved that to memory."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "completion",
+    "answer": ["The upload now resumes from the last saved chunk. You can retry without starting over.", "✓ Everything is done and verified."],
+    "parts": [[4, 0], [6, 0]],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "How do I resume the upload?"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "read", "id": "t1", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 3, "ts": 3000, "call_id": "t1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "assistant", "seq": 4, "ts": 4000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The upload now resumes from the last saved chunk. You can retry without starting over."}], "stop": "stop"},
+      {"kind": "user", "seq": 5, "ts": 5000, "content": [{"type": "text", "text": "[Completion check] Is anything left?"}], "author": "harness"},
+      {"kind": "assistant", "seq": 6, "ts": 6000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "✓ Everything is done and verified."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "real-tool",
+    "answer": ["The seed trays need bright light and a little water each morning.", "Done."],
+    "parts": [[2, 0], [4, 0]],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "How do I care for the seed trays?"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The seed trays need bright light and a little water each morning."}, {"type": "tool_call", "name": "read", "id": "t1", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 3, "ts": 3000, "call_id": "t1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "assistant", "seq": 4, "ts": 4000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Done."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "normal",
+    "answer": ["The tests passed.", "All eight suites ran."],
+    "parts": [[4, 0], [5, 0]],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "Check the tests"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Now I'll run the tests."}, {"type": "tool_call", "name": "Bash", "id": "t1", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 3, "ts": 3000, "call_id": "t1", "tool": "Bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "assistant", "seq": 4, "ts": 4000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The tests passed."}], "stop": "stop"},
+      {"kind": "assistant", "seq": 5, "ts": 5000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "All eight suites ran."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "progress-only",
+    "answer": ["Done."],
+    "parts": [[4, 0]],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "Run the tests"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Now I'll run the tests and double-check the output for any warnings."}, {"type": "tool_call", "name": "bash", "id": "t1", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 3, "ts": 3000, "call_id": "t1", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "assistant", "seq": 4, "ts": 4000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Done."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "brief-news",
+    "answer": ["The file was available this morning and normally belongs in the shared folder.", "It is missing."],
+    "parts": [[2, 0], [5, 0]],
+    "first": "It is missing.",
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "Check the file"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The file was available this morning and normally belongs in the shared folder."}], "stop": "stop"},
+      {"kind": "assistant", "seq": 3, "ts": 3000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "Read", "id": "t2", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 4, "ts": 4000, "call_id": "t2", "tool": "Read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "assistant", "seq": 5, "ts": 5000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "It is missing."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "code-fallback",
+    "answer": ["`npm run test`", "All set."],
+    "parts": [[2, 0], [5, 0]],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "What command should I run?"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "`npm run test`"}], "stop": "stop"},
+      {"kind": "assistant", "seq": 3, "ts": 3000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "read", "id": "t2", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 4, "ts": 4000, "call_id": "t2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "assistant", "seq": 5, "ts": 5000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "All set."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "goal",
+    "answer": ["Group 8 is ready to inspect.", "Group 9 is ready to inspect.", "The migration is complete."],
+    "parts": [[27, 0], [30, 0], [32, 0]],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "Finish the migration"}]},
+      {"kind": "user", "seq": 2, "ts": 2000, "content": [{"type": "text", "text": "[Next step] Check group 0."}], "author": "harness"},
+      {"kind": "assistant", "seq": 3, "ts": 3000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Group 0 is ready to inspect."}, {"type": "tool_call", "name": "read", "id": "t2", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 4, "ts": 4000, "call_id": "t2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "user", "seq": 5, "ts": 5000, "content": [{"type": "text", "text": "[Next step] Check group 1."}], "author": "harness"},
+      {"kind": "assistant", "seq": 6, "ts": 6000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Group 1 is ready to inspect."}, {"type": "tool_call", "name": "read", "id": "t5", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 7, "ts": 7000, "call_id": "t5", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "user", "seq": 8, "ts": 8000, "content": [{"type": "text", "text": "[Next step] Check group 2."}], "author": "harness"},
+      {"kind": "assistant", "seq": 9, "ts": 9000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Group 2 is ready to inspect."}, {"type": "tool_call", "name": "read", "id": "t8", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 10, "ts": 10000, "call_id": "t8", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "user", "seq": 11, "ts": 11000, "content": [{"type": "text", "text": "[Next step] Check group 3."}], "author": "harness"},
+      {"kind": "assistant", "seq": 12, "ts": 12000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Group 3 is ready to inspect."}, {"type": "tool_call", "name": "read", "id": "t11", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 13, "ts": 13000, "call_id": "t11", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "user", "seq": 14, "ts": 14000, "content": [{"type": "text", "text": "[Next step] Check group 4."}], "author": "harness"},
+      {"kind": "assistant", "seq": 15, "ts": 15000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Group 4 is ready to inspect."}, {"type": "tool_call", "name": "read", "id": "t14", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 16, "ts": 16000, "call_id": "t14", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "user", "seq": 17, "ts": 17000, "content": [{"type": "text", "text": "[Next step] Check group 5."}], "author": "harness"},
+      {"kind": "assistant", "seq": 18, "ts": 18000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Group 5 is ready to inspect."}, {"type": "tool_call", "name": "read", "id": "t17", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 19, "ts": 19000, "call_id": "t17", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "user", "seq": 20, "ts": 20000, "content": [{"type": "text", "text": "[Next step] Check group 6."}], "author": "harness"},
+      {"kind": "assistant", "seq": 21, "ts": 21000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Group 6 is ready to inspect."}, {"type": "tool_call", "name": "read", "id": "t20", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 22, "ts": 22000, "call_id": "t20", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "user", "seq": 23, "ts": 23000, "content": [{"type": "text", "text": "[Next step] Check group 7."}], "author": "harness"},
+      {"kind": "assistant", "seq": 24, "ts": 24000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Group 7 is ready to inspect."}, {"type": "tool_call", "name": "read", "id": "t23", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 25, "ts": 25000, "call_id": "t23", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "user", "seq": 26, "ts": 26000, "content": [{"type": "text", "text": "[Next step] Check group 8."}], "author": "harness"},
+      {"kind": "assistant", "seq": 27, "ts": 27000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Group 8 is ready to inspect."}, {"type": "tool_call", "name": "read", "id": "t26", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 28, "ts": 28000, "call_id": "t26", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "user", "seq": 29, "ts": 29000, "content": [{"type": "text", "text": "[Next step] Check group 9."}], "author": "harness"},
+      {"kind": "assistant", "seq": 30, "ts": 30000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Group 9 is ready to inspect."}, {"type": "tool_call", "name": "read", "id": "t29", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 31, "ts": 31000, "call_id": "t29", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "assistant", "seq": 32, "ts": 32000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The migration is complete."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "verification-news",
+    "answer": ["The upload now resumes from the last saved chunk. You can retry without starting over.", "✓ Done, but the upload test still fails."],
+    "parts": [[2, 0], [4, 0]],
+    "first": "✓ Done, but the upload test still fails.",
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "Check the repair"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The upload now resumes from the last saved chunk. You can retry without starting over."}], "stop": "stop"},
+      {"kind": "user", "seq": 3, "ts": 3000, "content": [{"type": "text", "text": "[Check] You changed the upload code since the last check."}], "author": "harness"},
+      {"kind": "assistant", "seq": 4, "ts": 4000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "✓ Done, but the upload test still fails."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "legacy",
+    "answer": ["The upload now resumes from the last saved chunk. You can retry without starting over."],
+    "parts": [[2, 0]],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "Check the repair"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The upload now resumes from the last saved chunk. You can retry without starting over."}], "stop": "stop"},
+      {"kind": "user", "seq": 3, "ts": 3000, "content": [{"type": "text", "text": "[Completion check] Is anything left?"}], "author": "harness"},
+      {"kind": "assistant", "seq": 4, "ts": 4000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "✓ Done."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "marked",
+    "answer": ["The upload now resumes from the last saved chunk. You can retry without starting over."],
+    "parts": [[2, 0]],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "Check the repair"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The upload now resumes from the last saved chunk. You can retry without starting over."}, {"type": "tool_call", "name": "mcp__tessera__task", "id": "t1", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 3, "ts": 3000, "call_id": "t1", "tool": "mcp__tessera__task", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "assistant", "seq": 4, "ts": 4000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Internal acknowledgement"}], "stop": "stop", "author": "harness:completion"}
+    ]
+  },
+  {
+    "name": "stopped",
+    "answer": ["The first test passed."],
+    "parts": [[4, 0]],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "Check the repair"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "read", "id": "t1", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 3, "ts": 3000, "call_id": "t1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "assistant", "seq": 4, "ts": 4000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The first test passed."}, {"type": "tool_call", "name": "bash", "id": "t3", "arguments": {}}], "stop": "aborted"}
+    ]
+  },
+  {
+    "name": "tools-only",
+    "answer": [],
+    "parts": [],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "Check the file"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "Read", "id": "t1", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 3, "ts": 3000, "call_id": "t1", "tool": "Read", "content": [{"type": "text", "text": "OK"}], "is_error": false}
+    ]
+  },
+  {
+    "name": "helper-boundary",
+    "answer": ["The new test passed."],
+    "parts": [[4, 0]],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "Check the repair"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The upload now resumes from the last saved chunk. You can retry without starting over."}]},
+      {"kind": "user", "seq": 3, "ts": 3000, "content": [{"type": "text", "text": "The helper found a new test."}], "author": "subagent:s1"},
+      {"kind": "assistant", "seq": 4, "ts": 4000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The new test passed."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "new-turn",
+    "answer": [],
+    "parts": [],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "Check the repair"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The upload now resumes from the last saved chunk. You can retry without starting over."}], "stop": "stop"},
+      {"kind": "user", "seq": 3, "ts": 3000, "content": [{"type": "text", "text": "Check the next file."}]},
+      {"kind": "assistant", "seq": 4, "ts": 4000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "Read", "id": "t3", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 5, "ts": 5000, "call_id": "t3", "tool": "Read", "content": [{"type": "text", "text": "OK"}], "is_error": false}
+    ]
+  },
+  {
+    "name": "part-order",
+    "answer": ["The first file is ready.", "The second file is ready."],
+    "parts": [[2, 2], [2, 4]],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "Check the file"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "I will read the file."}, {"type": "tool_call", "name": "read", "id": "t1", "arguments": {}}, {"type": "text", "text": "The first file is ready."}, {"type": "tool_call", "name": "TaskUpdate", "id": "t1", "arguments": {}}, {"type": "text", "text": "The second file is ready."}], "stop": "tool_use"}
+    ]
+  },
+  {
+    "name": "bookkeeping-aliases",
+    "answer": ["The picnic is on Saturday at noon. Bring a blanket and meet at the north gate.", "Saved that to memory."],
+    "parts": [[2, 0], [5, 0]],
+    "entries": [
+      {"kind": "user", "seq": 1, "ts": 1000, "content": [{"type": "text", "text": "When is the picnic?"}]},
+      {"kind": "assistant", "seq": 2, "ts": 2000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The picnic is on Saturday at noon. Bring a blanket and meet at the north gate."}, {"type": "tool_call", "name": "mcp__tessera__notify", "id": "t_notify", "arguments": {}}, {"type": "tool_call", "name": "memory", "id": "t1", "arguments": {}}], "stop": "tool_use"},
+      {"kind": "tool_result", "seq": 3, "ts": 3000, "call_id": "t_notify", "tool": "mcp__tessera__notify", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "tool_result", "seq": 4, "ts": 4000, "call_id": "t1", "tool": "memory", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"kind": "assistant", "seq": 5, "ts": 5000, "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Saved that to memory."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "judge-3",
+    "answer": ["It is 42.", "Done."],
+    "parts": [[2, 0], [4, 0]],
+    "before": ["Done."],
+    "first": "Done.",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "What is the total?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "It is 42."}, {"type": "tool_call", "name": "read", "id": "read-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "read-1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Done."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "judge-6",
+    "answer": ["La copia de seguridad está en la carpeta compartida.", "Listo."],
+    "parts": [[2, 0], [4, 0]],
+    "before": ["Listo."],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "¿Dónde está la copia de seguridad?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "La copia de seguridad está en la carpeta compartida."}, {"type": "tool_call", "name": "read", "id": "read-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "read-1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Listo."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "judge-16",
+    "answer": ["The backup is in the locked cabinet beside reception.", "Done."],
+    "parts": [[2, 0], [5, 0]],
+    "before": ["One more look at the log before wrapping this up.", "Done."],
+    "first": "Done.",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Where is the backup?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The backup is in the locked cabinet beside reception."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "One more look at the log before wrapping this up."}, {"type": "tool_call", "name": "read", "id": "read-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 4, "ts": 4000, "kind": "tool_result", "call_id": "read-1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Done."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "judge-17",
+    "answer": ["Use the north entrance when collecting your visitor pass.", "Return the temporary pass to reception before leaving tonight.", "Finished."],
+    "parts": [[2, 0], [3, 0], [5, 0]],
+    "before": ["Return the temporary pass to reception before leaving tonight.", "Finished."],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "How do I collect and return my visitor pass?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Use the north entrance when collecting your visitor pass."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Return the temporary pass to reception before leaving tonight."}, {"type": "tool_call", "name": "read", "id": "read-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 4, "ts": 4000, "kind": "tool_result", "call_id": "read-1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Finished."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "judge-12b",
+    "answer": ["Shard two is stale.", "All set."],
+    "parts": [[2, 0], [4, 0]],
+    "before": ["All set."],
+    "report": ["Shard two is stale.", "All set."],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Which shard is stale?"}], "author": "chat:parent"},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Shard two is stale."}, {"type": "tool_call", "name": "grep", "id": "grep-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "grep-1", "tool": "grep", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "All set."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "judge-11",
+    "answer": ["Resume from the last saved chunk."],
+    "parts": [[2, 0]],
+    "before": ["Resume from the last saved chunk.", "Resume from the last saved chunk."],
+    "report": ["Resume from the last saved chunk.", "Resume from the last saved chunk."],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "How do I resume the upload?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Resume from the last saved chunk."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": "[Check] Verify the upload."}], "author": "harness"},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Resume from the last saved chunk."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "judge-18",
+    "answer": ["The tests passed."],
+    "parts": [[8, 0]],
+    "before": ["Now I'll update the task list.", "Saving my progress.", "The tests passed."],
+    "report": ["The tests passed."],
+    "first": "The tests passed.",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Run the tests."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "read", "id": "read-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "read-1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Now I'll update the task list."}, {"type": "tool_call", "name": "task", "id": "task-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 5, "ts": 5000, "kind": "tool_result", "call_id": "task-1", "tool": "task", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 6, "ts": 6000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Saving my progress."}, {"type": "tool_call", "name": "memory", "id": "memory-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 7, "ts": 7000, "kind": "tool_result", "call_id": "memory-1", "tool": "memory", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 8, "ts": 8000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The tests passed."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "judge-14",
+    "answer": ["Now comparing the hashes."],
+    "parts": [[4, 0]],
+    "before": ["Now comparing the hashes."],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Check the manifest."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Checking the manifest."}, {"type": "tool_call", "name": "read", "id": "read-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "read-1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Now comparing the hashes."}, {"type": "tool_call", "name": "grep", "id": "grep-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 5, "ts": 5000, "kind": "tool_result", "call_id": "grep-1", "tool": "grep", "content": [{"type": "text", "text": "OK"}], "is_error": false}
+    ]
+  },
+  {
+    "name": "judge-5",
+    "answer": ["It is 42."],
+    "parts": [[5, 0]],
+    "before": ["It is 42."],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "What is the total?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "First I will inventory both tables and compare every row before calculating the total."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "grep", "id": "grep-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 4, "ts": 4000, "kind": "tool_result", "call_id": "grep-1", "tool": "grep", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "It is 42."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "check-note-parts",
+    "answer": ["The shelf is ready.", "Nothing else is needed."],
+    "parts": [[2, 0], [5, 0]],
+    "protocol": [3],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Check the shelves."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The shelf is ready."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": "\u0085"}, {"type": "text", "text": "[Completion check] Check the list."}, {"type": "text", "text": "Anything left?"}], "author": "harness"},
+      {"seq": 4, "ts": 4000, "kind": "user", "content": [{"type": "text", "text": "Other note."}, {"type": "text", "text": "[Completion check] Not the note label."}], "author": "harness"},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Nothing else is needed."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "odd-space",
+    "answer": ["It is 42.", "✓ Done.", "﻿✓ Done."],
+    "parts": [[2, 0], [4, 0], [5, 0]],
+    "protocol": [],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Check the totals."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "\u0085\u00a0It is 42.\u0085"}, {"type": "tool_call", "name": "read", "id": "read-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "read-1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "\u0085✓ Done.\u0085"}], "stop": "stop"},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "\ufeff✓ Done."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "authored-turn",
+    "answer": ["Use the north entrance when collecting your visitor pass.", "Steps are slippery.", "Return the temporary pass to reception before leaving tonight.", "Finished."],
+    "parts": [[4, 0], [4, 1], [5, 0], [7, 0]],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Old question."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Earlier answer."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": "Which way?"}], "author": "chat:parent"},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Use the north entrance when collecting your visitor pass."}, {"type": "text", "text": "Steps are slippery."}], "stop": "stop", "author": "guide"},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Return the temporary pass to reception before leaving tonight."}, {"type": "tool_call", "name": "read", "id": "read-1", "arguments": {}}], "stop": "tool_use", "author": "guide"},
+      {"seq": 6, "ts": 6000, "kind": "tool_result", "call_id": "read-1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 7, "ts": 7000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Finished."}], "stop": "stop", "author": "guide"}
+    ]
+  },
+  {
+    "name": "page-after-answer",
+    "answer": ["Done."],
+    "parts": [[2, 0]],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "tool_result", "call_id": "read-1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Done."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "non-check-repeat",
+    "answer": ["Resume from the last saved chunk.", "Resume from the last saved chunk."],
+    "parts": [[2, 0], [4, 0]],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "How do I resume?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Resume from the last saved chunk."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": "[Next step] Review the answer."}], "author": "harness"},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Resume from the last saved chunk."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "check-with-new-text",
+    "answer": ["Resume from the last saved chunk.", "Resume from the last saved chunk.", "This assumes the file has not changed."],
+    "parts": [[2, 0], [4, 0], [4, 1]],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "How do I resume?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Resume from the last saved chunk."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": " "}, {"type": "text", "text": "[Check] Verify the upload."}], "author": "harness"},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Resume from the last saved chunk."}, {"type": "text", "text": "This assumes the file has not changed."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "bookkeeping-tail",
+    "answer": ["Checking the ledger.", "Saving my progress."],
+    "parts": [[2, 0], [4, 0]],
+    "report": [],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "What happened?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Checking the ledger."}, {"type": "tool_call", "name": "task", "id": "task-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "task-1", "tool": "task", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Saving my progress."}, {"type": "tool_call", "name": "memory", "id": "memory-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 5, "ts": 5000, "kind": "tool_result", "call_id": "memory-1", "tool": "memory", "content": [{"type": "text", "text": "OK"}], "is_error": false}
+    ]
+  },
+  {
+    "name": "lead-with-news",
+    "answer": ["Checking the logs. The upload failed.", "Done."],
+    "parts": [[2, 0], [4, 0]],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "What happened?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Checking the logs. The upload failed."}, {"type": "tool_call", "name": "read", "id": "read-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "read-1", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Done."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "preview-skips-chatter",
+    "answer": ["Now I'll update the task list.", "The tests passed.\nReports are attached."],
+    "parts": [[2, 0], [3, 0]],
+    "first": "The tests passed.",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "What happened?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Now I'll update the task list."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The tests passed.\nReports are attached."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "short-bookkeeping-tail",
+    "answer": ["Shard two is stale.", "All set."],
+    "parts": [[2, 0], [6, 0]],
+    "report": ["Shard two is stale.", "All set."],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Which shard is stale?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Shard two is stale."}, {"type": "tool_call", "name": "grep", "id": "grep-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "grep-1", "tool": "grep", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Now I'll update the task list."}, {"type": "tool_call", "name": "task", "id": "task-1", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 5, "ts": 5000, "kind": "tool_result", "call_id": "task-1", "tool": "task", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 6, "ts": 6000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "All set."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "judge-13",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "content": [{"type": "text", "text": "I expect both shards to pass."}]},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": "[Report from helper \"review\"]\n\nShard two failed."}], "author": "subagent:s1"},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Only shard one passed."}]}
+    ],
+    "answer": ["Only shard one passed."],
+    "parts": [[4, 0]]
+  },
+  {
+    "name": "judge-19b",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Reply exactly ✓ Done."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "✓ Done."}]}
+    ],
+    "answer": ["✓ Done."],
+    "parts": [[2, 0]],
+    "first": "✓ Done.",
+    "protocol": []
+  },
+  {
+    "name": "judge-21",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Do not restore backup 17. Its checksum is wrong."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Checked 2 files."}]}
+    ],
+    "answer": ["Do not restore backup 17. Its checksum is wrong.", "Checked 2 files."],
+    "parts": [[2, 0], [4, 0]],
+    "first": "Checked 2 files."
+  },
+  {
+    "name": "judge-22",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Let me check the order."}]},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "tool_call", "id": "c3", "name": "read", "arguments": {}}]},
+      {"seq": 4, "ts": 4000, "kind": "tool_result", "call_id": "c3", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "1. Stop the app\n2. Copy the folder"}]}
+    ],
+    "answer": ["1. Stop the app\n2. Copy the folder"],
+    "parts": [[5, 0]]
+  },
+  {
+    "name": "judge-23",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "```sh\nprintf '%s\\n' \"$HOME\"\n```"}]}
+    ],
+    "answer": ["```sh\nprintf '%s\\n' \"$HOME\"\n```"],
+    "parts": [[4, 0]],
+    "first": "printf '%s\\n' \"$HOME\""
+  },
+  {
+    "name": "judge-24",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "La sauvegarde est sur le disque bleu."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Voilà, j'ai terminé la vérification."}]}
+    ],
+    "answer": ["La sauvegarde est sur le disque bleu.", "Voilà, j'ai terminé la vérification."],
+    "parts": [[2, 0], [4, 0]]
+  },
+  {
+    "name": "judge-25",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Use port 8443."}, {"type": "tool_call", "id": "c2", "name": "task", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "task", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Keep TLS on."}, {"type": "tool_call", "id": "c4", "name": "memory", "arguments": {}}]},
+      {"seq": 5, "ts": 5000, "kind": "tool_result", "call_id": "c4", "tool": "memory", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 6, "ts": 6000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Restart the client."}]}
+    ],
+    "answer": ["Use port 8443.", "Keep TLS on.", "Restart the client."],
+    "parts": [[2, 0], [4, 0], [6, 0]]
+  },
+  {
+    "name": "judge-26",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "The total is 18."}]},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Sorry, I'll repeat that. The total is 18."}]}
+    ],
+    "answer": ["The total is 18.", "Sorry, I'll repeat that. The total is 18."],
+    "parts": [[2, 0], [3, 0]]
+  },
+  {
+    "name": "judge-27",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Copied 8 of 10 files."}]},
+      {"seq": 5, "ts": 5000, "kind": "notice", "level": "error", "text": "Copy stopped."}
+    ],
+    "answer": ["Copied 8 of 10 files."],
+    "parts": [[4, 0]],
+    "first": "Copied 8 of 10 files."
+  },
+  {
+    "name": "judge-28",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 1 scanned."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 2 scanned."}, {"type": "tool_call", "id": "c4", "name": "read", "arguments": {}}]},
+      {"seq": 5, "ts": 5000, "kind": "tool_result", "call_id": "c4", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 6, "ts": 6000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 3 scanned."}, {"type": "tool_call", "id": "c6", "name": "read", "arguments": {}}]},
+      {"seq": 7, "ts": 7000, "kind": "tool_result", "call_id": "c6", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 8, "ts": 8000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 4 scanned."}, {"type": "tool_call", "id": "c8", "name": "read", "arguments": {}}]},
+      {"seq": 9, "ts": 9000, "kind": "tool_result", "call_id": "c8", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 10, "ts": 10000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 5 scanned."}, {"type": "tool_call", "id": "c10", "name": "read", "arguments": {}}]},
+      {"seq": 11, "ts": 11000, "kind": "tool_result", "call_id": "c10", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 12, "ts": 12000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 6 scanned."}, {"type": "tool_call", "id": "c12", "name": "read", "arguments": {}}]},
+      {"seq": 13, "ts": 13000, "kind": "tool_result", "call_id": "c12", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 14, "ts": 14000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 7 scanned."}, {"type": "tool_call", "id": "c14", "name": "read", "arguments": {}}]},
+      {"seq": 15, "ts": 15000, "kind": "tool_result", "call_id": "c14", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 16, "ts": 16000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 8 scanned."}, {"type": "tool_call", "id": "c16", "name": "read", "arguments": {}}]},
+      {"seq": 17, "ts": 17000, "kind": "tool_result", "call_id": "c16", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 18, "ts": 18000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 9 scanned."}, {"type": "tool_call", "id": "c18", "name": "read", "arguments": {}}]},
+      {"seq": 19, "ts": 19000, "kind": "tool_result", "call_id": "c18", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 20, "ts": 20000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 10 scanned."}, {"type": "tool_call", "id": "c20", "name": "read", "arguments": {}}]},
+      {"seq": 21, "ts": 21000, "kind": "tool_result", "call_id": "c20", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 22, "ts": 22000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 11 scanned."}, {"type": "tool_call", "id": "c22", "name": "read", "arguments": {}}]},
+      {"seq": 23, "ts": 23000, "kind": "tool_result", "call_id": "c22", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 24, "ts": 24000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 12 scanned."}, {"type": "tool_call", "id": "c24", "name": "read", "arguments": {}}]},
+      {"seq": 25, "ts": 25000, "kind": "tool_result", "call_id": "c24", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 26, "ts": 26000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 13 scanned."}, {"type": "tool_call", "id": "c26", "name": "read", "arguments": {}}]},
+      {"seq": 27, "ts": 27000, "kind": "tool_result", "call_id": "c26", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 28, "ts": 28000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 14 scanned."}, {"type": "tool_call", "id": "c28", "name": "read", "arguments": {}}]},
+      {"seq": 29, "ts": 29000, "kind": "tool_result", "call_id": "c28", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 30, "ts": 30000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 15 scanned."}, {"type": "tool_call", "id": "c30", "name": "read", "arguments": {}}]},
+      {"seq": 31, "ts": 31000, "kind": "tool_result", "call_id": "c30", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 32, "ts": 32000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 16 scanned."}, {"type": "tool_call", "id": "c32", "name": "read", "arguments": {}}]},
+      {"seq": 33, "ts": 33000, "kind": "tool_result", "call_id": "c32", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 34, "ts": 34000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 17 scanned."}, {"type": "tool_call", "id": "c34", "name": "read", "arguments": {}}]},
+      {"seq": 35, "ts": 35000, "kind": "tool_result", "call_id": "c34", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 36, "ts": 36000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 18 scanned."}, {"type": "tool_call", "id": "c36", "name": "read", "arguments": {}}]},
+      {"seq": 37, "ts": 37000, "kind": "tool_result", "call_id": "c36", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 38, "ts": 38000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 19 scanned."}, {"type": "tool_call", "id": "c38", "name": "read", "arguments": {}}]},
+      {"seq": 39, "ts": 39000, "kind": "tool_result", "call_id": "c38", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 40, "ts": 40000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 20 scanned."}, {"type": "tool_call", "id": "c40", "name": "read", "arguments": {}}]},
+      {"seq": 41, "ts": 41000, "kind": "tool_result", "call_id": "c40", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 42, "ts": 42000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 21 scanned."}, {"type": "tool_call", "id": "c42", "name": "read", "arguments": {}}]},
+      {"seq": 43, "ts": 43000, "kind": "tool_result", "call_id": "c42", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 44, "ts": 44000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 22 scanned."}, {"type": "tool_call", "id": "c44", "name": "read", "arguments": {}}]},
+      {"seq": 45, "ts": 45000, "kind": "tool_result", "call_id": "c44", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 46, "ts": 46000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 23 scanned."}, {"type": "tool_call", "id": "c46", "name": "read", "arguments": {}}]},
+      {"seq": 47, "ts": 47000, "kind": "tool_result", "call_id": "c46", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 48, "ts": 48000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 24 scanned."}, {"type": "tool_call", "id": "c48", "name": "read", "arguments": {}}]},
+      {"seq": 49, "ts": 49000, "kind": "tool_result", "call_id": "c48", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 50, "ts": 50000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 25 scanned."}, {"type": "tool_call", "id": "c50", "name": "read", "arguments": {}}]},
+      {"seq": 51, "ts": 51000, "kind": "tool_result", "call_id": "c50", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 52, "ts": 52000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 26 scanned."}, {"type": "tool_call", "id": "c52", "name": "read", "arguments": {}}]},
+      {"seq": 53, "ts": 53000, "kind": "tool_result", "call_id": "c52", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 54, "ts": 54000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 27 scanned."}, {"type": "tool_call", "id": "c54", "name": "read", "arguments": {}}]},
+      {"seq": 55, "ts": 55000, "kind": "tool_result", "call_id": "c54", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 56, "ts": 56000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 28 scanned."}, {"type": "tool_call", "id": "c56", "name": "read", "arguments": {}}]},
+      {"seq": 57, "ts": 57000, "kind": "tool_result", "call_id": "c56", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 58, "ts": 58000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 29 scanned."}, {"type": "tool_call", "id": "c58", "name": "read", "arguments": {}}]},
+      {"seq": 59, "ts": 59000, "kind": "tool_result", "call_id": "c58", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 60, "ts": 60000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 30 scanned."}, {"type": "tool_call", "id": "c60", "name": "read", "arguments": {}}]},
+      {"seq": 61, "ts": 61000, "kind": "tool_result", "call_id": "c60", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 62, "ts": 62000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 31 scanned."}, {"type": "tool_call", "id": "c62", "name": "read", "arguments": {}}]},
+      {"seq": 63, "ts": 63000, "kind": "tool_result", "call_id": "c62", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 64, "ts": 64000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 32 scanned."}, {"type": "tool_call", "id": "c64", "name": "read", "arguments": {}}]},
+      {"seq": 65, "ts": 65000, "kind": "tool_result", "call_id": "c64", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 66, "ts": 66000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 33 scanned."}, {"type": "tool_call", "id": "c66", "name": "read", "arguments": {}}]},
+      {"seq": 67, "ts": 67000, "kind": "tool_result", "call_id": "c66", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 68, "ts": 68000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 34 scanned."}, {"type": "tool_call", "id": "c68", "name": "read", "arguments": {}}]},
+      {"seq": 69, "ts": 69000, "kind": "tool_result", "call_id": "c68", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 70, "ts": 70000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 35 scanned."}, {"type": "tool_call", "id": "c70", "name": "read", "arguments": {}}]},
+      {"seq": 71, "ts": 71000, "kind": "tool_result", "call_id": "c70", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 72, "ts": 72000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 36 scanned."}, {"type": "tool_call", "id": "c72", "name": "read", "arguments": {}}]},
+      {"seq": 73, "ts": 73000, "kind": "tool_result", "call_id": "c72", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 74, "ts": 74000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 37 scanned."}, {"type": "tool_call", "id": "c74", "name": "read", "arguments": {}}]},
+      {"seq": 75, "ts": 75000, "kind": "tool_result", "call_id": "c74", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 76, "ts": 76000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 38 scanned."}, {"type": "tool_call", "id": "c76", "name": "read", "arguments": {}}]},
+      {"seq": 77, "ts": 77000, "kind": "tool_result", "call_id": "c76", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 78, "ts": 78000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 39 scanned."}, {"type": "tool_call", "id": "c78", "name": "read", "arguments": {}}]},
+      {"seq": 79, "ts": 79000, "kind": "tool_result", "call_id": "c78", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 80, "ts": 80000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 40 scanned."}, {"type": "tool_call", "id": "c80", "name": "read", "arguments": {}}]},
+      {"seq": 81, "ts": 81000, "kind": "tool_result", "call_id": "c80", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 82, "ts": 82000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 41 scanned."}, {"type": "tool_call", "id": "c82", "name": "read", "arguments": {}}]},
+      {"seq": 83, "ts": 83000, "kind": "tool_result", "call_id": "c82", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 84, "ts": 84000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 42 scanned."}, {"type": "tool_call", "id": "c84", "name": "read", "arguments": {}}]},
+      {"seq": 85, "ts": 85000, "kind": "tool_result", "call_id": "c84", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 86, "ts": 86000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 43 scanned."}, {"type": "tool_call", "id": "c86", "name": "read", "arguments": {}}]},
+      {"seq": 87, "ts": 87000, "kind": "tool_result", "call_id": "c86", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 88, "ts": 88000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 44 scanned."}, {"type": "tool_call", "id": "c88", "name": "read", "arguments": {}}]},
+      {"seq": 89, "ts": 89000, "kind": "tool_result", "call_id": "c88", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 90, "ts": 90000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 45 scanned."}, {"type": "tool_call", "id": "c90", "name": "read", "arguments": {}}]},
+      {"seq": 91, "ts": 91000, "kind": "tool_result", "call_id": "c90", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 92, "ts": 92000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 46 scanned."}, {"type": "tool_call", "id": "c92", "name": "read", "arguments": {}}]},
+      {"seq": 93, "ts": 93000, "kind": "tool_result", "call_id": "c92", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 94, "ts": 94000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 47 scanned."}, {"type": "tool_call", "id": "c94", "name": "read", "arguments": {}}]},
+      {"seq": 95, "ts": 95000, "kind": "tool_result", "call_id": "c94", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 96, "ts": 96000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 48 scanned."}, {"type": "tool_call", "id": "c96", "name": "read", "arguments": {}}]},
+      {"seq": 97, "ts": 97000, "kind": "tool_result", "call_id": "c96", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 98, "ts": 98000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 49 scanned."}, {"type": "tool_call", "id": "c98", "name": "read", "arguments": {}}]},
+      {"seq": 99, "ts": 99000, "kind": "tool_result", "call_id": "c98", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 100, "ts": 100000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 50 scanned."}, {"type": "tool_call", "id": "c100", "name": "read", "arguments": {}}]},
+      {"seq": 101, "ts": 101000, "kind": "tool_result", "call_id": "c100", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 102, "ts": 102000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 51 scanned."}, {"type": "tool_call", "id": "c102", "name": "read", "arguments": {}}]},
+      {"seq": 103, "ts": 103000, "kind": "tool_result", "call_id": "c102", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 104, "ts": 104000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 52 scanned."}, {"type": "tool_call", "id": "c104", "name": "read", "arguments": {}}]},
+      {"seq": 105, "ts": 105000, "kind": "tool_result", "call_id": "c104", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 106, "ts": 106000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 53 scanned."}, {"type": "tool_call", "id": "c106", "name": "read", "arguments": {}}]},
+      {"seq": 107, "ts": 107000, "kind": "tool_result", "call_id": "c106", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 108, "ts": 108000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 54 scanned."}, {"type": "tool_call", "id": "c108", "name": "read", "arguments": {}}]},
+      {"seq": 109, "ts": 109000, "kind": "tool_result", "call_id": "c108", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 110, "ts": 110000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 55 scanned."}, {"type": "tool_call", "id": "c110", "name": "read", "arguments": {}}]},
+      {"seq": 111, "ts": 111000, "kind": "tool_result", "call_id": "c110", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 112, "ts": 112000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 56 scanned."}, {"type": "tool_call", "id": "c112", "name": "read", "arguments": {}}]},
+      {"seq": 113, "ts": 113000, "kind": "tool_result", "call_id": "c112", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 114, "ts": 114000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 57 scanned."}, {"type": "tool_call", "id": "c114", "name": "read", "arguments": {}}]},
+      {"seq": 115, "ts": 115000, "kind": "tool_result", "call_id": "c114", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 116, "ts": 116000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 58 scanned."}, {"type": "tool_call", "id": "c116", "name": "read", "arguments": {}}]},
+      {"seq": 117, "ts": 117000, "kind": "tool_result", "call_id": "c116", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 118, "ts": 118000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 59 scanned."}, {"type": "tool_call", "id": "c118", "name": "read", "arguments": {}}]},
+      {"seq": 119, "ts": 119000, "kind": "tool_result", "call_id": "c118", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 120, "ts": 120000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 60 scanned."}, {"type": "tool_call", "id": "c120", "name": "read", "arguments": {}}]},
+      {"seq": 121, "ts": 121000, "kind": "tool_result", "call_id": "c120", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 122, "ts": 122000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 61 scanned."}, {"type": "tool_call", "id": "c122", "name": "read", "arguments": {}}]},
+      {"seq": 123, "ts": 123000, "kind": "tool_result", "call_id": "c122", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 124, "ts": 124000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 62 scanned."}, {"type": "tool_call", "id": "c124", "name": "read", "arguments": {}}]},
+      {"seq": 125, "ts": 125000, "kind": "tool_result", "call_id": "c124", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 126, "ts": 126000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 63 scanned."}, {"type": "tool_call", "id": "c126", "name": "read", "arguments": {}}]},
+      {"seq": 127, "ts": 127000, "kind": "tool_result", "call_id": "c126", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 128, "ts": 128000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 64 scanned."}, {"type": "tool_call", "id": "c128", "name": "read", "arguments": {}}]},
+      {"seq": 129, "ts": 129000, "kind": "tool_result", "call_id": "c128", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 130, "ts": 130000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 65 scanned."}, {"type": "tool_call", "id": "c130", "name": "read", "arguments": {}}]},
+      {"seq": 131, "ts": 131000, "kind": "tool_result", "call_id": "c130", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 132, "ts": 132000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 66 scanned."}, {"type": "tool_call", "id": "c132", "name": "read", "arguments": {}}]},
+      {"seq": 133, "ts": 133000, "kind": "tool_result", "call_id": "c132", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 134, "ts": 134000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 67 scanned."}, {"type": "tool_call", "id": "c134", "name": "read", "arguments": {}}]},
+      {"seq": 135, "ts": 135000, "kind": "tool_result", "call_id": "c134", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 136, "ts": 136000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 68 scanned."}, {"type": "tool_call", "id": "c136", "name": "read", "arguments": {}}]},
+      {"seq": 137, "ts": 137000, "kind": "tool_result", "call_id": "c136", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 138, "ts": 138000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 69 scanned."}, {"type": "tool_call", "id": "c138", "name": "read", "arguments": {}}]},
+      {"seq": 139, "ts": 139000, "kind": "tool_result", "call_id": "c138", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 140, "ts": 140000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 70 scanned."}, {"type": "tool_call", "id": "c140", "name": "read", "arguments": {}}]},
+      {"seq": 141, "ts": 141000, "kind": "tool_result", "call_id": "c140", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 142, "ts": 142000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 71 scanned."}, {"type": "tool_call", "id": "c142", "name": "read", "arguments": {}}]},
+      {"seq": 143, "ts": 143000, "kind": "tool_result", "call_id": "c142", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 144, "ts": 144000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 72 scanned."}, {"type": "tool_call", "id": "c144", "name": "read", "arguments": {}}]},
+      {"seq": 145, "ts": 145000, "kind": "tool_result", "call_id": "c144", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 146, "ts": 146000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 73 scanned."}, {"type": "tool_call", "id": "c146", "name": "read", "arguments": {}}]},
+      {"seq": 147, "ts": 147000, "kind": "tool_result", "call_id": "c146", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 148, "ts": 148000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 74 scanned."}, {"type": "tool_call", "id": "c148", "name": "read", "arguments": {}}]},
+      {"seq": 149, "ts": 149000, "kind": "tool_result", "call_id": "c148", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 150, "ts": 150000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 75 scanned."}, {"type": "tool_call", "id": "c150", "name": "read", "arguments": {}}]},
+      {"seq": 151, "ts": 151000, "kind": "tool_result", "call_id": "c150", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 152, "ts": 152000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 76 scanned."}, {"type": "tool_call", "id": "c152", "name": "read", "arguments": {}}]},
+      {"seq": 153, "ts": 153000, "kind": "tool_result", "call_id": "c152", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 154, "ts": 154000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 77 scanned."}, {"type": "tool_call", "id": "c154", "name": "read", "arguments": {}}]},
+      {"seq": 155, "ts": 155000, "kind": "tool_result", "call_id": "c154", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 156, "ts": 156000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 78 scanned."}, {"type": "tool_call", "id": "c156", "name": "read", "arguments": {}}]},
+      {"seq": 157, "ts": 157000, "kind": "tool_result", "call_id": "c156", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 158, "ts": 158000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 79 scanned."}, {"type": "tool_call", "id": "c158", "name": "read", "arguments": {}}]},
+      {"seq": 159, "ts": 159000, "kind": "tool_result", "call_id": "c158", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 160, "ts": 160000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 80 scanned."}, {"type": "tool_call", "id": "c160", "name": "read", "arguments": {}}]},
+      {"seq": 161, "ts": 161000, "kind": "tool_result", "call_id": "c160", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 162, "ts": 162000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 81 scanned."}, {"type": "tool_call", "id": "c162", "name": "read", "arguments": {}}]},
+      {"seq": 163, "ts": 163000, "kind": "tool_result", "call_id": "c162", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 164, "ts": 164000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 82 scanned."}, {"type": "tool_call", "id": "c164", "name": "read", "arguments": {}}]},
+      {"seq": 165, "ts": 165000, "kind": "tool_result", "call_id": "c164", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 166, "ts": 166000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 83 scanned."}, {"type": "tool_call", "id": "c166", "name": "read", "arguments": {}}]},
+      {"seq": 167, "ts": 167000, "kind": "tool_result", "call_id": "c166", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 168, "ts": 168000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 84 scanned."}, {"type": "tool_call", "id": "c168", "name": "read", "arguments": {}}]},
+      {"seq": 169, "ts": 169000, "kind": "tool_result", "call_id": "c168", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 170, "ts": 170000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 85 scanned."}, {"type": "tool_call", "id": "c170", "name": "read", "arguments": {}}]},
+      {"seq": 171, "ts": 171000, "kind": "tool_result", "call_id": "c170", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 172, "ts": 172000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 86 scanned."}, {"type": "tool_call", "id": "c172", "name": "read", "arguments": {}}]},
+      {"seq": 173, "ts": 173000, "kind": "tool_result", "call_id": "c172", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 174, "ts": 174000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 87 scanned."}, {"type": "tool_call", "id": "c174", "name": "read", "arguments": {}}]},
+      {"seq": 175, "ts": 175000, "kind": "tool_result", "call_id": "c174", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 176, "ts": 176000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 88 scanned."}, {"type": "tool_call", "id": "c176", "name": "read", "arguments": {}}]},
+      {"seq": 177, "ts": 177000, "kind": "tool_result", "call_id": "c176", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 178, "ts": 178000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 89 scanned."}, {"type": "tool_call", "id": "c178", "name": "read", "arguments": {}}]},
+      {"seq": 179, "ts": 179000, "kind": "tool_result", "call_id": "c178", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 180, "ts": 180000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 90 scanned."}, {"type": "tool_call", "id": "c180", "name": "read", "arguments": {}}]},
+      {"seq": 181, "ts": 181000, "kind": "tool_result", "call_id": "c180", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 182, "ts": 182000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 91 scanned."}, {"type": "tool_call", "id": "c182", "name": "read", "arguments": {}}]},
+      {"seq": 183, "ts": 183000, "kind": "tool_result", "call_id": "c182", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 184, "ts": 184000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 92 scanned."}, {"type": "tool_call", "id": "c184", "name": "read", "arguments": {}}]},
+      {"seq": 185, "ts": 185000, "kind": "tool_result", "call_id": "c184", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 186, "ts": 186000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 93 scanned."}, {"type": "tool_call", "id": "c186", "name": "read", "arguments": {}}]},
+      {"seq": 187, "ts": 187000, "kind": "tool_result", "call_id": "c186", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 188, "ts": 188000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 94 scanned."}, {"type": "tool_call", "id": "c188", "name": "read", "arguments": {}}]},
+      {"seq": 189, "ts": 189000, "kind": "tool_result", "call_id": "c188", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 190, "ts": 190000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 95 scanned."}, {"type": "tool_call", "id": "c190", "name": "read", "arguments": {}}]},
+      {"seq": 191, "ts": 191000, "kind": "tool_result", "call_id": "c190", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 192, "ts": 192000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 96 scanned."}, {"type": "tool_call", "id": "c192", "name": "read", "arguments": {}}]},
+      {"seq": 193, "ts": 193000, "kind": "tool_result", "call_id": "c192", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 194, "ts": 194000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 97 scanned."}, {"type": "tool_call", "id": "c194", "name": "read", "arguments": {}}]},
+      {"seq": 195, "ts": 195000, "kind": "tool_result", "call_id": "c194", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 196, "ts": 196000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 98 scanned."}, {"type": "tool_call", "id": "c196", "name": "read", "arguments": {}}]},
+      {"seq": 197, "ts": 197000, "kind": "tool_result", "call_id": "c196", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 198, "ts": 198000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 99 scanned."}, {"type": "tool_call", "id": "c198", "name": "read", "arguments": {}}]},
+      {"seq": 199, "ts": 199000, "kind": "tool_result", "call_id": "c198", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 200, "ts": 200000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 100 scanned."}, {"type": "tool_call", "id": "c200", "name": "read", "arguments": {}}]},
+      {"seq": 201, "ts": 201000, "kind": "tool_result", "call_id": "c200", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 202, "ts": 202000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 101 scanned."}, {"type": "tool_call", "id": "c202", "name": "read", "arguments": {}}]},
+      {"seq": 203, "ts": 203000, "kind": "tool_result", "call_id": "c202", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 204, "ts": 204000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 102 scanned."}, {"type": "tool_call", "id": "c204", "name": "read", "arguments": {}}]},
+      {"seq": 205, "ts": 205000, "kind": "tool_result", "call_id": "c204", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 206, "ts": 206000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 103 scanned."}, {"type": "tool_call", "id": "c206", "name": "read", "arguments": {}}]},
+      {"seq": 207, "ts": 207000, "kind": "tool_result", "call_id": "c206", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 208, "ts": 208000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 104 scanned."}, {"type": "tool_call", "id": "c208", "name": "read", "arguments": {}}]},
+      {"seq": 209, "ts": 209000, "kind": "tool_result", "call_id": "c208", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 210, "ts": 210000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 105 scanned."}, {"type": "tool_call", "id": "c210", "name": "read", "arguments": {}}]},
+      {"seq": 211, "ts": 211000, "kind": "tool_result", "call_id": "c210", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 212, "ts": 212000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 106 scanned."}, {"type": "tool_call", "id": "c212", "name": "read", "arguments": {}}]},
+      {"seq": 213, "ts": 213000, "kind": "tool_result", "call_id": "c212", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 214, "ts": 214000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 107 scanned."}, {"type": "tool_call", "id": "c214", "name": "read", "arguments": {}}]},
+      {"seq": 215, "ts": 215000, "kind": "tool_result", "call_id": "c214", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 216, "ts": 216000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 108 scanned."}, {"type": "tool_call", "id": "c216", "name": "read", "arguments": {}}]},
+      {"seq": 217, "ts": 217000, "kind": "tool_result", "call_id": "c216", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 218, "ts": 218000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 109 scanned."}, {"type": "tool_call", "id": "c218", "name": "read", "arguments": {}}]},
+      {"seq": 219, "ts": 219000, "kind": "tool_result", "call_id": "c218", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 220, "ts": 220000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 110 scanned."}, {"type": "tool_call", "id": "c220", "name": "read", "arguments": {}}]},
+      {"seq": 221, "ts": 221000, "kind": "tool_result", "call_id": "c220", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 222, "ts": 222000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 111 scanned."}, {"type": "tool_call", "id": "c222", "name": "read", "arguments": {}}]},
+      {"seq": 223, "ts": 223000, "kind": "tool_result", "call_id": "c222", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 224, "ts": 224000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 112 scanned."}, {"type": "tool_call", "id": "c224", "name": "read", "arguments": {}}]},
+      {"seq": 225, "ts": 225000, "kind": "tool_result", "call_id": "c224", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 226, "ts": 226000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 113 scanned."}, {"type": "tool_call", "id": "c226", "name": "read", "arguments": {}}]},
+      {"seq": 227, "ts": 227000, "kind": "tool_result", "call_id": "c226", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 228, "ts": 228000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 114 scanned."}, {"type": "tool_call", "id": "c228", "name": "read", "arguments": {}}]},
+      {"seq": 229, "ts": 229000, "kind": "tool_result", "call_id": "c228", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 230, "ts": 230000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 115 scanned."}, {"type": "tool_call", "id": "c230", "name": "read", "arguments": {}}]},
+      {"seq": 231, "ts": 231000, "kind": "tool_result", "call_id": "c230", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 232, "ts": 232000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 116 scanned."}, {"type": "tool_call", "id": "c232", "name": "read", "arguments": {}}]},
+      {"seq": 233, "ts": 233000, "kind": "tool_result", "call_id": "c232", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 234, "ts": 234000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 117 scanned."}, {"type": "tool_call", "id": "c234", "name": "read", "arguments": {}}]},
+      {"seq": 235, "ts": 235000, "kind": "tool_result", "call_id": "c234", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 236, "ts": 236000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 118 scanned."}, {"type": "tool_call", "id": "c236", "name": "read", "arguments": {}}]},
+      {"seq": 237, "ts": 237000, "kind": "tool_result", "call_id": "c236", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 238, "ts": 238000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 119 scanned."}, {"type": "tool_call", "id": "c238", "name": "read", "arguments": {}}]},
+      {"seq": 239, "ts": 239000, "kind": "tool_result", "call_id": "c238", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 240, "ts": 240000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Batch 120 scanned."}, {"type": "tool_call", "id": "c240", "name": "read", "arguments": {}}]},
+      {"seq": 241, "ts": 241000, "kind": "tool_result", "call_id": "c240", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 242, "ts": 242000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "West."}]}
+    ],
+    "answer": ["Batch 119 scanned.", "Batch 120 scanned.", "West."],
+    "parts": [[238, 0], [240, 0], [242, 0]]
+  },
+  {
+    "name": "judge-29",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Checking the log revealed corruption."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Done."}]}
+    ],
+    "answer": ["Checking the log revealed corruption.", "Done."],
+    "parts": [[2, 0], [4, 0]]
+  },
+  {
+    "name": "judge-30",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "It is running."}, {"type": "tool_call", "id": "c2", "name": "task", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "task", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "I'll check again."}]}
+    ],
+    "answer": ["It is running.", "I'll check again."],
+    "parts": [[2, 0], [4, 0]],
+    "first": null
+  },
+  {
+    "name": "short-multipart",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "The crate is downstairs."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}, {"type": "text", "text": "I found it by the lift."}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "2 labels checked.\nNo mismatch."}, {"type": "text", "text": "Use `blue`."}]}
+    ],
+    "answer": ["The crate is downstairs.", "I found it by the lift.", "2 labels checked.\nNo mismatch.", "Use `blue`."],
+    "parts": [[2, 0], [2, 2], [4, 0], [4, 1]]
+  },
+  {
+    "name": "tail-160",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "The crate is downstairs."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋"}]}
+    ],
+    "answer": ["The crate is downstairs.", "👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋"],
+    "parts": [[2, 0], [4, 0]]
+  },
+  {
+    "name": "tail-161",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "The crate is downstairs."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋"}]}
+    ],
+    "answer": ["👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋"],
+    "parts": [[4, 0]]
+  },
+  {
+    "name": "tail-parts-over-budget",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "The crate is downstairs."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "part part part part part part part part part part part part part part part part end"}, {"type": "text", "text": "part part part part part part part part part part part part part part part part end"}]}
+    ],
+    "answer": ["part part part part part part part part part part part part part part part part end", "part part part part part part part part part part part part part part part part end"],
+    "parts": [[4, 0], [4, 1]]
+  },
+  {
+    "name": "tail-table",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "The crate is downstairs."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Item | Count\n--- | ---\nFiles | 2"}]}
+    ],
+    "answer": ["Item | Count\n--- | ---\nFiles | 2"],
+    "parts": [[4, 0]],
+    "report": ["The crate is downstairs.", "Item | Count\n--- | ---\nFiles | 2"]
+  },
+  {
+    "name": "tail-indented-code",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "The crate is downstairs."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "    echo hello"}]}
+    ],
+    "answer": ["echo hello"],
+    "parts": [[4, 0]]
+  },
+  {
+    "name": "tail-fence-only",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "The crate is downstairs."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "```"}]}
+    ],
+    "answer": ["```"],
+    "parts": [[4, 0]],
+    "first": null
+  },
+  {
+    "name": "legacy-only-adjacent",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "user", "content": [{"type": "text", "text": "[Completion check] Any work left?"}], "author": "harness"},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "✓"}, {"type": "text", "text": " Done."}]},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "✓ Done."}]}
+    ],
+    "answer": ["✓ Done."],
+    "parts": [[4, 0]],
+    "protocol": [2, 3],
+    "first": "✓ Done."
+  },
+  {
+    "name": "not-a-harness-check",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "user", "content": [{"type": "text", "text": "[Completion check] Please repeat the mark."}]},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "✓ Done."}]}
+    ],
+    "answer": ["✓ Done."],
+    "parts": [[3, 0]],
+    "protocol": []
+  },
+  {
+    "name": "report-with-quiet-tail",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Keep the north entrance clear."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Now I'll update the task list."}, {"type": "tool_call", "id": "c4", "name": "task", "arguments": {}}]},
+      {"seq": 5, "ts": 5000, "kind": "tool_result", "call_id": "c4", "tool": "task", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 6, "ts": 6000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Use the west entrance."}]},
+      {"seq": 7, "ts": 7000, "kind": "user", "content": [{"type": "text", "text": "[Check] Verify this."}], "author": "harness"},
+      {"seq": 8, "ts": 8000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Use the west entrance."}]}
+    ],
+    "answer": ["Keep the north entrance clear.", "Use the west entrance."],
+    "parts": [[2, 0], [6, 0]],
+    "report": ["Keep the north entrance clear.", "Use the west entrance.", "Use the west entrance."]
+  },
+  {
+    "name": "judge-1",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "The picnic starts at noon beside the north gate."}, {"type": "tool_call", "id": "c2", "name": "memory", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "memory", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Saved that to memory."}]}
+    ],
+    "answer": ["The picnic starts at noon beside the north gate.", "Saved that to memory."],
+    "parts": [[2, 0], [4, 0]]
+  },
+  {
+    "name": "judge-2",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "The spare key is in the top drawer beside reception."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Done."}]}
+    ],
+    "answer": ["The spare key is in the top drawer beside reception.", "Done."],
+    "parts": [[2, 0], [4, 0]]
+  },
+  {
+    "name": "judge-4",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "It is 42."}]},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "tool_call", "id": "c3", "name": "read", "arguments": {}}]},
+      {"seq": 4, "ts": 4000, "kind": "tool_result", "call_id": "c3", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false}
+    ],
+    "answer": ["It is 42."],
+    "parts": [[2, 0]]
+  },
+  {
+    "name": "judge-7",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Use the north gate."}, {"type": "tool_call", "id": "c2", "name": "task", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "task", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Bring the blue pass."}]}
+    ],
+    "answer": ["Use the north gate.", "Bring the blue pass."],
+    "parts": [[2, 0], [4, 0]]
+  },
+  {
+    "name": "judge-8",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "user", "content": [{"type": "text", "text": "[Next step] Inspect group 0."}], "author": "harness"},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Checking group 0."}, {"type": "tool_call", "id": "c3", "name": "read", "arguments": {}}]},
+      {"seq": 4, "ts": 4000, "kind": "tool_result", "call_id": "c3", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 5, "ts": 5000, "kind": "user", "content": [{"type": "text", "text": "[Next step] Inspect group 1."}], "author": "harness"},
+      {"seq": 6, "ts": 6000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Checking group 1."}, {"type": "tool_call", "id": "c6", "name": "read", "arguments": {}}]},
+      {"seq": 7, "ts": 7000, "kind": "tool_result", "call_id": "c6", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 8, "ts": 8000, "kind": "user", "content": [{"type": "text", "text": "[Next step] Inspect group 2."}], "author": "harness"},
+      {"seq": 9, "ts": 9000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Checking group 2."}, {"type": "tool_call", "id": "c9", "name": "read", "arguments": {}}]},
+      {"seq": 10, "ts": 10000, "kind": "tool_result", "call_id": "c9", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 11, "ts": 11000, "kind": "user", "content": [{"type": "text", "text": "[Next step] Inspect group 3."}], "author": "harness"},
+      {"seq": 12, "ts": 12000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Checking group 3."}, {"type": "tool_call", "id": "c12", "name": "read", "arguments": {}}]},
+      {"seq": 13, "ts": 13000, "kind": "tool_result", "call_id": "c12", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 14, "ts": 14000, "kind": "user", "content": [{"type": "text", "text": "[Next step] Inspect group 4."}], "author": "harness"},
+      {"seq": 15, "ts": 15000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Checking group 4."}, {"type": "tool_call", "id": "c15", "name": "read", "arguments": {}}]},
+      {"seq": 16, "ts": 16000, "kind": "tool_result", "call_id": "c15", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 17, "ts": 17000, "kind": "user", "content": [{"type": "text", "text": "[Next step] Inspect group 5."}], "author": "harness"},
+      {"seq": 18, "ts": 18000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Checking group 5."}, {"type": "tool_call", "id": "c18", "name": "read", "arguments": {}}]},
+      {"seq": 19, "ts": 19000, "kind": "tool_result", "call_id": "c18", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 20, "ts": 20000, "kind": "user", "content": [{"type": "text", "text": "[Next step] Inspect group 6."}], "author": "harness"},
+      {"seq": 21, "ts": 21000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Checking group 6."}, {"type": "tool_call", "id": "c21", "name": "read", "arguments": {}}]},
+      {"seq": 22, "ts": 22000, "kind": "tool_result", "call_id": "c21", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 23, "ts": 23000, "kind": "user", "content": [{"type": "text", "text": "[Next step] Inspect group 7."}], "author": "harness"},
+      {"seq": 24, "ts": 24000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Checking group 7."}, {"type": "tool_call", "id": "c24", "name": "read", "arguments": {}}]},
+      {"seq": 25, "ts": 25000, "kind": "tool_result", "call_id": "c24", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 26, "ts": 26000, "kind": "user", "content": [{"type": "text", "text": "[Next step] Inspect group 8."}], "author": "harness"},
+      {"seq": 27, "ts": 27000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Checking group 8."}, {"type": "tool_call", "id": "c27", "name": "read", "arguments": {}}]},
+      {"seq": 28, "ts": 28000, "kind": "tool_result", "call_id": "c27", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 29, "ts": 29000, "kind": "user", "content": [{"type": "text", "text": "[Next step] Inspect group 9."}], "author": "harness"},
+      {"seq": 30, "ts": 30000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Checking group 9."}, {"type": "tool_call", "id": "c30", "name": "read", "arguments": {}}]},
+      {"seq": 31, "ts": 31000, "kind": "tool_result", "call_id": "c30", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 32, "ts": 32000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "The migration is complete."}]}
+    ],
+    "answer": ["The migration is complete."],
+    "parts": [[32, 0]]
+  },
+  {
+    "name": "judge-9",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "aborted", "content": [{"type": "text", "text": "The first test passed. The second test fa"}]}
+    ],
+    "answer": ["The first test passed. The second test fa"],
+    "parts": [[4, 0]]
+  },
+  {
+    "name": "judge-10",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Resume from the last saved chunk."}]},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": "[Completion check] Is anything left?"}], "author": "harness"},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "✓ Done, but the upload test still fails."}]}
+    ],
+    "answer": ["Resume from the last saved chunk.", "✓ Done, but the upload test still fails."],
+    "parts": [[2, 0], [4, 0]]
+  },
+  {
+    "name": "judge-12",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "The second shard still points to the retired database host."}, {"type": "tool_call", "id": "c2", "name": "grep", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "grep", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "All set."}]}
+    ],
+    "answer": ["The second shard still points to the retired database host.", "All set."],
+    "parts": [[2, 0], [4, 0]],
+    "report": ["The second shard still points to the retired database host.", "All set."]
+  },
+  {
+    "name": "judge-15",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "tool_call", "id": "c4", "name": "grep", "arguments": {}}]},
+      {"seq": 5, "ts": 5000, "kind": "tool_result", "call_id": "c4", "tool": "grep", "content": [{"type": "text", "text": "OK"}], "is_error": false}
+    ],
+    "answer": [],
+    "parts": [],
+    "first": null
+  },
+  {
+    "name": "judge-19",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Retry with the original upload ID."}]},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": "[Completion check] Is anything left?"}], "author": "harness"},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "✓ Done."}]}
+    ],
+    "answer": ["Retry with the original upload ID."],
+    "parts": [[2, 0]],
+    "protocol": [3, 4]
+  },
+  {
+    "name": "judge-20",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Please check and report back."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "tool_use", "content": [{"type": "text", "text": "Checking the draft."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}, {"type": "text", "text": "Use revision B."}]},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "c2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "model": {"provider": "mock", "model": "small"}, "stop": "stop", "content": [{"type": "text", "text": "Done."}]}
+    ],
+    "answer": ["Use revision B.", "Done."],
+    "parts": [[2, 2], [4, 0]]
+  },
+  {
+    "name": "plan-with-purpose",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Find what is missing."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "stop": "tool_use", "content": [{"type": "text", "text": "I'll check every chapter against the parts list and the repair rules, so repairs without numbers yet and doubled washers don't distort the answer."}, {"type": "tool_call", "id": "c2", "name": "read", "arguments": {}}]},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "stop": "stop", "content": [{"type": "text", "text": "Two repairs are missing."}]}
+    ],
+    "parts": [[3, 0]],
+    "answer": ["Two repairs are missing."]
+  },
+  {
+    "name": "stop-hook-answer",
+    "answer": ["The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed.", "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."],
+    "parts": [[638, 0], [645, 0]],
+    "first": "No build or test applies here. This turn changed no code.",
+    "before": ["No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."],
+    "report": ["The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed.", "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."],
+    "entries": [
+      {"seq": 629, "ts": 629000, "kind": "user", "content": [{"type": "text", "text": "Which entrance and route should our visitors use?"}]},
+      {"seq": 630, "ts": 630000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Let me check the visit notes and compare them with the route on the map."}, {"type": "tool_call", "name": "read", "id": "call-630", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 631, "ts": 631000, "kind": "tool_result", "call_id": "call-630", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 632, "ts": 632000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "grep", "id": "call-632", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 633, "ts": 633000, "kind": "tool_result", "call_id": "call-632", "tool": "grep", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 634, "ts": 634000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "bash", "id": "call-634", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 635, "ts": 635000, "kind": "tool_result", "call_id": "call-634", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 636, "ts": 636000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "note", "id": "call-636", "arguments": {"action": "search"}}], "stop": "tool_use"},
+      {"seq": 637, "ts": 637000, "kind": "tool_result", "call_id": "call-636", "tool": "note", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 638, "ts": 638000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed."}], "stop": "stop"},
+      {"seq": 639, "ts": 639000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "bash", "id": "call-639", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 640, "ts": 640000, "kind": "tool_result", "call_id": "call-639", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 641, "ts": 641000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "note", "id": "call-641", "arguments": {"action": "search"}}], "stop": "tool_use"},
+      {"seq": 642, "ts": 642000, "kind": "tool_result", "call_id": "call-641", "tool": "note", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 643, "ts": 643000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "bash", "id": "call-643", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 644, "ts": 644000, "kind": "tool_result", "call_id": "call-643", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 645, "ts": 645000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "native-completion-after-answer",
+    "answer": ["The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed.", "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."],
+    "parts": [[2, 0], [6, 0]],
+    "first": "No build or test applies here. This turn changed no code.",
+    "protocol": [3],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Which route should visitors use?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": "[Completion check] Anything left?"}], "author": "harness"},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "bash", "id": "call-4", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 5, "ts": 5000, "kind": "tool_result", "call_id": "call-4", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 6, "ts": 6000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "native-verify-after-answer",
+    "answer": ["The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed.", "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."],
+    "parts": [[2, 0], [6, 0]],
+    "first": "No build or test applies here. This turn changed no code.",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Which route should visitors use?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": "[Check] Verify the room notes."}], "author": "harness"},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "bash", "id": "call-4", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 5, "ts": 5000, "kind": "tool_result", "call_id": "call-4", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 6, "ts": 6000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "several-deliberate-endings",
+    "answer": ["Use the west entrance.", "Pick up a blue pass.", "The desk opens at eight.", "Return the pass to the desk.", "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."],
+    "parts": [[2, 0], [2, 1], [5, 0], [8, 0], [11, 0]],
+    "first": "No build or test applies here. This turn changed no code.",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Plan the visit."}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Use the west entrance."}, {"type": "text", "text": "Pick up a blue pass."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Let me check the order."}, {"type": "tool_call", "name": "read", "id": "call-3", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 4, "ts": 4000, "kind": "tool_result", "call_id": "call-3", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The desk opens at eight."}], "stop": "stop"},
+      {"seq": 6, "ts": 6000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "bash", "id": "call-6", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 7, "ts": 7000, "kind": "tool_result", "call_id": "call-6", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 8, "ts": 8000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Return the pass to the desk."}], "stop": "stop"},
+      {"seq": 9, "ts": 9000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "bash", "id": "call-9", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 10, "ts": 10000, "kind": "tool_result", "call_id": "call-9", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 11, "ts": 11000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "unconfirmed-endings",
+    "answer": ["No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."],
+    "parts": [[9, 0]],
+    "first": "No build or test applies here. This turn changed no code.",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Which route should visitors use?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "This output reached the limit."}], "stop": "length"},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "This output was stopped."}], "stop": "aborted"},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "This request failed."}], "stop": "error"},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "This message reports an error."}], "stop": "stop", "error": "Connection dropped."},
+      {"seq": 6, "ts": 6000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "This entry has no stop reason."}]},
+      {"seq": 7, "ts": 7000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "This entry calls a tool."}, {"type": "tool_call", "name": "read", "id": "call-7", "arguments": {}}], "stop": "stop"},
+      {"seq": 8, "ts": 8000, "kind": "tool_result", "call_id": "call-7", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 9, "ts": 9000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "deliberate-answer-before-stop",
+    "answer": ["The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed.", "I tried to confirm the hours, but the desk was"],
+    "parts": [[2, 0], [5, 0]],
+    "first": "I tried to confirm the hours, but the desk was",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Which entrance?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "bash", "id": "call-3", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 4, "ts": 4000, "kind": "tool_result", "call_id": "call-3", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "I tried to confirm the hours, but the desk was"}], "stop": "aborted"}
+    ]
+  },
+  {
+    "name": "check-ack-after-work",
+    "answer": ["The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed."],
+    "parts": [[2, 0]],
+    "first": "The west entrance is the best place to start.",
+    "protocol": [5],
+    "report": ["The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed."],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Which entrance?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "bash", "id": "call-3", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 4, "ts": 4000, "kind": "tool_result", "call_id": "call-3", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "✓ Done."}], "stop": "stop", "author": "harness:completion"}
+    ]
+  },
+  {
+    "name": "verification-repeat-then-work",
+    "answer": ["The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed.", "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."],
+    "parts": [[2, 0], [7, 0]],
+    "first": "No build or test applies here. This turn changed no code.",
+    "report": ["The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed.", "The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed.", "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Which entrance?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": "[Check] Verify the route."}], "author": "harness"},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed."}], "stop": "stop"},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "bash", "id": "call-5", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 6, "ts": 6000, "kind": "tool_result", "call_id": "call-5", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 7, "ts": 7000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "helper-delivers-after-answer",
+    "answer": ["The upload now resumes from the last saved chunk. You can retry without starting over.", "The new test passed."],
+    "parts": [[2, 0], [4, 0]],
+    "first": "The new test passed.",
+    "report": ["The upload now resumes from the last saved chunk. You can retry without starting over.", "The new test passed."],
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Which entrance?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The upload now resumes from the last saved chunk. You can retry without starting over."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": "The helper found a new test."}], "author": "subagent:s1"},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The new test passed."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "no-ending-across-user-boundary",
+    "answer": ["No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."],
+    "parts": [[6, 0]],
+    "first": "No build or test applies here. This turn changed no code.",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Which entrance?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The west entrance is the best place to start.\n\n| Area | Route |\n| --- | --- |\n| Lobby | West |\n| Hall | North |\n\n1. Pick up the blue pass in the lobby. The sign by the entrance is the best reference if the map and the signs disagree. Keep the pass visible while you wait.\n2. Take the north hall to the meeting room. There is no need to cross the courtyard. If the hall is busy, wait in the lobby instead of holding the door.\n3. Return the pass on your way out. The desk has a tray for returns, so you do not need to wait for someone to take it. Leave a note only if the tray is closed."}], "stop": "stop"},
+      {"seq": 3, "ts": 3000, "kind": "user", "content": [{"type": "text", "text": "Did anything change?"}]},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "bash", "id": "call-4", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 5, "ts": 5000, "kind": "tool_result", "call_id": "call-4", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 6, "ts": 6000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "No build or test applies here. This turn changed no code.\n\n- The route matches the room notes.\n- The return instructions match the sign.\n- No files were changed."}], "stop": "stop"}
+    ]
+  },
+  {
+    "name": "voice-held-deliberate-answer",
+    "answer": ["Use the west entrance.", "I checked the sign again. The west entrance is open after eight, and the pass can be collected from the front desk until noon. The return tray is also available during those hours."],
+    "parts": [[4, 0], [7, 0]],
+    "first": "I checked the sign again. The west entrance is open after eight, and the pass can be collected from the front desk until noon. The return tray is also available during those hours.",
+    "entries": [
+      {"seq": 1, "ts": 1000, "kind": "user", "content": [{"type": "text", "text": "Which entrance?"}]},
+      {"seq": 2, "ts": 2000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "The desk might be closed."}, {"type": "tool_call", "name": "read", "id": "call-2", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 3, "ts": 3000, "kind": "tool_result", "call_id": "call-2", "tool": "read", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 4, "ts": 4000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "Use the west entrance."}], "stop": "stop"},
+      {"seq": 5, "ts": 5000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "tool_call", "name": "bash", "id": "call-5", "arguments": {}}], "stop": "tool_use"},
+      {"seq": 6, "ts": 6000, "kind": "tool_result", "call_id": "call-5", "tool": "bash", "content": [{"type": "text", "text": "OK"}], "is_error": false},
+      {"seq": 7, "ts": 7000, "kind": "assistant", "model": {"provider": "mock", "model": "small"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "content": [{"type": "text", "text": "I checked the sign again. The west entrance is open after eight, and the pass can be collected from the front desk until noon. The return tray is also available during those hours."}], "stop": "stop"}
+    ]
+  }
+]

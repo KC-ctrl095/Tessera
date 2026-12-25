@@ -1,0 +1,122 @@
+/* Signing in to Claude in place (components/signin/Claude.tsx): the first run, Settings, a chat's own line. */
+.signin {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  min-width: 0;
+}
+.signin-now {
+  margin: 0;
+  min-height: 1.45em;
+  color: var(--text-2);
+  font-size: var(--fs-m);
+  line-height: 1.45;
+}
+.signin-now:empty {
+  display: none;
+}
+.provider .signin {
+  margin-top: 10px;
+}
+.signin-hint {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-m);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* The program's own screen: nine lines, on the terminals' own ground. */
+.signin-term {
+  position: relative;
+  display: flex;
+  height: 164px;
+  overflow: hidden;
+  border-radius: var(--r);
+  background: var(--term-bg);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.signin-term[data-over] {
+  opacity: 0.75;
+}
+/* Where the clipboard can't be read, the terminal's own input stands at its foot for the system's Paste. */
+.signin-term.boxed .xterm-helpers {
+  position: static;
+}
+.signin-term.boxed .xterm-helper-textarea {
+  position: absolute !important;
+  inset: auto 8px 8px 8px !important;
+  width: auto !important;
+  height: 44px !important;
+  border-radius: var(--r);
+  z-index: 20 !important;
+  opacity: 1 !important;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline-strong);
+  outline: none;
+  /* Brought into view over the keyboard, it keeps the frame's edge under it. */
+  scroll-margin-block: 8px;
+  background: var(--term-bg);
+  color: var(--term-fg);
+  font-size: 16px;
+  line-height: 22px !important;
+  user-select: text;
+}
+.signin-term.boxed .xterm-helper-textarea:focus {
+  border-color: var(--accent);
+}
+/* Under an answer: a little air to its words and to the row that ends the turn. */
+.item-foot > .signin-allow {
+  margin: 12px 0 8px;
+}
+.signin-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.signin-keys {
+  display: flex;
+  gap: 8px;
+}
+.signin .link-btn,
+.signin-guide {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+}
+.signin-hand {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.signin-hand p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-m);
+  line-height: 1.45;
+}
+.claude-cmd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.claude-cmd code {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--ctl);
+  padding: 7px 10px;
+  border-radius: var(--r);
+  background: var(--raised);
+  font-size: var(--fs-s);
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .signin :is(.btn, .link-btn, .claude-cmd button),
+  .signin-guide {
+    min-height: 44px;
+  }
+}

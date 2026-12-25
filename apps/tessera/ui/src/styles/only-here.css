@@ -1,0 +1,61 @@
+/* What only this device has: under "Offline", and once more on a device that was signed out. */
+.only-here {
+  width: 100%;
+  text-align: left;
+}
+.only-here > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding-bottom: 6px;
+  color: var(--text-2);
+  font-size: var(--fs-s);
+}
+.only-here ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: min(46vh, 380px);
+  overflow-y: auto;
+  border-block: 1px solid var(--hairline);
+}
+.only-here li {
+  padding: 9px 0;
+}
+.only-here li + li {
+  border-top: 1px solid var(--hairline);
+}
+.only-here b {
+  display: block;
+  font-size: var(--fs-s);
+  font-weight: 550;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.only-here p {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.conn-pop .only-here ul {
+  border-bottom: 0;
+}
+.only-here li > button {
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+.only-here li > button p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.signed-out .connect-actions {
+  margin-top: 14px;
+}

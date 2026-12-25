@@ -1,0 +1,70 @@
+/* The tour (Tour.tsx), loaded with it. */
+.tour {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  pointer-events: none;
+}
+.tour-ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.tour.glide > * {
+  transition: transform var(--t-slow) var(--ease-out);
+}
+.tour.glide > .tour-ring {
+  transition-property: transform, width, height;
+}
+.tour-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: min(300px, calc(100vw - 24px));
+  padding: 12px 12px 10px 14px;
+  border-radius: var(--r);
+  background: var(--overlay, var(--raised));
+  box-shadow:
+    0 0 0 var(--hair) var(--hairline-strong),
+    var(--shadow-pop);
+  pointer-events: auto;
+}
+.tour-card p {
+  margin: 0 0 10px;
+  font-size: var(--fs-m);
+  line-height: 1.45;
+  color: var(--text);
+}
+.tour-arrow {
+  position: absolute;
+  top: -5px;
+  left: calc(var(--arrow) - 5px);
+  width: 10px;
+  height: 10px;
+  background: var(--overlay);
+  transform: rotate(45deg);
+  border-radius: 0;
+}
+.tour-card.above .tour-arrow {
+  top: auto;
+  bottom: -5px;
+  background: var(--overlay, var(--raised));
+  box-shadow: var(--hair) var(--hair) 0 var(--hairline-strong);
+}
+.tour-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tour-count {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+}
+@media (pointer: coarse) {
+  .tour-actions .btn {
+    min-height: 44px;
+    min-width: 64px;
+  }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "tessera-model3d"
+description = "3D model files (STL, 3MF, GLB, OBJ) as a page a chat can draw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+# Both already in the tree: 3MF is a zip of XML, and the page's mesh is deflated.
+flate2 = "1"
+quick-xml = "0.42"
+
+[dev-dependencies]
+# The example and tests wrap the page as the chat does.
+tessera-proto.workspace = true

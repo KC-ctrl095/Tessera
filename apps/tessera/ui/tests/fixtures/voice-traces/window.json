@@ -1,0 +1,75 @@
+[
+  {
+    "ms": 847,
+    "text": "i",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1070,
+    "text": "i left",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1141,
+    "text": "i left the",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1537,
+    "text": "i left the window",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1655,
+    "text": "i left the window open",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 2003,
+    "text": "i left the window open so",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 2460,
+    "text": "i left the window open so please",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 3001,
+    "text": "i left the window open so please glow",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 3295,
+    "text": "i left the window open so please glow said",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 3358,
+    "text": "i left the window open so please glow said before",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 3582,
+    "text": "i left the window open so please glow said before you go",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 3629,
+    "text": "i left the window open so please glow said before you go",
+    "stable": 56,
+    "endpoint": false,
+    "final": true
+  }
+]

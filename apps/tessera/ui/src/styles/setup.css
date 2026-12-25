@@ -1,0 +1,827 @@
+/* ── The first run: where Tessera runs, and connecting an AI ─────────────
+   The screen itself (mosaic, card, message) is onboarding.css's. */
+.setup-wizard {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  height: var(--app-h, 100dvh);
+  outline: none;
+}
+.onb-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  /* As tall as the logo alone: the headline stands where the last screen had it. */
+  height: 34px;
+}
+.setup-later {
+  /* Its words end where the card's text ends. */
+  margin-right: -12px;
+  padding: 0 12px;
+  color: var(--text-2);
+}
+
+/* One way under the other: a line between them, one left edge, no boxes. */
+.ai-ways {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ai-way {
+  padding: 14px 0;
+  box-shadow: 0 calc(-1 * var(--hair)) 0 var(--hairline);
+}
+.ai-way:last-child {
+  padding-bottom: 0;
+}
+.ai-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ai-head h2 {
+  margin: 0;
+  font-size: var(--fs-m);
+  font-weight: 600;
+  line-height: 1.4;
+}
+.ai-head p {
+  margin: 1px 0 0;
+  color: var(--muted);
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.ai-head p.ai-said {
+  color: var(--warn);
+}
+.ai-head > .btn {
+  flex: none;
+  min-width: 84px;
+}
+.ai-part,
+.ai-own-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ai-part {
+  margin-top: 12px;
+}
+.ai-own-form {
+  gap: 8px;
+}
+.ai-note {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-m);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ai-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.ai-act .link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ai-address {
+  display: flex;
+  gap: 8px;
+}
+.ai-address .input {
+  flex: 1;
+  min-width: 0;
+}
+.ai-address .btn {
+  /* As tall as the field beside it. */
+  height: auto;
+  flex: none;
+  min-width: 84px;
+}
+.ai-quiet {
+  color: var(--muted);
+}
+.ai-quiet .link-btn {
+  /* In the line, not taller than it: the words stay where a message will stand. */
+  display: inline;
+  margin-left: 6px;
+  padding: 0;
+  font-size: inherit;
+}
+.ai-quiet > .tess {
+  margin-right: 6px;
+}
+.ai-found {
+  list-style: none;
+  margin: -14px 0 0;
+  padding: 0;
+  display: grid;
+}
+.ai-found li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  font-size: var(--fs-m);
+}
+.ai-found .grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ai-found .muted {
+  white-space: nowrap;
+  font-size: var(--fs-s);
+}
+.ai-found .btn {
+  flex: none;
+  min-width: 84px;
+}
+.ai-model {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+}
+.ai-model > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (pointer: coarse) {
+  .setup-wizard .btn,
+  .setup-wizard .input,
+  .setup-wizard .ai-act .link-btn,
+  .setup-start .inline-toggle {
+    min-height: 44px;
+  }
+  /* The buttons are as tall as their rows here. */
+  .ai-found {
+    gap: 8px;
+  }
+  .ai-quiet .link-btn {
+    /* A line of text, reachable with a thumb. */
+    position: relative;
+  }
+  .ai-quiet .link-btn::after {
+    content: "";
+    position: absolute;
+    inset: -12px -8px;
+  }
+}
+
+/* "Start Tessera here" while it runs: what it is doing, for how long, and Stop waiting. */
+.setup-start-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: var(--fs-s);
+}
+.setup-start-step {
+  flex: 1 1 14em;
+  min-width: 0;
+}
+.setup-start-time {
+  font-variant-numeric: tabular-nums;
+}
+.setup-keep-on {
+  margin-top: 6px;
+}
+.cmd-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+/* Long, so it may wrap anywhere. */
+.cmd-line code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+  background: none;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+/* Another computer, not installed there yet: the command under its line. */
+.onb-howto {
+  display: grid;
+  gap: 10px;
+}
+
+
+.remote-panel .search-choice {
+  margin: 0;
+}
+.remote-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: var(--r);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  color: var(--muted);
+}
+.remote-status > .icon {
+  margin-top: 2px;
+}
+.remote-status.on > .icon {
+  color: var(--ok);
+}
+.remote-status .mono {
+  word-break: break-all;
+}
+.cf-card {
+  padding: 14px 16px;
+  animation: settle var(--t) var(--ease-out);
+}
+.cf-recipe {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--r);
+  background: var(--sunken);
+}
+.cf-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 8px;
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.cf-perms {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+.cf-perms li {
+  position: relative;
+  padding-left: 14px;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--text);
+}
+.cf-perms li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.55em;
+  width: 6px;
+  height: 6px;
+  border-radius: 0;
+  background: var(--muted);
+}
+.cf-what::before,
+.cf-level::before {
+  content: " · ";
+  color: var(--faint);
+}
+.cf-level {
+  color: var(--text);
+}
+.cf-reassure {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  color: var(--muted);
+}
+.cf-reassure .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ok);
+}
+.cf-zones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cf-zone {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  max-width: 100%;
+  padding: 0 12px;
+  border-radius: var(--r);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  font-size: var(--fs-s);
+}
+.cf-zone .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cf-zone:hover {
+  background: var(--hover);
+}
+.cf-zone.on {
+  background: var(--active);
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
+  color: var(--text);
+}
+.cf-progress {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.cf-progress li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 10px;
+  font-size: var(--fs-s);
+  color: var(--text);
+  animation: settle var(--t) var(--ease-out) both;
+}
+.cf-progress li.done {
+  color: var(--muted);
+}
+.cf-progress li.error {
+  color: var(--err);
+}
+.cf-progress-st {
+  display: grid;
+  place-items: center;
+}
+.cf-progress-st .sq {
+  width: 10px;
+  height: 10px;
+}
+.cf-progress-err {
+  grid-column: 2;
+  font-size: var(--fs-s);
+  line-height: 1.4;
+}
+.cf-done-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+@media (max-width: 560px) {
+  .cf-card {
+    padding: 12px;
+  }
+  .cf-zone {
+    min-height: 44px;
+  }
+}
+
+/* ── Pairing link (onboarding): what a pasted link holds ───────────────── */
+.link-input {
+  min-height: 74px;
+  resize: vertical;
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  word-break: break-all;
+}
+.link-summary {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  font-size: var(--fs-s);
+  animation: settle var(--t) var(--ease-out);
+}
+.ls-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+}
+.ls-head .icon {
+  color: var(--ok);
+}
+.ls-urls {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.ls-urls li,
+.ls-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+.ls-urls .mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.ls-where {
+  margin-left: auto;
+  flex: none;
+  color: var(--faint);
+}
+.ls-line .mono {
+  letter-spacing: 0.04em;
+}
+
+/* ── QR scanner (phone app): the camera runs behind the see-through page ── */
+html.scanning,
+html.scanning body {
+  background: transparent !important;
+}
+html.scanning body > :not(.scanner-host) {
+  visibility: hidden;
+}
+.scanner-host {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  transition: opacity var(--t) var(--ease-out);
+}
+.scanner-host.closing {
+  opacity: 0;
+  pointer-events: none;
+}
+.scanner {
+  --sq: min(68vw, 52vh, 300px);
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  color: #fff;
+  animation: fade-in var(--t) var(--ease-out);
+}
+/* Dark until the camera's first frames (no flash of a bare page), and again once a code is read. */
+.scanner::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #000;
+  transition: opacity var(--t) var(--ease-out);
+}
+.scanner.live::before {
+  opacity: 0;
+}
+.scanner.found::before {
+  opacity: 1;
+  background: var(--grout);
+  transition: none;
+}
+/* The clear square: everything around it is dimmed by its shadow. */
+.scanner-frame {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--sq);
+  height: var(--sq);
+  transform: translate(-50%, -50%);
+  border-radius: var(--r);
+  box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0.56);
+}
+.scanner-frame i {
+  position: absolute;
+  width: 38px;
+  height: 38px;
+  border: 0 solid #fff;
+}
+.scanner-frame .tl {
+  top: -4px;
+  left: -4px;
+  border-width: 2px 0 0 2px;
+  border-top-left-radius: var(--r);
+}
+.scanner-frame .tr {
+  top: -4px;
+  right: -4px;
+  border-width: 2px 2px 0 0;
+  border-top-right-radius: var(--r);
+}
+.scanner-frame .bl {
+  bottom: -4px;
+  left: -4px;
+  border-width: 0 0 2px 2px;
+  border-bottom-left-radius: var(--r);
+}
+.scanner-frame .br {
+  bottom: -4px;
+  right: -4px;
+  border-width: 0 2px 2px 0;
+  border-bottom-right-radius: var(--r);
+}
+.scanner.found .scanner-frame {
+  box-shadow: none;
+}
+.scanner.found .scanner-frame i {
+  border-color: var(--accent);
+}
+.scanner-line {
+  position: absolute;
+  left: 14%;
+  right: 14%;
+  top: 0;
+  height: 2px;
+  border-radius: 0;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease-out);
+}
+.scanner.live:not(.found) .scanner-line {
+  opacity: 0.9;
+  animation: scan-sweep var(--t-scan) var(--ease-in-out) infinite alternate;
+}
+.scanner.found .scanner-line {
+  opacity: 0;
+}
+@keyframes scan-sweep {
+  from {
+    transform: translateY(calc(var(--sq) * 0.14));
+  }
+  to {
+    transform: translateY(calc(var(--sq) * 0.86));
+  }
+}
+.scanner-found {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+}
+.scanner-hint {
+  position: absolute;
+  z-index: 1;
+  left: 24px;
+  right: 24px;
+  bottom: calc(50% + var(--sq) / 2 + 28px);
+  text-align: center;
+}
+.scanner-title {
+  font-size: 1.15rem;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+}
+.scanner-sub {
+  margin-top: 4px;
+  font-size: var(--fs-s);
+  color: rgba(255, 255, 255, 0.8);
+}
+.scanner-sub code {
+  padding: 1px 6px;
+  border-radius: var(--r);
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: var(--fs-s);
+}
+.scanner-cancel {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  bottom: calc(36px + var(--safe-b));
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 24px 0 20px;
+  border-radius: var(--r);
+  background: rgba(0, 0, 0, 0.5);
+  box-shadow: inset 0 0 0 var(--hair) rgba(255, 255, 255, 0.3);
+  color: #fff;
+  font-weight: 580;
+}
+.scanner-cancel:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+.scanner.found .scanner-cancel,
+.scanner.found .scanner-hint {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .scanner.live:not(.found) .scanner-line {
+    animation: none;
+    top: 50%;
+  }
+}
+
+/* ── Remote access: the tunnel's live state, and reaching it without a domain ── */
+.tunnel-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: var(--fs-s);
+  line-height: 1.4;
+  color: var(--muted);
+}
+.tunnel-line > .icon,
+.tunnel-line > .sq,
+.tunnel-line > .tessellate {
+  flex: none;
+}
+.tunnel-line .sq {
+  width: 9px;
+  height: 9px;
+}
+.tunnel-line.ok {
+  color: var(--ok);
+}
+.tunnel-line.bad {
+  color: var(--text-2);
+}
+.tunnel-line.bad > .icon {
+  color: var(--warn);
+}
+/* In the status box it gets a row of its own, under the address. */
+.remote-status {
+  flex-wrap: wrap;
+}
+.remote-status > .tunnel-line {
+  flex-basis: 100%;
+  margin: 0 0 0 26px;
+}
+.tunnel-line .btn {
+  flex: none;
+}
+/* The devices' Cloudflare key: running out, run out, or of unknown date (with Renew). */
+.key-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex-basis: 100%;
+  margin: 2px 0 0 26px;
+  font-size: var(--fs-s);
+  line-height: 1.4;
+  color: var(--text-2);
+}
+.key-line > .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.key-line[data-state="soon"] > .icon {
+  color: var(--warn);
+}
+.key-line[data-state="expired"] > .icon,
+.key-line[data-state="expired"] {
+  color: var(--err);
+}
+.key-line .btn {
+  flex: none;
+}
+.cf-byhand {
+  margin-top: 2px;
+}
+.cf-byhand .btn {
+  margin-left: 2px;
+}
+/* Zero Trust isn't on: what to do, with a link and Check again. */
+.zt-body {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.zt-small {
+  font-size: var(--fs-s);
+  opacity: 0.85;
+}
+.zt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.zt-actions .link-btn {
+  margin: 0;
+}
+@media (max-width: 560px) {
+  .key-line {
+    flex-wrap: wrap;
+    margin-left: 0;
+  }
+  .key-line .btn {
+    margin-left: 21px;
+  }
+}
+.nodomain-body {
+  display: grid;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 14px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  animation: rise-in var(--t) var(--ease);
+}
+.nd-item {
+  display: flex;
+  gap: 12px;
+}
+.nd-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r);
+  background: var(--hover);
+  color: var(--muted);
+}
+.nd-title {
+  font-weight: 580;
+  font-size: var(--fs-m);
+  color: var(--text);
+}
+.nd-item p,
+.nd-note {
+  margin: 2px 0 4px;
+  font-size: var(--fs-s);
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.nd-note {
+  margin: 0;
+  color: var(--muted);
+}
+.nd-item code {
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+
+/* Settings → Devices: the whole pairing link, for a computer without a camera. */
+.pair-copy-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: center;
+  font-size: var(--fs-s);
+}
+
+/* Settings → Connection → Web browsers ("Open Tessera in a web browser"). */
+.web-access .setting-row {
+  flex-wrap: nowrap;
+}
+.web-facts {
+  list-style: none;
+  margin: 0;
+  padding: 10px 12px;
+  display: grid;
+  gap: 7px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.web-facts li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.web-facts .icon {
+  flex: none;
+  margin-top: 3px;
+  color: var(--muted);
+}
+.web-access[data-on] .web-facts li:first-child .icon {
+  color: var(--ok);
+}
+.web-url {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 8px 8px 12px;
+  border-radius: var(--r);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+.web-url .mono {
+  min-width: 0;
+  font-size: var(--fs-s);
+}
+.web-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 4px;
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  color: var(--text-2);
+}

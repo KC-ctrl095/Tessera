@@ -1,0 +1,172 @@
+/* Chart fills: one family, each at least 3:1 on the answer's ground in its theme. */
+.answer-visual {
+  --answer-c1: #8aaff5;
+  --answer-c2: #5fbfa6;
+  --answer-c3: #e2b659;
+  --answer-c4: #ee8a6b;
+  --answer-c5: #b99be6;
+  --answer-c6: #8d99ab;
+  font-variant-numeric: tabular-nums;
+}
+[data-theme="light"] .answer-visual {
+  --answer-c1: #335db1;
+  --answer-c2: #22806c;
+  --answer-c3: #a8770a;
+  --answer-c4: #c2512f;
+  --answer-c5: #7a55b0;
+  --answer-c6: #65707f;
+}
+/* Four short measurements fit two across even on the cover display. */
+.answer-cards { container: figures / inline-size; }
+.answer-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr)); gap: 16px; }
+.answer-stat { --tone: var(--answer-c1); min-width: 0; line-height: 1.4; overflow-wrap: anywhere; }
+@container figures (max-width: 599.98px) {
+  .answer-grid:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container figures (max-width: 445.98px) {
+  .answer-stat:nth-child(3):last-child { grid-column: 1 / -1; }
+}
+.answer-stat.good { --tone: var(--ok); }
+.answer-stat.warn { --tone: var(--warn); }
+.answer-stat.bad { --tone: var(--err); }
+.answer-label, .answer-captions { color: var(--muted); font-size: .89em; }
+.answer-value { color: var(--tone); font-size: 1.55em; line-height: 1.24; font-weight: 600; letter-spacing: -.02em; }
+.answer-label + .answer-value { margin-top: 4px; }
+.answer-stat > .answer-label:first-child { font-weight: 500; color: var(--text-2); }
+.answer-stat .answer-note { margin-top: 4px; font-size: .85em; }
+.answer-value.long { font-size: 1.15em; letter-spacing: normal; }
+.answer-stat.neutral .answer-value { color: var(--text); }
+.answer-value small { font-size: .62em; color: var(--text-2); font-weight: 500; letter-spacing: normal; }
+.answer-value.long small { font-size: .8em; }
+.answer-meter { position: relative; height: 4px; border-radius: 2px; background: var(--hairline-strong); margin-top: 9px; }
+.answer-meter div { height: 100%; border-radius: inherit; background: var(--tone); }
+.answer-meter i { position: absolute; inset-block: -2px; width: 2px; transform: translateX(-1px); background: var(--text); box-shadow: 0 0 0 1px var(--raised); }
+.answer-captions, .answer-chart-title { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.answer-captions, .answer-note { margin-top: 6px; }
+.answer-captions span:last-child { color: var(--tone); text-align: right; }
+
+/* Use the actual height for short rankings and rings, also in a complete preview. */
+.answer-chart:not(:empty) { min-height: 0; }
+.answer-chart-title { margin-bottom: 14px; line-height: 1.35; font-size: 1.08em; }
+.answer-chart-title span { color: var(--muted); font-size: .9em; }
+.answer-chart-title strong span { font-weight: 400; }
+/* The drawing stretches with its box; the letters have the text's size and stand around it. */
+.answer-plot { overflow: auto hidden; touch-action: pan-x pan-y; scrollbar-width: thin; }
+[data-touch] .answer-plot { scrollbar-width: none; }
+.answer-axis-layout { position: relative; font-size: max(13px, var(--fs) * 13 / 14); --names: calc(1.4em + 11px); --most-name: 38%; }
+[data-large-text] .answer-axis-layout { --most-name: 48%; }
+.answer-axis-layout.two-rows { --names: calc(2.6em + 12px); }
+.answer-area { position: absolute; top: var(--top); right: var(--right); bottom: calc(var(--names) + var(--under)); left: var(--left); }
+.answer-drawing { display: block; overflow: visible; }
+.answer-categories { position: absolute; left: var(--left); right: var(--right); bottom: 3px; display: flex; text-align: center; line-height: 1.4; color: var(--muted); }
+.answer-categories span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 1px; }
+.two-rows .answer-categories { height: calc(2.6em + 3px); line-height: 1.3; }
+.two-rows .answer-categories span { white-space: normal; }
+/* Every second (third, …) name: each has its neighbours' room. */
+.some-names .answer-categories span { display: flex; justify-content: center; overflow: visible; padding: 0; }
+.across .answer-categories { top: var(--top); right: auto; bottom: var(--names); left: 0; width: calc(var(--left) - 8px); display: grid; grid-auto-rows: 1fr; align-items: center; text-align: right; }
+.answer-plot text { fill: var(--muted); }
+.answer-plot .answer-bar-value { fill: var(--text); font-weight: 500; }
+.tight .answer-bar-value { display: none; }
+.answer-plot line { stroke: var(--hairline); stroke-width: var(--hair); vector-effect: non-scaling-stroke; }
+.answer-plot .answer-zero { stroke: var(--muted); opacity: .55; }
+/* The column under the pointer is the one: the others step back. */
+.answer-drawing :is(rect, circle, .answer-bar-value) { transition: opacity .12s; }
+.picked .answer-drawing [data-at]:not(.on) { opacity: .4; }
+.picked .answer-categories .on { color: var(--text); }
+.answer-plot .answer-guide { stroke: var(--muted); }
+.answer-drawing .answer-guide:not(.on), .picked .answer-drawing .answer-guide:not(.on) { opacity: 0; }
+.answer-drawing circle.on { r: 5px; }
+.answer-readout { position: absolute; display: grid; gap: 1px; padding: 5px 9px 6px; border: var(--hair) solid var(--hairline-strong); border-radius: var(--r); background: var(--raised); color: var(--text-2); font-size: .96em; line-height: 1.45; white-space: nowrap; pointer-events: none; }
+.answer-readout[hidden] { display: none; }
+.answer-readout span { display: flex; align-items: baseline; gap: 6px; }
+.answer-readout :is(strong, b) { color: var(--text); font-weight: 600; }
+.answer-readout b { margin-left: auto; padding-left: 6px; }
+.answer-donut { display: flex; align-items: center; flex-wrap: wrap; gap: 14px clamp(16px, 5%, 32px); padding-block: 2px; }
+.answer-donut svg { flex: none; width: min(max(152px, var(--fs) * 152 / 14), 40%); }
+.answer-donut text { fill: var(--text); font-size: 20px; font-weight: 600; letter-spacing: -.025em; }
+.answer-donut .answer-whole-label { fill: var(--muted); font-size: 12.5px; font-weight: 450; letter-spacing: 0; }
+/* A small table beside the ring: its last column ends on the answer's right edge, like the tables around it. */
+.answer-parts {
+  flex: 1 1 208px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  column-gap: 10px;
+  font-size: .92em;
+  color: var(--text-2);
+
+}
+.answer-parts > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: baseline; }
+.answer-parts > div + div { border-top: var(--hair) solid var(--hairline); }
+.answer-parts > div > * { padding-block: 4.5px; }
+.answer-parts span:first-of-type { overflow-wrap: anywhere; }
+.answer-part-value { color: var(--text); text-align: right; font-weight: 550; }
+.answer-share { min-width: 2.6em; color: var(--muted); text-align: right; }
+.answer-parts i { box-sizing: content-box; align-self: center; padding: 0; }
+/* Too narrow for both side by side: the ring sits centred above its full-width legend. */
+.answer-chart { container: chart / inline-size; }
+@container chart (max-width: 399.98px) {
+  .answer-donut { justify-content: center; }
+  .answer-donut svg { width: min(max(136px, var(--fs) * 136 / 14), 80%); }
+  .answer-parts { flex-basis: 100%; }
+}
+.answer-parts i, .answer-legend i, .answer-readout i { flex: none; width: 8px; height: 8px; border-radius: 2px; }
+
+/* The existing legend row doubles as the native disclosure. No script or hover needed. */
+.answer-data summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 0;
+  min-height: 34px;
+  font-size: .89em;
+  line-height: 1.45;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: var(--r);
+  list-style: none;
+}
+[data-touch] .answer-data summary { min-height: 44px; }
+.answer-data summary::-webkit-details-marker { display: none; }
+.answer-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.answer-legend > span { display: flex; align-items: baseline; gap: 6px; }
+.answer-toggle { display: flex; align-items: center; gap: 7px; margin-left: auto; font-weight: 500; white-space: nowrap; }
+.answer-toggle::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.answer-data[open] .answer-toggle::before { transform: rotate(45deg) translate(-1px, -1px); }
+.answer-data[open] .answer-toggle, .answer-data summary:hover .answer-toggle { color: var(--text); }
+.answer-data .table-wrap { margin: 4px 0 0; max-height: 264px; overflow: auto; }
+.answer-data table { border-collapse: separate; border-spacing: 0; line-height: 1.4; }
+.answer-data tr > :not(:first-child) { text-align: right; }
+.answer-data td { white-space: nowrap; }
+/* Keep both headers in view when inspecting a wide or long series. */
+.answer-data th { position: sticky; background: var(--figure-bg); white-space: normal; overflow-wrap: anywhere; min-width: 5.5em; }
+.answer-data thead th { top: 0; z-index: 1; }
+.answer-data thead th:first-child { z-index: 2; }
+.answer-data th:first-child { left: 0; max-width: 9em; }
+.answer-data tbody th { font-weight: 400; color: var(--text-2); }
+.answer-data tbody tr:last-child th { border-bottom: 0; }
+
+.answer-chart-title { align-items: center; }
+.answer-chart-title strong { flex: 1; overflow-wrap: anywhere; }
+.answer-chart-title .figure-open { margin-left: 0; }
+.answer-chart-title .figure-open:first-child { margin-left: auto; }
+.answer-cards .answer-chart-title { float: right; margin: 0 0 0 8px; }
+.answer-data summary { flex-wrap: wrap; row-gap: 4px; }
+@container chart (max-width: 355.98px) {
+  .answer-legend { column-gap: 9px; }
+  .answer-legend > span { gap: 4px; }
+}
+
+/* On the whole window the drawing has the height that the names and an open table leave. */
+.figure-scroll > .answer-chart, .figure-scroll .answer-graph { display: flex; flex-direction: column; }
+.figure-scroll > .answer-chart:has(.answer-plot), .figure-scroll .answer-graph { flex: 1 0 auto; }
+.figure-scroll .answer-plot { flex: 1 1 218px; min-height: 218px; max-height: var(--most); display: flex; }
+.figure-scroll .answer-axis-layout { flex: 1 0 auto; height: auto !important; }
+.figure-scroll .answer-donut { gap: 24px 48px; justify-content: center; }
+.figure-scroll .answer-donut svg { width: min(45%, 260px); }
+.figure-scroll .answer-parts { flex: 0 1 380px; }
+@container chart (max-width: 399.98px) {
+  .figure-scroll .answer-donut svg { width: min(80%, 260px); }
+  .figure-scroll .answer-parts { flex-basis: 100%; }
+}

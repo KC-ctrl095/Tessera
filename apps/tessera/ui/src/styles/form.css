@@ -1,0 +1,240 @@
+/* The long forms: a scheduled task (JobEditor.tsx) and a bot (bot/BotForm.tsx). One column of 640 px, one field
+   height, one left edge, and a foot that stays in view. Loaded with them. */
+.form-modal.modal-lg {
+  --form-edge: 24px;
+  /* Its top stays where it is when a part of it opens: it grows downwards only. */
+  --form-top: max(0px, calc((100vh - 780px) / 2));
+  max-width: calc(640px + 2 * var(--form-edge));
+  height: auto;
+  align-self: flex-start;
+  margin-top: var(--form-top);
+  max-height: calc(100% - var(--form-top));
+}
+.form-modal > .modal-head { padding-left: var(--form-edge); }
+.form {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  container: sheet / inline-size;
+}
+.form[hidden] { display: none; }
+.form-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 8px 0 20px;
+  outline: none;
+}
+.form-column {
+  /* Measured from the dialog, not from what the scroll bar leaves: the bar that comes when something opens stands in
+     the edge, and the column doesn't move for it. */
+  width: calc(100cqi - 2 * var(--form-edge, 0px));
+  margin-left: var(--form-edge, 0);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  container: form / inline-size;
+}
+.form-foot {
+  flex: none;
+  padding: 10px 0 12px;
+  border-top: 1px solid var(--hairline);
+}
+.form-foot .form-column { gap: 10px; }
+.form-foot-line {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.form-foot-line .btn { padding-inline: 16px; }
+
+/* ── Fields ── */
+.field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.form .field { outline: none; }
+.field-wrong { color: var(--err); font-size: var(--fs-s); line-height: 1.45; }
+.field.wrong :is(input, textarea).input { border-color: var(--err); }
+.form .form-note { margin: 0; display: flex; align-items: center; gap: 8px; font-size: var(--fs-m); }
+.pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+.pick[aria-expanded="true"] { border-color: var(--muted); }
+.pick-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pick-text > :is(.icon, .avatar, svg) { display: inline-block; vertical-align: -3px; margin-right: 4px; }
+.pick.warn .pick-text { color: var(--yolo); }
+.pick-note { flex: none; color: var(--muted); font-size: var(--fs-s); }
+.form :is(input[type="time"], input[type="date"])::-webkit-calendar-picker-indicator { display: none; }
+.form input[type="number"] { appearance: textfield; }
+.form input[type="number"]::-webkit-inner-spin-button { display: none; }
+.form-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.form-line > .pick { flex: 1 1 180px; width: auto; }
+.form-date { width: 9.5rem; }
+.form-count { width: 5rem; }
+.form-folder { position: relative; }
+.form-folder > .input { padding-right: 40px; text-overflow: ellipsis; }
+.form-folder > .icon-btn { position: absolute; top: calc((var(--ctl) - var(--tap)) / 2); right: 1px; }
+.form-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 28px;
+  font-size: var(--fs-m);
+}
+
+/* What kind of task it is: as wide as its words, on a phone as wide as the form. */
+.form-kind { align-self: flex-start; }
+
+/* ── When (SchedulePicker.tsx) ── */
+.when { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.when-pick { flex: 1 1 180px; width: auto; }
+.when-at {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: var(--fs-m);
+  white-space: nowrap;
+}
+/* (Under a finger its letters are never smaller than 16 px, so neither is the field.) */
+.when-at input[type="time"] { width: max(7.2rem, 101px); }
+.when-at input[type="date"] { width: max(8.6rem, 121px); }
+.when-date { min-width: 5.2rem; width: auto; }
+.when-code { flex: 1 1 260px; width: auto; }
+.when-days { display: flex; gap: 4px; }
+:is(.when-days, .when-dates-grid) > button {
+  width: 36px;
+  height: var(--ctl);
+  border-radius: var(--r);
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+.when-days > button { border: 1px solid var(--hairline-strong); }
+:is(.when-days, .when-dates-grid) > button:hover { background: var(--hover); color: var(--text); }
+:is(.when-days, .when-dates-grid) > button[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--stone); font-weight: 600; }
+.when-dates-grid > .when-last { grid-column: span 4; width: auto; }
+.when-dates-grid { display: grid; grid-template-columns: repeat(7, 36px); gap: 2px; padding: 6px; font-variant-numeric: tabular-nums; }
+/* Its line is always there: what it says comes and goes with what is chosen. */
+.job-next-runs { min-height: 1.55em; font-variant-numeric: tabular-nums; }
+.job-enabled { gap: 8px; font-size: var(--fs-s); color: var(--muted); }
+
+/* ── How the last run went, and the ones before ── */
+.form-run {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+.form-run-line {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--r);
+  color: var(--text-2);
+  font-size: var(--fs-m);
+  line-height: 1.45;
+  text-align: left;
+}
+.form-run-words { min-width: 0; overflow-wrap: anywhere; }
+.form-run-words b { font-weight: 560; color: var(--text); }
+.form-run-go { flex: none; color: var(--faint); }
+button.form-run-line:hover .form-run-go { color: var(--text); }
+.form-runs { gap: 0; }
+.form-runs > .field-head { margin-bottom: 2px; }
+.form-run-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  color: var(--text-2);
+  font-size: var(--fs-s);
+  text-align: left;
+}
+.form-run-row + .form-run-row { border-top: 1px solid var(--hairline-soft); }
+.form-run-row > .form-run-words { flex: 1; }
+.form-run-row time { flex: none; color: var(--muted); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+button.form-run-row:hover { color: var(--text); }
+.form-runs-end { display: flex; flex-wrap: wrap; gap: 4px 16px; padding-top: 6px; }
+
+/* ── One line that holds the rest ── */
+.form-more { border-top: 1px solid var(--hairline); margin-top: 2px; }
+.form-more-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  text-align: left;
+  font-size: var(--fs-m);
+}
+.form-more-line > .disc-chev { flex: none; color: var(--muted); transition: transform var(--t-fast) var(--ease); }
+.form-more-line[aria-expanded="true"] > .disc-chev { transform: rotate(90deg); }
+.form-more-name { flex: none; font-weight: 560; }
+.form-more-sum {
+  min-width: 0;
+  margin-left: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+.form-more-body:not([hidden]) { display: flex; flex-direction: column; gap: 18px; padding: 6px 0 4px; }
+
+@container form (max-width: 520px) {
+  .when-pick { flex-basis: 150px; }
+  .when:is([data-mode="month"], [data-mode="once"]) > .when-pick { flex-basis: 100%; }
+  /* A date and its time share a line as long as both can be read whole. */
+  .when:is([data-mode="once"], .between) > .when-at { flex: 1 1 auto; }
+  .when:is([data-mode="once"], .between) > .when-at > .input { flex: 1 1 auto; width: auto; }
+  .when-days { order: 1; flex: 1 1 100%; }
+  .when-days > button { flex: 1; width: auto; }
+}
+@media (pointer: coarse), (max-width: 700px) {
+  .form :is(.input, .form-foot-line .btn) { min-height: 44px; }
+  .form-kind { align-self: stretch; }
+  .form-kind > button { flex: 1; justify-content: center; height: var(--cell); }
+  /* (No smaller than 16 px: the page would jump closer.) */
+  .form :is(input, textarea).input { font-size: max(16px, 1rem); }
+  .form .input.mono { font-size: var(--fs-m); }
+  :is(.when-days, .when-dates-grid) > button { height: 44px; }
+  .when-dates-grid { grid-template-columns: repeat(7, 42px); }
+  .when-dates-grid > button:not(.when-last) { width: 42px; }
+  .form-folder > .icon-btn { right: 0; }
+  .form-run-line, .form-run-row, .form-switch, .job-enabled { min-height: 44px; }
+  .form-run .btn { min-height: 44px; }
+  .field-head:has(.job-enabled) { margin-block: -10px; }
+  .job-enabled .toggle::after { content: ""; position: absolute; inset: -12px -5px; }
+}
+@media (max-width: 700px) {
+  .form-modal.modal-lg {
+    --form-edge: 16px;
+    height: var(--app-h, 100dvh);
+    max-width: none;
+    max-height: none;
+    margin-top: 0;
+  }
+  .form-modal > .form, .form-modal > .form > .form-body { flex: 1; }
+  .form-foot { padding: 8px 0 calc(8px + var(--safe-b)); }
+}

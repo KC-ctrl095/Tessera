@@ -1,0 +1,429 @@
+.md {
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  min-width: 0;
+}
+.md > :first-child {
+  margin-top: 0 !important;
+}
+.md > :last-child {
+  margin-bottom: 0 !important;
+}
+.md p {
+  margin: 0.7em 0;
+}
+.md h1,
+.md h2,
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  font-weight: 600;
+  line-height: 1.3;
+  margin: 1.4em 0 0.5em;
+  letter-spacing: -0.01em;
+}
+.md h1 {
+  font-size: 1.4rem;
+}
+.md h2 {
+  font-size: 1.2rem;
+}
+.md h3 {
+  font-size: 1.05rem;
+}
+.md h4,
+.md h5,
+.md h6 {
+  font-size: 1rem;
+}
+.md ul,
+.md ol {
+  margin: 0.6em 0;
+  padding-left: 1.45em;
+}
+.md li {
+  margin: 0.28em 0;
+}
+.md li > p {
+  margin: 0.3em 0;
+}
+.md li::marker {
+  color: var(--muted);
+}
+.md input[type="checkbox"] {
+  margin: 0 0.4em 0 -1.2em;
+  accent-color: var(--accent);
+}
+.md a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-decoration-color: rgba(var(--accent-rgb), 0.4);
+  text-underline-offset: 2px;
+}
+.md a:hover {
+  text-decoration-color: currentColor;
+}
+.md strong {
+  font-weight: 600;
+}
+.md :not(pre) > code,
+.bubble-text > code {
+  font-size: 0.86em;
+  background: var(--hover);
+  border-radius: var(--r-xs);
+  /* The code face sits lower in its box than the text face: the room goes on top so the chip is centred on the line. */
+  padding: 0.2em 0.36em 0;
+  color: var(--text);
+}
+.md blockquote {
+  margin: 0.8em 0;
+  padding: 0.1em 1em;
+  border-left: 2px solid var(--hairline-strong);
+  color: var(--text-2);
+}
+.md hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 1.5em 0;
+}
+.md img {
+  max-width: 100%;
+  border-radius: var(--r);
+}
+
+/* Keep each answer heading with the passage it introduces. Style the
+   prose blocks, not the shared Markdown renderer or embedded visuals. */
+.md-answer {
+  font-size: var(--reading);
+  line-height: 1.57;
+  letter-spacing: -0.008em;
+}
+.md-answer strong { font-weight: 610; }
+.md-answer > :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: 1.3rem 0.4rem;
+  font-weight: 635;
+  letter-spacing: -0.022em;
+}
+.md-answer > h1 { font-size: 1.5em; }
+.md-answer > h2 { font-size: 1.3em; }
+.md-answer > h3 { font-size: 1.13em; }
+.md-answer > :is(h1, h2, h3, h4, h5, h6) + :is(p, ul, ol, .code-block) {
+  margin-top: 0.4rem;
+}
+.md-answer > :is(ul, ol) > li {
+  margin-block: 0.35em;
+  padding-inline-start: 0.2em;
+}
+.md-answer > ol > li::marker {
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+.md-answer > :is(ul, ol) li :is(ul, ol, li) {
+  margin-block: 0.18em;
+}
+.md-answer > blockquote {
+  padding: 0.15em 0 0.15em 0.85em;
+  border-left-color: var(--faint);
+}
+.md-answer > blockquote > :first-child { margin-top: 0; }
+.md-answer > blockquote > :last-child { margin-bottom: 0; }
+.md-answer > :is(p, ul, ol, blockquote) code:not(pre code, table code) {
+  font-size: 0.92em;
+  background: var(--active);
+  padding-inline: 0.32em;
+}
+
+/* While a reply streams: one still gold tessera at the end of the text. */
+.md.streaming > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  vertical-align: 0.08em;
+  border-radius: 0.5px;
+  background: var(--accent);
+}
+.md.streaming > .answer-visual:last-child::after,
+.md.streaming > .code-block:last-child::after,
+.md.streaming > .table-wrap:last-child::after,
+.md.streaming > ul:last-child::after,
+.md.streaming > ol:last-child::after {
+  display: none;
+}
+
+.table-wrap {
+  overflow-x: auto;
+  margin: 0.9em 0;
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  border-radius: var(--r);
+  touch-action: pan-x pan-y;
+}
+/* One that goes on to the side fades there, until its end is seen. (What fits has nothing to scroll: no timeline, no fade.) */
+@property --goes-on {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes goes-on {
+  from,
+  90% {
+    --goes-on: 2.5rem;
+  }
+}
+@supports (animation-timeline: scroll(self inline)) {
+  .table-wrap {
+    mask-image: linear-gradient(to left, transparent, #000 var(--goes-on));
+    animation: goes-on linear;
+    animation-timeline: scroll(self inline);
+  }
+}
+.md table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.92em;
+}
+/* The text's `overflow-wrap: anywhere` would let every cell shrink to one
+   letter and squeeze a wide table into the column; cells wrap at word breaks
+   only, and a table too wide for the column scrolls sideways in .table-wrap. */
+.md th,
+.md td {
+  overflow-wrap: break-word;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--hairline);
+  text-align: left;
+  vertical-align: top;
+}
+.md th {
+  font-weight: 560;
+  font-size: 0.78em;
+  color: var(--muted);
+  background: var(--hairline-soft);
+  white-space: nowrap;
+}
+.md td {
+  font-variant-numeric: tabular-nums;
+}
+.md tr:last-child td {
+  border-bottom: 0;
+}
+
+.md-answer .table-wrap {
+  max-width: 100%;
+  box-shadow: none;
+  border-radius: 0;
+}
+.md-answer :is(th, td) {
+  padding: 6px 10px;
+  border-bottom-width: var(--hair);
+}
+.md-answer tr > :first-child { padding-inline-start: 0; }
+.md-answer tr > :last-child { padding-inline-end: 0; }
+.md-answer th {
+  background: none;
+  color: var(--muted);
+  font-family: var(--font);
+  font-size: inherit;
+  font-weight: 600;
+  letter-spacing: normal;
+  text-transform: none;
+}
+/* A wholly bold row is a total: rule it off from the lines it sums. */
+/* Collapsed borders let the upper row's edge win, so the rule is drawn there. */
+.md-answer tbody tr:has(+ tr.total) > td { border-bottom: 1px solid color-mix(in srgb, var(--text) 38%, transparent); }
+.md-answer [align="right"] { text-align: right; }
+/* A column of amounts takes the room its figures need and no more: the words beside it keep the rest. */
+.md-answer :is(th, td).num { width: 1%; white-space: nowrap; }
+.md-answer [align="center"] { text-align: center; }
+
+/* A live fence keeps the same resting space while its JSON is on the way. */
+.answer-visual { margin: .95em 0; min-width: 0; }
+.answer-visual, .ivis-html {
+  padding: clamp(12px, 3%, 18px);
+  border: var(--hair) solid var(--hairline-strong);
+  background: var(--figure-bg);
+  border-radius: var(--r);
+}
+.answer-card { min-height: 132px; }
+.answer-chart { min-height: 254px; }
+/* Their height depends on the data: hold a little room only until they are drawn. */
+:is(.answer-diagram, .answer-calc, .answer-status)[aria-busy] { min-height: 132px; }
+/* A figure not drawn yet (mdstream's busy slot, AnswerDiagram's fitting) is laid out
+   but not painted. Only the figure: what follows it is never hidden. */
+.answer-visual[aria-busy],
+.answer-visual.fitting { visibility: hidden; }
+/* An answer can claim this board before its tool card has loaded. No empty row gap. */
+.item-board:empty { display: none; }
+/* A page result reserves its picture and caption while BoardCards loads. */
+.page-slot, .inline-web { --page-caption: max(60px, 4rem); }
+.page-slot { margin: 4px 0; padding-bottom: var(--page-caption); border: var(--hair) solid transparent; }
+.page-slot > div { width: 100%; max-height: min(320px, 40vh); }
+/* Native drawings reserve an estimate only while the module loads. */
+/* Standard plot, caption and disclosure at their actual sizes, plus the panel padding. */
+.md-answer > .answer-chart.waiting { box-sizing: content-box; height: calc(218px + 14px + max(22px, 1.458em) + 34px); }
+[data-touch] .md-answer > .answer-chart.waiting { height: calc(218px + 14px + max(24px, 1.458em) + 44px); }
+.md-answer > .answer-diagram.waiting { height: 420px; }
+.md-answer > .answer-calc.waiting { height: 520px; }
+.md-answer > .answer-status.waiting { height: 220px; }
+.md-answer > .answer-cards.waiting { height: 132px; }
+/* An empty placed board reserves its body, title and edges as in visuals.css. */
+.md-answer > .answer-placed.waiting { margin: 4px 0; }
+.md-answer > .answer-placed.waiting:empty {
+  display: grid;
+  place-content: center;
+  box-sizing: content-box;
+  height: var(--frame, 280px);
+  padding: calc(clamp(12px, 3%, 18px) + 36px) clamp(12px, 3%, 18px) clamp(12px, 3%, 18px);
+  border: var(--hair) solid var(--hairline-strong);
+  background: var(--figure-bg);
+  border-radius: var(--r);
+}
+.md-answer > .answer-placed.waiting:empty::before { content: attr(data-say); color: var(--muted); font-size: var(--fs-s); }
+
+.code-block {
+  margin: 0.9em 0;
+  border-radius: var(--r);
+  overflow: hidden;
+  background: var(--code-bg);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 4px 0 12px;
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+  color: var(--faint);
+  border-bottom: 1px solid var(--hairline-soft);
+}
+.code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--r);
+  color: var(--muted);
+  font-family: var(--font);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+}
+.code-copy:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.code-copy.done {
+  color: var(--ok);
+}
+.code-block pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-size: var(--fs-s);
+  line-height: 1.65;
+  tab-size: 4;
+  touch-action: pan-x pan-y;
+}
+.code-block code {
+  font-family: var(--mono);
+  white-space: pre;
+}
+
+:is(.md-answer, .bubble > .md) > .code-block {
+  border-radius: var(--r);
+}
+/* In my own message the words around it have no margins of their own. */
+.bubble > .md {
+  margin: 8px 0;
+}
+.bubble > .md:first-child {
+  margin-top: 4px;
+}
+.bubble > .md:last-child {
+  margin-bottom: 4px;
+}
+:is(.md-answer, .bubble > .md) > .code-block .code-head {
+  color: var(--text-2);
+  background: var(--hairline-soft);
+  /* The mono face runs small: at this size the language's name is as tall as "Copy" beside it. */
+  font-size: var(--fs-s);
+  letter-spacing: 0;
+}
+:is(.md-answer, .bubble > .md) > .code-block .code-copy {
+  font-size: var(--fs-s);
+}
+:is(.md-answer, .bubble > .md) > .code-block pre {
+  padding: 10px 12px;
+  font-size: var(--fs-m);
+  line-height: 1.55;
+}
+
+/* highlight.js tokens */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-doctag,
+.hljs-section,
+.hljs-link {
+  color: var(--hl-kw);
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-selector-attr,
+.hljs-selector-pseudo {
+  color: var(--hl-str);
+}
+.hljs-number,
+.hljs-literal,
+.hljs-symbol,
+.hljs-bullet {
+  color: var(--hl-num);
+}
+.hljs-comment,
+.hljs-quote {
+  color: var(--hl-com);
+  font-style: italic;
+}
+.hljs-title,
+.hljs-title.function_,
+.hljs-function .hljs-title {
+  color: var(--hl-fn);
+}
+.hljs-type,
+.hljs-title.class_,
+.hljs-class .hljs-title,
+.hljs-built_in {
+  color: var(--hl-type);
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-property,
+.hljs-name,
+.hljs-tag {
+  color: var(--hl-attr);
+}
+.hljs-variable,
+.hljs-template-variable,
+.hljs-params,
+.hljs-subst {
+  color: var(--hl-var);
+}
+.hljs-meta,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: var(--hl-meta);
+}
+.hljs-deletion {
+  color: var(--err);
+}
+.hljs-emphasis {
+  font-style: italic;
+}
+.hljs-strong {
+  font-weight: 700;
+}

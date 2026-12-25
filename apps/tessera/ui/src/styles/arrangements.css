@@ -1,0 +1,44 @@
+/* The ways a mosaic's tiles can stand, as small pictures (components/Arrangements.tsx). */
+.arrangements {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  /* (Kept free for them while they load: lib/actions.ts, mosaicMenuItems.) */
+  height: 154px;
+}
+.arrangement {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 84px;
+  padding: 0 6px;
+  border-radius: var(--r);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.arrangement:disabled {
+  opacity: 0.35;
+}
+.arrangement:is(:hover, :focus-visible):not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.arrangement[aria-checked="true"] {
+  color: var(--text);
+}
+.arrangement-map {
+  position: relative;
+  height: 40px;
+  aspect-ratio: var(--shape);
+}
+.arrangement-map i {
+  position: absolute;
+  border-radius: 1px;
+  background: var(--faint);
+}
+.arrangement[aria-checked="true"] i {
+  background: var(--accent);
+}

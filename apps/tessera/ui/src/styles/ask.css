@@ -1,0 +1,622 @@
+/* What waits for the person: a call that needs their yes (components/chat/Approval.tsx), a question
+   (components/board/AskPanel.tsx), a login (components/chat/SecretEntry.tsx). Loaded with the first of them. */
+
+/* ── One frame for all of them: everything on one left edge, what to press last ─ */
+.need-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+  border-radius: var(--r);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.need-card p {
+  margin: 0;
+}
+.need-title {
+  font-size: 1rem;
+  font-weight: 580;
+  line-height: 1.4;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+/* The words have a column of their own beside the sign: a second line starts where they do. */
+.need-title {
+  padding-left: 21px;
+  text-indent: -21px;
+}
+.need-title .icon {
+  display: inline-block;
+  /* Its drawing begins two pixels inside its box, and its middle is that of the capitals. */
+  margin: 0 7px 0 -2px;
+  vertical-align: -0.23em;
+  color: var(--warn);
+}
+/* The agent's own words for a call may be long. What counts stands in full under them. */
+.need-title.own {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+/* Exactly what it is about. Long ones scroll in here, and stop in the middle of a line: there is more. `--need-h`: what the
+   rest of the card leaves of the view (components/chat/Approval.tsx). */
+.need-exact {
+  --pad: 10px;
+  margin: 0 calc(var(--hair) - 16px);
+  padding: var(--pad) calc(16px - var(--hair));
+  max-height: min(40cqh, var(--need-h, 40cqh));
+  max-height: calc(round(down, max(1lh, min(40cqh, var(--need-h, 40cqh)) - 0.6lh - var(--pad)), 1lh) + 0.6lh + var(--pad));
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--code-bg);
+  color: var(--text);
+  font-size: var(--fs-s);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Over the half line. (A class of its own: what stands in a `:has()` is looked for whenever it changes anywhere.) */
+.need-exact.goes-on::after,
+.need-card[data-low="all"]:has(> .need-exact.goes-on)::after {
+  content: "Goes on below";
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  display: block;
+  margin: 0 calc(var(--hair) - 16px);
+  padding: 0 calc(16px - var(--hair));
+  background: var(--code-bg);
+  color: var(--text-2);
+  font: 550 var(--fs-xs)/1.05 var(--font);
+}
+.need-exact.prose {
+  font-family: inherit;
+  font-size: var(--fs-m);
+}
+.need-why {
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.need-where {
+  color: var(--faint);
+}
+.need-why > * + *::before {
+  content: " · ";
+  color: var(--faint);
+}
+.need-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.need-actions .btn .icon {
+  color: currentColor;
+}
+/* The turn's line while it waits for a model or its helpers: the empty square it has in the lists, not the resting mark of work. */
+.turn-fold-head:has(.turn-fold-now.waits) .tess {
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
+}
+.turn-fold-head:has(.turn-fold-now.waits) .tess i {
+  visibility: hidden;
+}
+/* The sign and the key of a button take turns in one place, so its words never move. */
+.need-key {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+}
+.need-key > * {
+  grid-area: 1 / 1;
+}
+.need-key kbd {
+  border-color: currentColor;
+  color: inherit;
+}
+/* A key shows while it works: the card has the keyboard. A press of the mouse on something in it brings none up. */
+:root:not([data-touch]) .need-card:focus,
+:root:not([data-touch], [data-pointer]) .need-card:focus-within {
+  --sign: none;
+  --key: flex;
+  --number: visible;
+}
+.need-key.keyed .icon {
+  display: var(--sign, block);
+}
+.need-key kbd {
+  display: var(--key, none);
+}
+.need-details {
+  margin: 0 -10px 0 auto;
+  color: var(--muted);
+}
+.need-details .icon {
+  transition: transform var(--t-fast) var(--ease);
+}
+.need-details[aria-expanded="true"] .icon {
+  transform: rotate(180deg);
+}
+/* The way to the card, as long as something else in its tile has the keyboard. */
+.need-way {
+  display: none;
+  align-self: center;
+}
+:root:not([data-touch]) .pane.focused .need-card:not([data-low], :focus, :focus-within) .need-way {
+  display: flex;
+}
+/* A tile too low for all of it (components/chat/Approval.tsx `keepWhole`): closer together. Lower still, its title goes
+   where the tile's head says the same (`bare`). Then it is the first of
+   the words, and all of them scroll, while what answers them stays in view (`all`). */
+.need-card[data-low] {
+  gap: 4px;
+  padding: 6px 14px;
+}
+.need-card[data-low] > .need-exact {
+  --pad: 6px;
+  margin-inline: calc(var(--hair) - 14px);
+  padding-inline: calc(14px - var(--hair));
+}
+.chat:not(.terse) .need-card[data-low="bare"] > .need-title:has(+ .need-exact) {
+  display: none;
+}
+.chat:not(.terse) .need-card[data-low="bare"] > .need-title + .need-exact {
+  margin-top: calc(var(--hair) - 6px);
+}
+.need-card[data-low="all"] {
+  max-height: var(--room);
+  /* (What sticks there has it, or the words would show under that.) */
+  padding-bottom: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.need-card[data-low="all"] > * {
+  flex: none;
+}
+.need-card[data-low="all"] > .need-exact {
+  max-height: none;
+}
+.need-card[data-low="all"] > .need-exact::after {
+  display: none;
+}
+/* (The last in the card, held over its answers.) */
+.need-card[data-low="all"]:has(> .need-exact.goes-on)::after {
+  bottom: calc(var(--answers) - 6px);
+  flex: none;
+  margin: calc(-10px - 1.05em) calc(var(--hair) - 14px) 0;
+  padding: 0 calc(14px - var(--hair)) 6px;
+}
+.need-card[data-low] > .need-actions {
+  gap: 4px 6px;
+}
+/* (Over the words and the card's own frame: it draws that itself, all but the line at its top.) */
+.need-card[data-low="all"] > .need-actions {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  margin: 0 -14px;
+  padding: 4px 14px 6px;
+  border-radius: 0 0 var(--r) var(--r);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+  clip-path: inset(var(--hair) 0 0);
+}
+/* …and in one too low for that and the message box, this one gives way until something is written in it. */
+@container pane (max-height: 19rem) {
+  .chat[data-asks] .composer-dock:not(:has(.composer.filled)) {
+    position: absolute;
+    inset: auto 0 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .chat[data-asks] .transcript-inner {
+    padding-block: 6px;
+  }
+}
+.need-more {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+/* The call as it came ends the card. */
+.need-more > .need-exact {
+  --need-h: 40cqh;
+  margin-bottom: calc(var(--hair) - 14px);
+  border-radius: 0 0 var(--r) var(--r);
+}
+:is(.need-more, .ask-was) dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 14px;
+  margin: 0;
+}
+:is(.need-more, .ask-was) dt {
+  color: var(--faint);
+}
+:is(.need-more, .ask-was) dd {
+  margin: 0;
+}
+[data-touch] .need-actions .btn {
+  min-height: 44px;
+}
+/* It says what it covers, and may need a second line for that. */
+.approval .need-actions {
+  align-items: stretch;
+}
+.approval :is(.need-details, .need-way) {
+  align-self: center;
+}
+/* As high as the highest beside it, however large its letters are. */
+.approval [data-answer] {
+  min-height: 32px;
+  height: auto;
+}
+.approval [data-answer="allow_session"] {
+  min-width: 0;
+  padding-block: 4px;
+  white-space: normal;
+  text-align: left;
+}
+/* One that waited too long can't be pressed any more. Pointed at, it says why. */
+.approval .btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+/* A press that came too early was let go (lib/cardPress.ts): until it takes one. */
+.need-card[data-early] :is(.btn:not(.need-details), .ask-choice) {
+  opacity: 0.45;
+  transition: none;
+}
+/* No room for one row: the answers fill the card, the one for the whole chat, the longest, under the others. */
+@container pane (max-width: 47rem) {
+  .approval .need-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .approval [data-answer="allow_session"] {
+    grid-area: 2 / 1 / auto / -1;
+  }
+  .approval :is(.need-details, .need-way) {
+    grid-row: 3;
+    justify-self: start;
+    margin: -4px 0 -6px calc(-1px - var(--s3));
+  }
+  .approval .need-way {
+    grid-column: 2;
+    justify-self: end;
+    margin-right: 0;
+  }
+  .approval[data-low] .need-details {
+    display: none;
+  }
+}
+/* Narrower than two of them: one under the other. Low as well, it has room for Allow once and Deny. A sliver: only the words. */
+@container pane (max-width: 18.7rem) {
+  .approval .need-actions { grid-template-columns: 100%; }
+  .approval .need-actions > * { grid-area: auto; }
+  .approval[data-low="all"] [data-answer="allow_session"] { display: none; }
+}
+@container pane (max-width: 13rem) {
+  .approval .need-key { display: none; }
+}
+@container pane (max-height: 30rem) {
+  .need-title.own {
+    -webkit-line-clamp: 2;
+  }
+}
+
+/* ── The question ───────────────────────────────────────────────────────── */
+.ask-more {
+  font-size: var(--fs-m);
+  line-height: 1.5;
+  color: var(--text-2);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.ask-choices {
+  display: flex;
+  flex-direction: column;
+  /* (Further apart from text size Large on: a hand that needs that may not hit so finely.) */
+  gap: clamp(6px, 6px + (1rem - 14px) * 3, 12px);
+}
+/* The card's own edge is the answers' edge. Only the one under the pointer answers it. */
+.ask-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 7px 12px;
+  border-radius: var(--r);
+  text-align: left;
+  font-size: var(--fs-m);
+  line-height: 1.4;
+  color: var(--text);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+[data-touch] .ask-choice {
+  min-height: 44px;
+}
+.ask-choice:hover:not(:disabled) {
+  background: var(--hover);
+}
+.ask-choice.on {
+  background: var(--active);
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
+}
+.ask-choice:disabled:not(.on) {
+  opacity: 0.5;
+}
+.ask-choice-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ask-choice small,
+.ask-was small {
+  display: block;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.ask-choice kbd {
+  visibility: var(--number, hidden);
+}
+/* Several may be picked: a box to tick. */
+.ask-tick {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--r-xs);
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
+}
+.ask-choice.on .ask-tick {
+  background: var(--accent);
+  color: var(--accent-fg);
+  box-shadow: none;
+}
+.ask-choice:not(.on) .ask-tick .icon {
+  visibility: hidden;
+}
+.ask textarea {
+  resize: vertical;
+  min-height: 72px;
+}
+.ask-cancel {
+  gap: 7px;
+  color: var(--muted);
+}
+/* A row of words only needs no room of its own under the answers. */
+.ask-choices + .need-actions:has(> .ask-cancel:first-child) {
+  margin: -4px 0 -6px;
+}
+.need-actions > .need-details {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A question with its answers fits into a low tile too. */
+@container pane (max-height: 27rem) {
+  :root:not([data-touch]) .ask {
+    gap: 6px;
+    padding-block: 8px;
+  }
+  :root:not([data-touch]) .ask-choices {
+    gap: 3px;
+  }
+  :root:not([data-touch]) .ask-choice {
+    min-height: 30px;
+    padding-block: 4px;
+  }
+}
+/* ── A login or key ─────────────────────────────────────────────────────── */
+.login {
+  width: min(100%, var(--prose));
+  margin: 4px 0;
+}
+.login:focus {
+  outline: none;
+}
+.login-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.login .sv-row {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  padding-right: 4px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.login .sv-row:focus-within {
+  box-shadow: inset 0 0 0 var(--hair) var(--accent);
+}
+[data-touch] .login .sv-row {
+  min-height: 46px;
+}
+.login .sv-row .input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+}
+/* Side by side where there is room: the card stays low. */
+@container pane (min-width: 35rem) {
+  .login-fields {
+    flex-direction: row;
+  }
+  .login-fields .sv {
+    flex: 1;
+    min-width: 0;
+  }
+}
+.login-keep {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+.login-keep input {
+  flex: none;
+  margin: 0;
+}
+[data-touch] .login-keep {
+  min-height: 44px;
+}
+:is(.need-more, .ask-was) .link-btn {
+  align-self: flex-start;
+}
+/* What can't be pressed yet is grey: words on a paled colour are hard to read. */
+.need-card .btn-primary:disabled {
+  opacity: 1;
+  background: var(--active);
+  color: var(--muted);
+}
+
+/* In the chat, at its end, as wide as its text. */
+.chat-ask {
+  width: min(100%, var(--prose));
+  margin: 4px 0;
+}
+
+/* Under its page, at the bottom of the tile. */
+.board-ask {
+  flex: none;
+  position: relative;
+  z-index: 3;
+  /* Reserve room for the content after the header, even in a very short tile. */
+  max-height: min(60%, 72cqh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 10px 10px;
+  animation: ask-rise var(--t-slow) var(--ease-out) both;
+}
+.workspace[data-mode="mobile"] .board-ask {
+  padding-bottom: calc(10px + var(--safe-b));
+}
+.ask-tile {
+  max-width: 640px;
+  margin: 0 auto;
+}
+@keyframes ask-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+
+/* ── A question that is over: one line (chat.css), which opens to the whole of it ─────── */
+/* Opened, the whole question stands right under it. */
+.ask-done[aria-expanded="true"] .ask-done-prompt {
+  visibility: hidden;
+}
+.ask-was {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ask-was p {
+  margin: 0;
+  white-space: pre-line;
+}
+.ask-was ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ask-was li {
+  position: relative;
+  color: var(--muted);
+}
+.ask-was li.on,
+.ask-own {
+  color: var(--text);
+}
+/* What was chosen has its check in the column of the marks. */
+.ask-was li > .icon {
+  position: absolute;
+  left: -24px;
+  top: 0.28em;
+}
+
+/* Signature pad: paper, a baseline, ink that follows the pen. */
+.sig {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sig-pad {
+  --sig-ink: var(--text);
+  position: relative;
+  height: clamp(96px, 24cqh, 190px);
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+  overflow: hidden;
+  touch-action: none;
+  cursor: crosshair;
+}
+.sig.active .sig-pad,
+.sig-pad:hover {
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
+}
+.sig-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  touch-action: none;
+}
+.sig-guide {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 30%;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+.sig-x {
+  font-size: 1.1rem;
+  line-height: 1;
+  color: var(--faint);
+}
+.sig-line {
+  flex: 1;
+  height: 1px;
+  margin-bottom: 3px;
+  background: repeating-linear-gradient(90deg, var(--faint) 0 6px, transparent 6px 10px);
+  opacity: 0.8;
+}
+.sig-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding-bottom: 12%;
+  font-size: var(--fs-s);
+  color: var(--faint);
+  pointer-events: none;
+  animation: fade-in var(--t) var(--ease) both;
+}
+.ask-chat .sig-pad {
+  height: 150px;
+}

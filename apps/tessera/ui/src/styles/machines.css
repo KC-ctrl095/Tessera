@@ -1,0 +1,755 @@
+/* Devices and machines: Settings → Devices (components/settings/DevicesTab.tsx,
+   ThisComputerPanel.tsx), and machine calls in chats. */
+
+/* ── Settings → Devices: one list ── */
+.dev-add-btn {
+  flex: none;
+  margin-left: auto;
+}
+.dev-add {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dev-add-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dev-add .pair-card {
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+.dev-voice-select {
+  max-width: 100%;
+}
+.dev-voice-remove {
+  min-height: var(--ctl);
+}
+.dev-item {
+  padding: 12px 14px;
+}
+.dev-item.here {
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
+}
+.dev-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.dev-id {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.dev-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 560;
+  color: var(--text);
+}
+.dev-meta {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.dev-tags {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dev-dot {
+  width: 8px;
+  height: 8px;
+  box-shadow: inset 0 0 0 var(--hair) var(--faint);
+}
+.dev-dot.on {
+  box-shadow: none;
+  background: var(--ok);
+}
+.dev-chev {
+  flex: none;
+  color: var(--faint);
+  transition: transform var(--t) var(--ease);
+}
+.dev-item.open .dev-chev {
+  transform: rotate(180deg);
+}
+.dev-item[data-state="offline"] .device-icon {
+  opacity: 0.6;
+}
+.dev-item[data-state="paused"] .device-icon {
+  color: var(--warn);
+}
+.dev-details {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dev-machine {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dev-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+/* "Keep Tessera running" (the server on this computer starts at sign-in). */
+.keep-running .setting-row {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 12px;
+}
+.keep-running .setting-text {
+  min-width: 0;
+}
+.keep-busy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.dev-sec-title,
+.mach-block-title {
+  font-size: var(--fs-s);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+.dev-device {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 10px;
+}
+.dev-role-icon {
+  flex: none;
+  color: var(--faint);
+}
+.dev-signin {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.dev-role {
+  font-size: var(--fs-s);
+  font-weight: 540;
+  color: var(--text);
+}
+.dev-signin .muted {
+  overflow-wrap: anywhere;
+}
+/* The entry's name and Rename; what agents call it, when that differs. */
+.dev-naming-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dev-naming-text {
+  min-width: 0;
+  font-size: var(--fs-s);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.dev-naming-text code,
+.dev-agentname code {
+  white-space: nowrap;
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: var(--sunken);
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+}
+.dev-agentname {
+  margin: 0;
+  color: var(--muted);
+}
+.dev-agentname b {
+  color: var(--text-2);
+  font-weight: 600;
+}
+.dev-agentname .link-btn {
+  font-size: inherit;
+}
+.dev-preset {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.dev-preset > .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.dev-preset.warn > .icon {
+  color: var(--warn);
+}
+.dev-preset.danger > .icon {
+  color: var(--err);
+}
+/* Settings → Devices → Activity: what agents did on the machines. */
+.act-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+
+.act-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.act-list > li + li {
+  border-top: 1px solid var(--hairline);
+}
+.act-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 2px;
+  text-align: left;
+}
+.act-what {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.act-line {
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.act-row.open .act-line {
+  display: block;
+  white-space: pre-wrap;
+}
+.act-verb {
+  color: var(--muted);
+}
+.act-target {
+  font-size: var(--fs-s);
+}
+.act-meta {
+  font-size: var(--fs-s);
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+.act-row .badge {
+  flex: none;
+  margin-top: 1px;
+}
+.act-empty {
+  margin: 0;
+}
+.mach-activity-link {
+  align-self: flex-start;
+}
+.dev-empty {
+  margin: 0;
+  text-align: center;
+}
+.dev-machine .mach-scope {
+  margin: 0;
+}
+.dev-machine .mach-fine,
+.dev-addm .mach-fine {
+  margin: 0;
+}
+.mach-scope {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.mach-scope li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.mach-scope li > span {
+  overflow-wrap: anywhere;
+}
+.mach-scope li > .icon {
+  flex: none;
+  color: var(--faint);
+}
+.mach-scope li.warn > .icon {
+  color: var(--warn);
+}
+.mach-note {
+  margin: 0;
+  font-size: var(--fs-s);
+  color: var(--warn);
+}
+.mach-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.mach-cmd {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px 4px 3px 10px;
+  border-radius: var(--r);
+  background: var(--sunken);
+}
+.mach-cmd code {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+  overflow-wrap: anywhere;
+}
+.mach-fine {
+  display: flex;
+  gap: 8px;
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  color: var(--faint);
+}
+.mach-fine .icon {
+  flex: none;
+  margin-top: 2px;
+}
+.mach-fine code {
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: var(--sunken);
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+  color: var(--text-2);
+}
+
+/* Add a machine */
+.dev-addm {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.dev-addm-local {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+.dev-addm-local > .icon {
+  flex: none;
+  color: var(--muted);
+}
+.dev-addm-other {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+.dev-steps {
+  margin: 0;
+  padding: 0 0 0 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: var(--fs-s);
+  color: var(--text-2);
+  max-width: 100%;
+}
+.dev-steps li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+}
+.dev-steps li::marker {
+  color: var(--faint);
+  font-weight: 600;
+}
+.dev-wait,
+.dev-joined {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.dev-joined {
+  align-items: flex-start;
+  color: var(--ok);
+}
+.dev-joined .icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* A phone, also an unfolded one: the name keeps its line and a machine's badge goes under it, so
+   pausing a machine (a longer badge) never pushes the line above onto a second row. */
+@media (max-width: 900px) {
+  .dev-row.tagged {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .dev-row.tagged .dev-id {
+    flex: 1 1 calc(100% - 104px);
+  }
+  /* Only the badge goes under the name: the dot stays in its column beside the arrow, as on every other row. */
+  .dev-row.tagged .dev-tags {
+    display: contents;
+  }
+  /* With large letters it takes a second line rather than be cut. */
+  .dev .dev-row.tagged .dev-mbadge {
+    order: 3;
+    margin-left: 46px;
+    max-width: calc(100% - 46px);
+    height: auto;
+    min-height: 19px;
+    white-space: normal;
+  }
+}
+@media (max-width: 560px) {
+  /* What it's used for may take a second line rather than be cut. */
+  .dev-meta {
+    white-space: normal;
+  }
+}
+
+/* ── This computer (the desktop app's own entry) ── */
+.dev-this .dev-details:has(.mach-tabs) {
+  margin-top: 4px;
+  padding-top: 0;
+  border-top: 0;
+}
+.mach-tabs {
+  display: flex;
+  gap: clamp(8px, 3vw, 22px);
+  overflow-x: auto;
+  box-shadow: inset 0 calc(-1 * var(--hair)) var(--hairline);
+}
+.mach-tabs button {
+  flex: none;
+  min-height: 36px;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+  font-weight: 560;
+  border-bottom: 1px solid transparent;
+}
+.mach-tabs button:hover {
+  color: var(--text);
+}
+.mach-tabs button[aria-selected="true"] {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.mach-tabs button:focus-visible {
+  outline-offset: -2px;
+}
+.mach-section:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mach-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.mach-choice select {
+  width: auto;
+  max-width: 100%;
+  font-size: var(--fs-s);
+}
+@media (max-width: 700px), (any-pointer: coarse) {
+  .mach-tabs button,
+  .mach-choice select {
+    min-height: 44px;
+  }
+}
+.mach-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+}
+/* A link in the middle of its sentence. */
+.sec-hint.mach-here .link-btn {
+  display: inline;
+  margin: 0;
+  padding: 0;
+}
+.mach-local-tab .mach-block {
+  padding-top: 10px;
+}
+.mach-local-tab .mach-access {
+  padding-top: 0;
+  border-top: 0;
+}
+.mach-folders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+.mach-folders .badge {
+  flex: none;
+}
+.mach-homeline,
+.mach-desk {
+  margin: 4px 0 0;
+}
+.mach-ask,
+.mach-term,
+.mach-admin {
+  align-self: flex-start;
+  max-width: 100%;
+}
+/* Administrator: whether sudo's password is saved here, and Save / Change / Forget. */
+.mach-admin-pw {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--sunken);
+  color: var(--text-2);
+  font-size: var(--fs-s);
+}
+.mach-admin-pw > .icon {
+  flex: none;
+  color: var(--muted);
+}
+.mach-admin-pw > .grow {
+  flex: 1 1 14em;
+  min-width: 0;
+}
+.mach-admin-pw[data-saved="no"] > .icon {
+  color: var(--warn);
+}
+.mach-block > .setting-help {
+  margin: 0;
+}
+.mach-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mach-advanced .setting-row + .setting-row {
+  margin-top: 0;
+  padding-top: 10px;
+}
+.mach-startup-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+.mach-startup-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+  border-top: 1px solid var(--hairline);
+}
+.mach-startup-list li:first-child {
+  border-top: 0;
+}
+.mach-startup-what {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.mach-startup-what .mono {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-s);
+}
+.mach-local-tab .sec-doc code {
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: var(--sunken);
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+  color: var(--text);
+}
+/* A long path ellipsizes instead of widening the list (grid items size to their content). */
+.mach-local-tab .sec-folders {
+  grid-template-columns: minmax(0, 1fr);
+}
+.mach-status[data-tone="off"] .sec-status-icon {
+  background: var(--hover);
+  color: var(--muted);
+}
+.mach-state {
+  font-weight: 560;
+  color: var(--text-2);
+}
+.mach-status[data-tone="ok"] .mach-state {
+  color: var(--ok);
+}
+.mach-status[data-tone="warn"] .mach-state {
+  color: var(--warn);
+}
+.mach-status[data-tone="bad"] .mach-state {
+  color: var(--err);
+}
+.mach-row {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+  gap: 10px;
+}
+.mach-row .segmented {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.mach-log-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mach-log-head .disclosure {
+  flex: 1;
+}
+.mach-log-empty {
+  margin: 10px 0 0;
+}
+.mach-log-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  max-height: 420px;
+  overflow-y: auto;
+  display: grid;
+}
+.mach-log-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 2px;
+  border-top: 1px solid var(--hairline);
+  font-size: var(--fs-s);
+}
+.mach-log-row:first-child {
+  border-top: 0;
+}
+.mach-log-time {
+  flex: none;
+  width: 104px;
+  color: var(--faint);
+  font-size: var(--fs-s);
+}
+.mach-log-what {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.mach-log-action {
+  font-weight: 540;
+  color: var(--text-2);
+}
+.mach-log-target {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.mach-log-from,
+.mach-log-reason {
+  color: var(--faint);
+}
+.mach-log-row.refused .mach-log-reason {
+  color: var(--err);
+}
+.mach-log-row .badge {
+  flex: none;
+}
+
+@media (max-width: 560px) {
+  .mach-log-row {
+    flex-wrap: wrap;
+  }
+  .mach-log-time {
+    width: auto;
+  }
+  .mach-log-what {
+    flex-basis: 100%;
+    order: 3;
+  }
+  .mach-log-row .badge {
+    margin-left: auto;
+  }
+}
+
+/* ── machine calls in chats ── */
+.tool-name.tool-machine {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: inherit;
+  color: var(--text-2);
+}
+.tool-name.tool-machine .icon {
+  flex: none;
+}

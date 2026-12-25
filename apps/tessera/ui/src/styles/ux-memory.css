@@ -1,0 +1,53 @@
+/* What assistants remember, and their skills: one card, a line for each list, the list under its line. */
+.settings-body .kept-lists { padding-block: 4px; gap: 0; }
+.profile-shelf { min-width: 0; }
+.profile-shelf + .profile-shelf { border-top: 1px solid var(--hairline); }
+.settings-body .kept-lists .disclosure {
+  width: 100%;
+  min-height: 46px;
+  color: var(--text);
+  font-size: var(--fs-m);
+  text-align: left;
+}
+.shelf-count { font-size: var(--fs-s); font-weight: 400; color: var(--muted); }
+.profile-shelf > .setting-help { margin: 0 0 8px; }
+.personal-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.shelf-body { padding: 0 0 12px; }
+.shelf-body > .setting-help { margin: -4px 0 4px; }
+.shelf-body ul { margin: 0; padding: 0; list-style: none; }
+.shelf-body li { display: flex; align-items: flex-start; gap: 4px; padding: 6px 0; border-top: 1px solid var(--hairline); }
+/* The one a search led to. */
+.shelf-body li:focus { outline: none; background: var(--active); box-shadow: -8px 0 var(--active), 8px 0 var(--active); }
+.shelf-body li > .icon-btn { flex: none; }
+/* Its first line stands at the middle of the buttons, also when it goes on. */
+.kept-text { flex: 1; min-width: 0; padding-block: calc((var(--kept-btn, 30px) - 1.45em) / 2); line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; }
+[data-touch] .kept-text { --kept-btn: 44px; }
+.shelf-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 8px; }
+.kept-form { flex: 1; min-width: 0; padding-block: 4px; scroll-margin-block: 12px; }
+.kept-form .input { width: 100%; resize: none; overflow: hidden; }
+.kept-form .ux-know-error { margin: 6px 0 0; }
+.kept-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.kept-actions > .btn-ghost:first-child:not(:nth-last-child(2)) { margin-right: auto; }
+
+.skill-none { margin: 0 0 12px; }
+.skill-group { padding-bottom: 8px; }
+.skill-group-head { display: flex; align-items: baseline; gap: 8px; }
+.skill-group-head h3 { margin: 0; color: var(--muted); font-size: var(--fs-s); font-weight: 600; }
+.skill-group-head .muted { font-size: var(--fs-s); }
+.skill-list { margin: 0; padding: 0; list-style: none; }
+.skill .setting-title { overflow-wrap: anywhere; }
+.skill + .skill { border-top: 1px solid var(--hairline); }
+.settings-body .skill .setting-row { padding-block: 10px; }
+.skill-steps { color: var(--text-2); }
+.skill-body {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  font-size: var(--fs-s);
+  line-height: 1.5;
+}
+.skill-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 8px; }
+.skill-where { margin-right: auto; }

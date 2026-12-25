@@ -1,0 +1,366 @@
+// The transcript's one view state (src/lib/viewState.ts) in a real turn: a reader away from the end
+// always has the way back, a reply's opening is held however the reply arrives, and nothing moves
+// under a finger. Desktop, phone and folded phone.
+import { check, device, finish, mock, run, signIn, sleep, wsClient } from './cdp.mjs';
+
+const T = '.pane.focused .transcript';
+const t = `document.querySelector('${T}')`;
+const gap = `(${t}.scrollHeight - ${t}.clientHeight - ${t}.scrollTop)`;
+// Every way back the pane offers, whatever it is called.
+const ways = `document.querySelectorAll('.pane.focused :is(.activity-jump, .jump-latest)').length`;
+const frame = p => p.eval('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+const para = i => `Paragraph ${i}. The parts list has all the repairs in order. ` + 'The larger drawings are kept in a separate chapter. '.repeat(6) + '\n\n';
+const long = Array.from({ length: 36 }, (_, i) => para(i)).join('');
+const wall = async (phase, opts = {}) => mock('/__mock/live-wall', { phase, ...opts });
+// The reply's first paragraph, against the view: where its opening is for the reader.
+const opening = p => p.eval(`(() => {
+  const el = ${t}, view = el.getBoundingClientRect();
+  const first = [...el.querySelectorAll('.transcript-inner > .item > .msg-assistant')].at(-1)?.querySelector('p');
+  if (!first) return null;
+  const r = first.getBoundingClientRect();
+  return { top: r.top - view.top, pixel: 1 / devicePixelRatio, height: el.clientHeight, text: first.textContent.slice(0, 12), gap: ${gap}, ways: ${ways} };
+})()`);
+
+// Held at the top of the view: the page scrolls to the whole pixel above it, which lands on one of the screen's.
+const atTop = o => o.top >= -1 && o.top < 1 + o.pixel;
+// The same paragraph inside the same answer row, not just the same words on a new page.
+const remember = p => p.eval(`(() => {
+  const row = ${t}.querySelector('.work-stream'), answer = row.querySelector('.msg-assistant'), first = answer.querySelector('p');
+  window.sameReply = () => row.isConnected && answer.parentElement === row && answer.contains(first);
+})()`);
+async function open(p, id, opts = {}) {
+  const seeded = await wall('seed', { id, steps: 6, notes: 0, history: 20, ...opts });
+  await p.eval(`__mod('lib/workspace.ts').then(m => m.openSession('${seeded.id}', { pane: m.workspace.focused() }))`);
+  await p.waitFor(`${t} && document.querySelector('.pane.focused .send-btn.stop') && document.querySelector('${T} .turn-fold-now')`);
+  await p.eval('document.fonts.ready');
+  await sleep(400);
+  await p.waitFor(`${gap} <= 1`);
+}
+/** What the view shows under the last row: room for what comes, nothing to go back to. */
+const foot = `Math.round(${t}.getBoundingClientRect().bottom - ${t}.querySelector('.transcript-end').getBoundingClientRect().top)`;
+const point = p => p.eval(`(() => { const b = ${t}.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`);
+
+run(async () => {
+  const ws = await wsClient('View state fixture');
+  for (const [name, w, h, mobile] of [['desktop', 1440, 900, false], ['phone', 412, 915, true], ['cover', 344, 882, true]]) {
+    if (process.env.ONLY && !name.includes(process.env.ONLY)) continue;
+    await mock('/__mock/reset'); await mock('/__mock/mosaics/reset');
+    const p = await device();
+    try {
+      await p.viewport(w, h, mobile, mobile ? 2.625 : 1);
+      await signIn(p, `View state ${name}`);
+
+      // 1. Away from the end while the agent works, with the turn's line still on screen.
+      await open(p, `ses_state_${name}_way`, { notes: 1 });
+      const at = await point(p);
+      // Where the turn's line is, against the view as it was before anything was offered (the way back takes the view's last 44 px).
+      const line = `(() => { const l = document.querySelector('${T} .turn-fold-now')?.getBoundingClientRect(), v = ${t}.parentElement.getBoundingClientRect(); return !!l && l.bottom > v.top && l.top < v.bottom; })()`;
+      const start = await p.eval(`${t}.scrollTop`), free = await p.eval(foot);
+      await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY: -60 - free });
+      await sleep(400);
+      const moved = start - await p.eval(`${t}.scrollTop`);
+      check(moved > free + 40 && moved < free + 100 && await p.eval(line), `${name}: scrolled up a little (${moved} px), the running turn's line is still where the view was`, { moved, gap: await p.eval(gap) });
+      check(await p.eval(ways) === 1, `${name}: away from the end while the agent works, there is one way back`, await p.eval(ways));
+      await wall('step', { n: 2 });
+      await sleep(300);
+      check(await p.eval(ways) === 1, `${name}: …still there as the work goes on`, await p.eval(ways));
+      // The reply starts, as long as the note whose place it takes, with a last line that the next piece will not wrap.
+      await wall('answer', { text: 'One.\n\nTwo.\n\nThree.\n\nFour.\n\nThe first check is done' });
+      await p.waitFor(`${t}.textContent.includes('The first check is done')`);
+      await sleep(300);
+      check(await p.eval(ways) === 1, `${name}: …and when the reply starts`, await p.eval(ways));
+      // What is written below the reader's place cannot move it: nothing measures the view for it.
+      await p.eval(`(() => { const el = ${t}; window.__measured = 0; el.getBoundingClientRect = function () { window.__measured++; return Element.prototype.getBoundingClientRect.call(this); }; })()`);
+      const before = await p.eval(`${t}.scrollHeight`);
+      await wall('answer', { text: ' and so is the second' });
+      await p.waitFor(`${t}.textContent.includes('and so is the second')`);
+      await frame(p);
+      const measured = await p.eval(`(() => { const n = window.__measured; delete ${t}.getBoundingClientRect; return n; })()`);
+      check(await p.eval(`${t}.scrollHeight`) === before && measured === 0, `${name}: text written below a detached reader's place, at the same height, measures nothing (${measured})`, { before, measured });
+      // Several DOM updates in one frame reach the reading point, unlike the text below it.
+      // Even if their combined height changes, only measure once, before paint.
+      const cost = await p.eval(`new Promise(resolve => requestAnimationFrame(async () => {
+        const el = ${t}, inner = el.querySelector('.transcript-inner');
+        const pad = parseFloat(getComputedStyle(inner).paddingTop), before = el.scrollTop;
+        let reads = 0;
+        el.getBoundingClientRect = function () { reads++; return Element.prototype.getBoundingClientRect.call(this); };
+        for (const n of [4, 8, 12, 16]) {
+          inner.style.paddingTop = (pad + n) + 'px';
+          await Promise.resolve();
+        }
+        requestAnimationFrame(() => {
+          delete el.getBoundingClientRect;
+          resolve({ reads, moved: el.scrollTop - before });
+        });
+      }))`);
+      check(cost.reads <= 1 && Math.abs(cost.moved - 16) <= 1,
+        `${name}: changes above the reader in a single frame measure once and keep the reading point`, cost);
+      const top = await p.eval(`${t}.scrollTop`);
+      await p.click('.pane.focused :is(.activity-jump, .jump-latest)');
+      await p.waitFor(`${gap} <= 1`);
+      await sleep(200);
+      // On a small screen what is being read can already share the view with the end: never back up, and the last line is in view.
+      const last = await p.eval(`(() => { const row = [...${t}.querySelectorAll('.work-stream p, .msg-assistant p')].at(-1).getBoundingClientRect(), v = ${t}.getBoundingClientRect(); return { top: ${t}.scrollTop, seen: row.top >= v.top && row.bottom <= v.bottom }; })()`);
+      check(await p.eval(ways) === 0 && last.top >= top - 1 && last.seen, `${name}: the way back goes to the end and is gone once there`, { ways: await p.eval(ways), top, last });
+
+      await wall('finish');
+      await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);
+
+      // A few words take the place of a long note: the end comes into view by itself, and there is no way back to offer.
+      // Once the answer runs out of the view there is, and what is being read has not moved for any of it.
+      // (On a wide screen the longest note is two lines.)
+      if (mobile) {
+        await open(p, `ses_state_${name}_short`);
+        // (Wide file names wrap to many lines, and are a brief note all the same.)
+        await wall('say', { text: `I’ll check ${[1, 2, 3, 4].map(i => 'MW'.repeat(17) + i).join(' ')}.` });
+        await p.waitFor(`document.querySelector('${T} .work-note:not([hidden])')?.textContent.includes('MW4')`);
+        await sleep(400);
+        await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY: -40 - await p.eval(foot) });
+        await sleep(400);
+        const read = `document.querySelector('${T} .turn-fold.live .work-head').getBoundingClientRect().top`, stood = await p.eval(read), offers = [await p.eval(ways)];
+        for (const text of ['Done.', '\n\n' + long]) {
+          await wall('answer', { text });
+          await p.waitFor(`${t}.textContent.includes(${JSON.stringify(text.slice(-40).trim())})`);
+          await sleep(300);
+          offers.push(await p.eval(ways));
+        }
+        const stays = await p.eval(read);
+        check(offers.join() === '1,0,1' && Math.abs(stays - stood) <= 1, `${name}: the way back is there exactly while something is out of view below, and nothing moves for the reader`, { offers, stood, stays });
+        await wall('finish');
+        await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);
+      }
+
+      // A note stands where the answer will. One that was there when the chat was opened, or when the reader came back to
+      // the end, is no part of the answer: that stops at its own first line all the same.
+      for (const came of ['opened', 'back']) {
+        await open(p, `ses_state_${name}_${came}`, { notes: 1 });
+        check(await p.eval(`!!document.querySelector('${T} .work-note:not([hidden])')`), `${name}: (a note is on the page)`);
+        if (came === 'back') {
+          await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY: -600 });
+          await p.waitFor(`document.querySelector('.pane.focused .jump-latest')`);
+          await sleep(300);
+          await p.click('.pane.focused .jump-latest');
+          await p.waitFor(`${gap} <= 1 && !document.querySelector('.pane.focused .jump-latest')`);
+          await sleep(300);
+        }
+        await wall('answer', { text: para(0) });
+        await p.waitFor(`${t}.textContent.includes('Paragraph 0.')`);
+        await sleep(200);
+        await wall('answer', { text: long.slice(para(0).length) });
+        await p.waitFor(`${t}.textContent.includes('Paragraph 35.')`);
+        await sleep(500);
+        const stops = await opening(p);
+        check(stops?.text.startsWith('Paragraph 0') && atTop(stops) && stops.gap > 100 && stops.ways === 1,
+          `${name}: ${came === 'opened' ? 'opened while the agent works' : 'after looking further up and coming back'}, a long answer stops at its first line`, stops);
+        await wall('finish');
+        await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);
+      }
+
+      // 2. A reply committed in one piece (nothing was streamed): its opening is held like any other.
+      await open(p, `ses_state_${name}_direct`);
+      await wall('finish', { text: long });
+      await p.waitFor(`${t}.textContent.includes('Paragraph 35.')`);
+      await sleep(700);
+      const direct = await opening(p);
+      check(!!direct && direct.text.startsWith('Paragraph 0') && direct.top >= 0 && direct.top <= direct.height - 100,
+        `${name}: a reply committed in one piece keeps its opening in view (${direct && Math.round(direct.top)} of ${direct?.height})`, direct);
+      check(!!direct && direct.gap > 100 && direct.ways === 1, `${name}: …with the way to its end`, direct);
+      // If the reply loses its row box at commit, its text is still here to read.
+      // A marker at the bottom of the page cannot stand in for that reading point.
+      const directRow = `[...${t}.querySelectorAll('.transcript-inner > .item > .msg-assistant')].at(-1).parentElement`;
+      await p.eval(`${directRow}.style.display = 'contents'`);
+      await frame(p);
+      const unboxed = await opening(p);
+      await p.eval(`${directRow}.firstElementChild.style.paddingBottom = '220px'`);
+      await frame(p);
+      const more = await opening(p);
+      check(more?.ways === 1 && more.gap > unboxed.gap + 210 && Math.abs(more.top - unboxed.top) <= 1,
+        `${name}: losing the reply row's box never anchors the reader to a growing end marker`, { unboxed, more });
+      await p.click('.pane.focused :is(.activity-jump, .jump-latest)').catch(() => {});
+
+      // 3. Steps opened above a short reply: each stays where it was pressed, and so does the page from then on.
+      // The reply moves down for them and goes on there, with the way back to its end.
+      // (A turn's own line opened there is read from its place: tests/e2e/follow.mjs.)
+      await open(p, `ses_state_${name}_open`, { steps: 16, notes: 6 });
+      await wall('finish', { text: 'Two repairs are really missing, both in part 10.' });
+      await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop') && document.querySelector('${T} .turn-fold-head:not([hidden])')`);
+      await sleep(300);
+      const sid = `ses_state_${name}_open`;
+      // The turn before it stands open, with the end of the page in view.
+      await p.eval(`[...${t}.querySelectorAll('.turn-fold:not(.live) .work-head:not([hidden])')].at(-1).click()`);
+      await p.waitFor(`${t}.querySelectorAll('.work-step .tool-head').length > 3`);
+      await sleep(300);
+      if (await p.eval(ways)) await p.click('.pane.focused .jump-latest');
+      await p.waitFor(`${gap} <= 1 && !${ways}`);
+      // The next turn's reply, piece by piece.
+      const delta = async (text, end) => {
+        const r = await ws.rpc('mock_stream_delta', { session_id: sid, ...(text ? { text } : {}), ...(end ? { finish: true } : {}) });
+        if (r.error) throw new Error(JSON.stringify(r.error));
+      };
+      await delta('The second pass is short.\n\nHere are the results.\n\n');
+      await p.waitFor(`document.querySelector('${T} .work-stream')`);
+      await sleep(700);
+      const room = await opening(p);
+      check(room?.text === 'The second p' && room.top >= 0 && room.top < room.height && room.ways === 0 && room.gap <= 1, `${name}: a short reply is held in its room at the end`, room);
+      await remember(p);
+      // Steps of the turn before it, opened: more than the room has left.
+      const grown = await p.eval(`(async () => {
+        const el = ${t}, before = el.scrollHeight;
+        const at = step => step.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        window.pressed = { steps: [], now: () => Math.abs(at(pressed.last) - pressed.y), look: () => ({ y: pressed.y, h: pressed.last.offsetHeight, now: at(pressed.last), under: el.getBoundingClientRect().bottom - pressed.last.getBoundingClientRect().bottom }) };
+        for (const step of [...el.querySelectorAll('.work-step .tool-head')].slice(-3)) {
+          Object.assign(pressed, { last: step, y: at(step) });
+          step.click();
+          await new Promise(r => setTimeout(r, 300)); // giving way takes it 180 ms
+          pressed.steps.push(pressed.look());
+        }
+        return el.scrollHeight - before;
+      })()`);
+      await sleep(300);
+      const opened = await opening(p), pressed = await p.eval('[...pressed.steps, pressed.look()]');
+      // Where it came to rest: from here on nothing may move it.
+      await p.eval('pressed.y += pressed.last.getBoundingClientRect().top - document.querySelector(".pane.focused .transcript").getBoundingClientRect().top - pressed.y');
+      check(grown > 100, `${name}: steps above it were opened and take their room (${grown} px)`, { grown, opened });
+      // It gives way for one reason only, and only that far: less than a few lines of what it opened would be in view (116 px over the way back, which stands over the line's place on a phone).
+      // (Pressed from here while it is above the view, as with the keyboard, it comes to its top.)
+      const way = await p.eval(`44 + (parseFloat(getComputedStyle(${t}).getPropertyValue('--status')) || 0)`);
+      const held = s => Math.abs(s.now - s.y) <= 1 || s.under <= 116 + way + 8 + 1 || (s.y + s.h <= 0 && Math.abs(s.now - 16) <= 1);
+      check(pressed.every(held) && opened?.ways === 1 && opened.gap > 1, `${name}: …each where it was pressed, with the way back to the reply (${pressed.map(s => [s.y, s.now].map(Math.round).join(' → ')).join(', ')} px)`, { pressed, opened });
+      await delta(long);
+      await p.waitFor(`${t}.textContent.includes('Paragraph 35.')`);
+      await sleep(300);
+      const went = await opening(p);
+      const stayed = async o => o?.text === room.text && o.ways === 1 && o.gap > 100 && await p.eval('sameReply() && pressed.now() <= 1');
+      check(await stayed(went), `${name}: …and stay there while the reply grows long under them`, { went, moved: await p.eval('pressed.now()') });
+      await delta('', true);
+      await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);
+      await frame(p);
+      const ended = await opening(p);
+      check(await stayed(ended), `${name}: …and when it has ended`, { ended, moved: await p.eval('pressed.now()') });
+      await p.click('.pane.focused .jump-latest');
+      await p.waitFor(`${gap} <= 1 && !${ways}`);
+
+      // Plain replies have no work line above them. They still have a first line to read,
+      // including when the answer lands in a single burst and is then committed.
+      await delta(long);
+      await p.waitFor(`document.querySelector('${T} .work-stream')?.textContent.includes('Paragraph 35.')`);
+      await sleep(500);
+      const plain = await opening(p);
+      await remember(p);
+      check(plain?.ways === 1 && plain.top >= 0 && plain.top <= plain.height - 100 && plain.gap > 100,
+        `${name}: a plain reply without earlier work holds its first paragraph`, plain);
+      await delta('', true);
+      await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);
+      await frame(p);
+      const saved = await opening(p);
+      check(saved?.ways === 1 && Math.abs(saved.top - plain.top) < 1 && await p.eval('sameReply()'),
+        `${name}: committing the plain reply keeps its opening and the way back`, { plain, saved });
+
+      // The same handoff while still following. A full history page must not lose its first
+      // row when the answer or its controls become part of the saved turn.
+      for (const steps of [0, 1]) for (const thinking of ['', 'Compare the two totals.']) {
+        await open(p, `ses_state_${name}_plain_${steps}_${Number(!!thinking)}`, { steps });
+        await wall('answer', { text: 'The totals agree.\n\nBoth are 42.', thinking });
+        await p.waitFor(`document.querySelector('${T} .work-stream p')?.textContent === 'The totals agree.' && ${gap} <= 1`);
+        await frame(p);
+        await remember(p);
+        const before = await opening(p);
+        await wall('finish');
+        await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);
+        await frame(p);
+        const after = await opening(p), same = await p.eval('sameReply()');
+        check(same && before.ways === 0 && after?.ways === 0 && before.gap <= 1 && after.gap <= 1 &&
+          before.top >= 0 && before.top < before.height && Math.abs(after.top - before.top) < 1,
+          `${name}: following a plain reply with ${steps} action(s) and ${thinking ? 'some' : 'no'} reasoning keeps its opening at commit`, { before, after, same });
+      }
+
+      // What the agent says to a message sent into its work stands above the line of that turn, and has the same room: a
+      // long one stops at its first line, and nothing moves for the reader when it is part of the history.
+      const work = (await ws.rpc('mock_phone_lag', { chats: 1, calls: 6, helpers: 0 })).result.parents[0].id;
+      await p.eval(`__mod('lib/workspace.ts').then(m => m.openSession('${work}', { pane: m.workspace.focused() }))`);
+      await p.waitFor(`document.querySelector('${T} .turn-fold-head') && ${gap} <= 1`);
+      await sleep(400);
+      const say = async (opts) => { const r = await ws.rpc('mock_stream_delta', { session_id: work, prompt: 'When is it done?', ...opts }); if (r.error) throw new Error(JSON.stringify(r.error)); };
+      await say({ text: para(0) });
+      await p.waitFor(`document.querySelector('${T} .work-stream') && document.querySelector('${T} .turn-fold.live')`);
+      await sleep(700);
+      const above = await p.eval(`!!(document.querySelector('${T} .work-stream').compareDocumentPosition(document.querySelector('${T} .item-fold:has(.turn-fold.live)')) & Node.DOCUMENT_POSITION_FOLLOWING)`);
+      const begins = await opening(p);
+      check(above && begins?.top >= 0 && begins.ways === 0 && begins.gap <= 1, `${name}: an answer in passing begins above its turn's line, in view`, { above, begins });
+      await say({ text: long.slice(para(0).length) });
+      await p.waitFor(`${t}.textContent.includes('Paragraph 35.')`);
+      await sleep(500);
+      const passing = await opening(p);
+      check(passing?.text.startsWith('Paragraph 0') && atTop(passing) && passing.gap > 100 && passing.ways === 1, `${name}: …and a long one stops at its first line, with the way to its end`, passing);
+      await remember(p);
+      await say({ finish: true });
+      await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);
+      await sleep(300);
+      const passed = await opening(p);
+      check(passed?.ways === 1 && Math.abs(passed.top - passing.top) < 1 && await p.eval('sameReply()'), `${name}: …and keeps it once the agent is done`, { passing, passed });
+
+      if (mobile) {
+        // 4. A fast reply that begins and ends under a resting finger.
+        for (const steps of [6, 0]) {
+          await open(p, `ses_state_${name}_finger_${steps}`, { steps });
+          const f = await point(p);
+          await p.eval(`(() => {
+            const el = ${t}, start = el.scrollTop;
+            const mark = [...el.querySelectorAll('.msg-assistant p')].findLast(n => n.getBoundingClientRect().top < ${f.y});
+            const y = mark.getBoundingClientRect().top;
+            const trace = window.rest = { samples: 0, drift: 0, moves: [] };
+            function sample() {
+              if (trace.done) return;
+              trace.samples++;
+              const top = el.scrollTop - start, shift = mark.isConnected ? mark.getBoundingClientRect().top - y : Infinity;
+              if (Math.max(Math.abs(top), Math.abs(shift)) > trace.drift) trace.moves.push({ top, shift, live: !!el.querySelector('.work-stream'), box: el.clientHeight });
+              trace.drift = Math.max(trace.drift, Math.abs(top), Math.abs(shift));
+              requestAnimationFrame(sample);
+            }
+            el.addEventListener('touchend', () => { trace.done = true; }, { once: true, capture: true });
+            el.addEventListener('touchstart', sample, { once: true, capture: true });
+          })()`);
+          await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [f] });
+          await wall('answer', { text: long });
+          await p.waitFor(`${t}.querySelector('.work-stream')?.textContent.includes('Paragraph 35.')`);
+          await remember(p);
+          await wall('finish');
+          await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);
+          await sleep(200);
+          await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          await sleep(700);
+          const lifted = await opening(p), rest = await p.eval('rest');
+          check(rest.done && rest.samples > 2 && rest.drift <= 1, `${name}: nothing moves under a finger through idle with ${steps} actions`, rest);
+          check(lifted?.text.startsWith('Paragraph 0') && atTop(lifted) && await p.eval('sameReply()'),
+            `${name}: a reply that ended under a finger with ${steps} actions keeps its opening on lift`, lifted);
+          check(!!lifted && lifted.gap > 100 && lifted.ways === 1, `${name}: …with the way to its end`, lifted);
+          if (lifted?.ways) await p.click('.pane.focused .jump-latest');
+        }
+
+        // 5. The view changes size (the composer grows) while a finger rests on a reply being held.
+        await open(p, `ses_state_${name}_resize`);
+        await wall('answer', { text: 'Two repairs are really missing, both in part 10. ' });
+        await p.waitFor(`document.querySelector('${T} .work-stream')`);
+        await sleep(700);
+        const held = await opening(p);
+        // Rest on the reply. With room for ten lines the middle of a folded
+        // phone can hit the disclosure above it and a lift opens the plan.
+        const g = await p.eval(`(() => { const b = ${t}.querySelector('.work-stream p').getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`);
+        await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [g] });
+        await p.eval(`(() => { const a = document.querySelector('.pane.focused .composer textarea'); a.value = 'One\\ntwo\\nthree\\nfour\\nfive\\nsix'; a.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+        await frame(p);
+        await sleep(150);
+        await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await sleep(600);
+        const after = await opening(p);
+        check(!!held && !!after && after.height < held.height - 20, `${name}: the composer grew under the finger and the view is shorter (${held?.height} to ${after?.height})`, { held, after });
+        check(!!held && !!after && Math.abs(after.top - held.top) <= 1 && after.ways === 0 && after.gap <= 1,
+          `${name}: …the short reply's first line stays where it was, still held with nothing to go back to (moved ${after && held && (after.top - held.top).toFixed(1)}px)`, { held, after });
+        await wall('finish');
+      }
+      check(!p.errors.length, `${name}: no page errors`, p.errors);
+    } finally { await p.close(); }
+  }
+  ws.close();
+  finish();
+});

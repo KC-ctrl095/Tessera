@@ -1,0 +1,19 @@
+/* The notes list's tools and groups, in the sidebar's
+   language: quiet text buttons, faint help lines, groups headed by a spaced inscription. */
+.notes-list .sb-search { margin: 2px 0 4px; }
+.nl-back { display: flex; align-items: center; gap: 2px; min-height: 30px; margin-left: -4px; padding: 0 8px 0 0; border-radius: var(--r); font-size: var(--fs-s); color: var(--muted); }
+.nl-back:hover { color: var(--text); }
+.nrow-kept { display: inline-flex; flex: none; align-self: center; color: var(--faint); }
+.note-restore { min-height: 44px; padding: 0 10px; border-radius: var(--r); color: var(--text-2); font-size: var(--fs-s); font-weight: 500; }
+.note-restore:hover { background: var(--hover); color: var(--text); }
+.note-tidy-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 6px 16px 16px; }
+.note-agent-group summary { display: flex; align-items: center; min-height: 30px; padding: 0 8px; margin: 4px 0 0; border-radius: var(--r); cursor: pointer; overflow-wrap: anywhere; font-family: var(--display); font-size: var(--fs-xs);color: var(--faint); }
+.note-agent-group summary:hover { background: var(--hover); color: var(--text-2); }
+.note-agent-group summary span { margin-left: 8px; font-family: var(--font); letter-spacing: 0; color: var(--faint); font-variant-numeric: tabular-nums; }
+/* A chat's notes inside the group: its name in plain words. */
+.note-agent-group details summary { margin: 0; font-family: var(--font); font-size: var(--fs-s); letter-spacing: 0; text-transform: none; color: var(--muted); }
+.note-tidy { overflow-y: auto; }
+.note-tidy > p { margin: 10px 16px; overflow-wrap: anywhere; color: var(--text-2); font-size: var(--fs-m); line-height: 1.5; }
+@media (pointer: coarse) {
+  .note-agent-group summary, .nl-back { min-height: 44px; }
+}

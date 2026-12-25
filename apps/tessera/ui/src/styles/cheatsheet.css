@@ -1,0 +1,85 @@
+/* The list of shortcuts (Cheatsheet.tsx), loaded with it: two halves, in each one edge for the keys and one for what
+   they do. */
+.cheatsheet.modal-lg {
+  height: auto;
+  max-height: 100%;
+}
+.cheat-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 44px;
+  align-content: start;
+}
+.cheat-group h3 {
+  margin: 20px 0 6px;
+  font-size: var(--fs-s);
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--text);
+}
+.cheat-group:first-child h3 {
+  margin-top: 0;
+}
+.cheat-group dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 11.5rem minmax(0, 1fr);
+  gap: 7px 16px;
+  align-items: baseline;
+}
+.cheat-group dt {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  font-size: var(--fs-s);
+  color: var(--text);
+}
+.cheat-group kbd {
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  font-size: var(--fs-xs);
+  color: var(--text);
+}
+/* A touch screen has no hints for keys, but here one with a keyboard asked for them. */
+[data-touch] .cheat-group kbd {
+  display: inline-flex !important;
+}
+.cheat-or {
+  padding: 0 4px;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.cheat-group dd {
+  margin: 0;
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.cheat-group p {
+  margin: 8px 0 0;
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  color: var(--text-2);
+}
+@media (max-width: 860px) {
+  .cheat-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cheat-group:first-child h3 {
+    margin-top: 20px;
+  }
+  .cheat-body > :first-child > .cheat-group:first-child h3 {
+    margin-top: 0;
+  }
+}
+@media (max-width: 480px) {
+  /* The keys, and under them what they do. */
+  .cheat-group dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+  .cheat-group dd {
+    margin-bottom: 8px;
+  }
+}
