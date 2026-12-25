@@ -201,9 +201,20 @@ struct Stand {
     build: Vec<u8>,
     breaks: Mutex<usize>,
     ranges: AtomicUsize,
+    /// Asked for what is new, it says no so often first.
+    busy: Mutex<usize>,
 }
 
 async fn serve(State(s): State<Arc<Stand>>, At(path): At<String>, headers: HeaderMap) -> Response {
+    let busy = {
+        let mut busy = s.busy.lock().unwrap();
+        let now = *busy > 0 && path == "latest.json";
+        *busy -= usize::from(now);
+        now
+    };
+    if busy {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     match path.as_str() {
         "latest.json" => s.manifest.clone().into_response(),
         "latest.json.sig" => s.signature.clone().into_response(),
@@ -259,6 +270,7 @@ async fn stand(build: Vec<u8>, breaks: usize) -> (Source, Arc<Stand>) {
         build,
         breaks: Mutex::new(breaks),
         ranges: 0.into(),
+        busy: Mutex::new(0),
     });
     let app = Router::new()
         .route("/{*path}", axum::routing::get(serve))
@@ -318,6 +330,17 @@ async fn a_build_that_is_not_the_listed_one_is_thrown_away() {
         assert_eq!(got, Err(Problem::Damaged));
         assert!(!to.exists());
     }
+}
+
+#[tokio::test]
+async fn a_busy_server_is_asked_again_and_not_for_ever() {
+    let (source, stand) = stand(b"build".to_vec(), 0).await;
+    *stand.busy.lock().unwrap() = 3;
+    assert_eq!(latest(&source).await.unwrap().release.version, "0.3.0");
+    *stand.busy.lock().unwrap() = usize::MAX;
+    let started = std::time::Instant::now();
+    assert_eq!(latest(&source).await, Err(Problem::Refused(503)));
+    assert!(started.elapsed() < std::time::Duration::from_secs(12));
 }
 
 #[tokio::test]

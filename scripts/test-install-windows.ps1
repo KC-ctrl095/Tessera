@@ -6,7 +6,7 @@ $script = Join-Path $PSScriptRoot 'install.ps1'
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw "Installer has $($errors.Count) parse errors" }
-foreach ($name in 'Install-File', 'Test-StartupFromFolder', 'Get-StartupBind', 'Join-PathList', 'Test-Sum', 'Expand-Zip') {
+foreach ($name in 'Install-File', 'Test-StartupFromFolder', 'Get-StartupBind', 'Join-PathList', 'Test-Sum', 'Expand-Zip', 'Get-File') {
     $fn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
     if ($fn.Count -ne 1) { throw "Expected one $name" }
     . ([scriptblock]::Create($fn[0].Extent.Text))
@@ -46,6 +46,23 @@ Check ((Join-PathList "C:\x;$tools\;%A%" $tools) -ceq "C:\x;$tools\;%A%") 'Once 
 $env:TESSERA_TEST_AT = 'C:\Users\Ann'
 Check ((Join-PathList '%TESSERA_TEST_AT%\Programs\Tessera' $tools) -ceq '%TESSERA_TEST_AT%\Programs\Tessera') 'Written with a variable, it is the same folder'
 Remove-Item Env:TESSERA_TEST_AT
+# A download: a busy server is asked again, three times in all, and what isn't there once.
+function Get-Headers { @{} }
+function Start-Sleep { }
+function Invoke-WebRequest([switch]$UseBasicParsing, $Uri, $OutFile, $Headers, $UserAgent) {
+    $script:asked++
+    if (-not $script:says.Count) { return }
+    $no = New-Object Exception "error $($script:says[0])"
+    if ($script:says[0]) { $no | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = $script:says[0] }) }
+    $script:says = @($script:says | Select-Object -Skip 1)
+    throw $no
+}
+foreach ($case in @(@{ says = @(503, 0); asked = 3; ends = '' }, @{ says = @(503, 429, 502, 500); asked = 3; ends = 'error 502' }, @{ says = @(404); asked = 1; ends = 'error 404' })) {
+    $asked = 0; $says = $case.says; $ends = ''
+    try { Get-File 'https://example.org/a' 'a' } catch { $ends = $_.Exception.Message }
+    Check ($asked -eq $case.asked -and $ends -eq $case.ends) "A download with $($case.says -join ', '): asked $asked times, `"$ends`""
+}
+Remove-Item Function:Invoke-WebRequest, Function:Start-Sleep, Function:Get-Headers
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('tessera-installer-test-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp | Out-Null
 try {

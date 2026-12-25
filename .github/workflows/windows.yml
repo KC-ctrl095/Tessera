@@ -124,6 +124,11 @@ jobs:
         with:
           name: windows-files
           path: out
+      # Speech leaves 20 GB free for the person, and GitHub's Windows Server 2025 has hardly more. Nobody needs its Android here.
+      - name: Room on the disk
+        shell: bash
+        run: |
+          df -h /c | tail -1; rm -rf /c/Android || true; df -h /c | tail -1
       - name: The app's microphone and a spoken conversation
         shell: powershell
         run: ./scripts/test-windows.ps1 -Zip out/tessera-windows-x86_64.zip -Setup out/tessera-desktop-windows-x86_64-setup.exe -Parts setup, guard, speech -Out windows-test

@@ -78,7 +78,17 @@ function Get-Headers {
 }
 
 function Get-File([string]$Url, [string]$Path) {
-    Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Path -Headers (Get-Headers) -UserAgent 'tessera-installer'
+    for ($try = 1; ; $try++) {
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Path -Headers (Get-Headers) -UserAgent 'tessera-installer'
+            return
+        } catch {
+            # What isn't there doesn't come by asking again. A server that is busy, or a line that broke, does.
+            $status = [int]$_.Exception.Response.StatusCode
+            if ($try -ge 3 -or ($status -ge 400 -and $status -lt 500 -and $status -notin 408, 429)) { throw }
+            Start-Sleep -Seconds (2 * $try)
+        }
+    }
 }
 
 # owner/name and the API of the server behind a project page (GitHub, or a
@@ -89,6 +99,15 @@ function Get-LatestTag([string]$RepoUrl) {
     if ($parts.Count -lt 2) { throw "$RepoUrl isn't a project's page (https://host/owner/name)." }
     $owner = $parts[0]; $name = $parts[1]
     if ($u.Host -eq 'github.com') {
+        # The page itself names it. (The API answers 60 questions an hour, for everybody behind one address together.)
+        if (-not $Token) {
+            try {
+                $page = [Net.WebRequest]::Create("https://github.com/$owner/$name/releases/latest")
+                $page.AllowAutoRedirect = $false; $page.UserAgent = 'tessera-installer'; $page.Timeout = 15000
+                $answer = $page.GetResponse(); $to = [string]$answer.Headers['Location']; $answer.Close()
+                if ($to -match '/releases/tag/([^/?#]+)$') { return [Uri]::UnescapeDataString($matches[1]) }
+            } catch { }
+        }
         $api = "https://api.github.com/repos/$owner/$name/releases/latest"
     } else {
         $api = "$($u.GetLeftPart([UriPartial]::Authority))/api/v1/repos/$owner/$name/releases/latest"

@@ -39,12 +39,21 @@ pub async fn latest(source: &Source) -> Result<Signed, Problem> {
 }
 
 async fn text(http: &reqwest::Client, url: String, most: usize) -> Result<String, Problem> {
-    let mut reply = http.get(url).send().await.map_err(|_| Problem::Offline)?;
-    match reply.status().as_u16() {
-        200 => {}
-        404 => return Err(Problem::NothingPublished),
-        status => return Err(Problem::Refused(status)),
-    }
+    let mut wait = Duration::from_millis(500);
+    let mut reply = loop {
+        let reply = http.get(&url).send().await.map_err(|_| Problem::Offline)?;
+        match reply.status().as_u16() {
+            200 => break reply,
+            404 => return Err(Problem::NothingPublished),
+            // GitHub's nearest copy often says no the first time it is asked for
+            // a file it doesn't have yet.
+            408 | 429 | 500..=599 if wait < Duration::from_secs(5) => {
+                tokio::time::sleep(wait).await;
+                wait *= 2;
+            }
+            status => return Err(Problem::Refused(status)),
+        }
+    };
     let mut bytes = Vec::new();
     while let Some(piece) = reply.chunk().await.map_err(|_| Problem::Offline)? {
         if bytes.len() + piece.len() > most {

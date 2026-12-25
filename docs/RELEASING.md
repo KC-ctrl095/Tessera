@@ -13,7 +13,7 @@ This is the maintainer checklist, not installation instructions for users.
 
 ## The order of a release
 
-1. Raise the version, write what is new into [CHANGELOG.md](../CHANGELOG.md) and the short form into `.github/release-notes.md`, publish the source, push the tag `v<version>`. GitHub Actions builds every file and puts them on a **draft** of the release, which only the maintainers see. The Android app is built there without a signature.
+1. Raise the version, write what is new into [CHANGELOG.md](../CHANGELOG.md) and the short form into `.github/release-notes.md` (one line per paragraph: GitHub's page of a release keeps every line break), publish the source, push the tag `v<version>`. GitHub Actions builds every file and puts them on a **draft** of the release, which only the maintainers see. The Android app is built there without a signature.
 2. On the maintainer's own computer: `scripts/release-finish.py get` fetches the files, proves where each came from, signs the Android app and checks the whole. Test exactly these files (below).
 3. `release-finish.py put`, then `publish`: the release is public, new people install it. Nobody's Tessera knows of it yet.
 4. Announce it: `releases/latest.json` and its signature on the main branch. From then on every Tessera offers it.

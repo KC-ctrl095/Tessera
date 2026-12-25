@@ -676,15 +676,18 @@ pub fn spawn(start: Start) -> io::Result<Spawned> {
 mod tests {
     use super::*;
 
-    /// Types `line`, every two seconds again, until `answer` stands in what the
-    /// terminal shows.
+    /// Types `line`, and again after longer and longer, until `answer` stands in
+    /// what the terminal shows. (With every processor taken twice over,
+    /// PowerShell now and then needs two seconds for a single letter.)
     async fn says(pty: &Pty, line: &str, answer: &str) {
         let (mut output, mut buf) = (Vec::new(), [0; 4096]);
         let asked = async {
+            let mut wait = Duration::from_secs(2);
             loop {
                 pty.write_all(line.as_bytes()).await.unwrap();
-                let again = tokio::time::sleep(Duration::from_secs(2));
+                let again = tokio::time::sleep(wait);
                 tokio::pin!(again);
+                wait *= 3;
                 loop {
                     let n = tokio::select! {
                         n = pty.read(&mut buf) => n.unwrap(),
@@ -698,7 +701,7 @@ mod tests {
                 }
             }
         };
-        let done = tokio::time::timeout(Duration::from_secs(60), asked).await;
+        let done = tokio::time::timeout(Duration::from_secs(300), asked).await;
         let end = output.len().saturating_sub(600);
         let end = String::from_utf8_lossy(&output[end..]);
         assert!(done.is_ok(), "no {answer}, at the end: {end:?}");
@@ -706,7 +709,7 @@ mod tests {
 
     #[tokio::test]
     async fn conpty_unicode_resize_and_close() {
-        let _dog = crate::terminal::watchdog("Windows ConPTY smoke test", 150);
+        let _dog = crate::terminal::watchdog("Windows ConPTY smoke test", 620);
         let mut a = account().unwrap();
         let dir = tempfile::tempdir().unwrap();
         a.home = dir.path().to_owned();
@@ -736,17 +739,16 @@ mod tests {
         spawned.pty.resize(0, u16::MAX).unwrap();
         spawned.pty.resize(120, 30).unwrap();
         if !is_cmd {
-            let width = "'WIDE_' + $Host.UI.RawUI.WindowSize.Width\r\n";
-            says(&spawned.pty, width, "WIDE_120").await;
+            says(&spawned.pty, "'W'+[Console]::WindowWidth\r\n", "W120").await;
         }
         let letters = if is_cmd {
-            "echo TESSERA_^ユニコード\r\n"
+            "echo W^ユニコード\r\n"
         } else {
             // (No command: in this new home PowerShell would look through
             // every module of the computer for it, up to half a minute.)
-            "'TESSERA_' + 'ユニコード'\r\n"
+            "'W'+'ユニコード'\r\n"
         };
-        says(&spawned.pty, letters, "TESSERA_ユニコード").await;
+        says(&spawned.pty, letters, "Wユニコード").await;
         spawned.pty.close();
         tokio::time::timeout(Duration::from_secs(5), spawned.child.wait())
             .await
