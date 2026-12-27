@@ -1,0 +1,64 @@
+/* What another app shared, and the chats it can go into (ShareView.tsx), loaded with it. */
+/* Over everything the app was showing, also the picture viewer; not over the messages about it. */
+.modal-backdrop:has(.share-view) {
+  z-index: 105;
+}
+.share-view > .attachments {
+  flex: none;
+  margin: 0 0 12px;
+  padding: 0 20px;
+}
+/* The frame goes over the picture: under one that reaches the edge its line has gaps. */
+.share-view .attachment {
+  box-shadow: none;
+}
+.share-view .attachment::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.share-text {
+  flex: none;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  margin: 0 20px 14px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-m);
+  line-height: 1.5;
+  color: var(--text-2);
+}
+/* The search field and the rows look like the sidebar's, on the edge of the title above. */
+.share-view .sb-search {
+  margin: 0 12px 6px;
+}
+.share-chats {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 12px calc(12px + var(--safe-b));
+  outline: none;
+}
+.share-view .srow-main {
+  color: var(--text);
+}
+/* A finger's height apart: the wrong chat is a tap away otherwise. */
+@media (pointer: coarse) {
+  .share-chats {
+    --row-h: 44px;
+  }
+}
+@media (min-width: 701px) {
+  .share-view {
+    max-width: 480px;
+    height: min(680px, 100%);
+  }
+  .share-chats {
+    padding-bottom: 12px;
+  }
+}

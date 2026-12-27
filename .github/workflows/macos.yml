@@ -1,0 +1,143 @@
+# Tessera built and tried on GitHub's Macs, by hand (Actions, macOS, Run workflow) or by pushing a branch `macos/…`: the
+# install line, the first answer, `tessera serve`, the page in a browser, an update, what agents run. Nothing is
+# published here, and nothing secret is used: the key of the test's own releases is made during the run and thrown
+# away. docs/TESTING.md says what it shows and what it can't.
+name: macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or tag to try (empty: the one chosen above)"
+        required: false
+  push:
+    branches: ["macos/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event.inputs.ref || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  try:
+    name: Installed and used, ${{ matrix.asset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { asset: macos-aarch64, os: macos-latest }
+          - { asset: macos-x86_64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Interface for the browser
+        working-directory: apps/tessera/ui
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+      - name: This version and the next one
+        shell: bash
+        run: |
+          export TESSERA_WEB_APP="$GITHUB_WORKSPACE/apps/tessera/ui/dist"
+          built() { cargo build --release --locked -p tessera 2>&1 | tee build.log || { python3 scripts/ci-notes.py build.log; exit 1; }; tar -C target/release -czf "$1" tessera; }
+          mkdir -p out
+          built "out/tessera-${{ matrix.asset }}.tar.gz"
+          now=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          next=$(echo "$now" | awk -F. '{ print $1 "." $2 "." $3 + 1 }')
+          perl -pi -e "s/^version = \"\Q$now\E\"/version = \"$next\"/" Cargo.toml
+          cargo update --workspace
+          built out/next.tar.gz
+          git checkout -- Cargo.toml Cargo.lock
+      - name: Installed, used and updated
+        run: sh scripts/test-mac.sh out/test "out/tessera-${{ matrix.asset }}.tar.gz" out/next.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: seen-on-${{ matrix.asset }}
+          path: |
+            out/test/*.txt
+            out/test/*/shots
+          retention-days: 7
+          if-no-files-found: ignore
+
+  rust:
+    name: Rust tests on a Mac, ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      # (GitHub gives up on a Mac that isn't free within a quarter of an hour, and there are few.)
+      max-parallel: 1
+      matrix:
+        part: [what has to work, all of them]
+    runs-on: macos-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Updates, signing in, commands, how many run at once, winding down, the terminal
+        if: matrix.part == 'what has to work'
+        shell: bash
+        run: |
+          try() { cargo test --locked "$@" 2>&1 | tee part.log || { python3 scripts/ci-notes.py part.log; red=1; }; }
+          red=0; try -p tessera --test update --test login_chatgpt --test login_claude
+          for part in tools::bash budget winding selfupdate pty:: terminal::; do try -p tessera-core --lib -- "$part"; done
+          exit $red
+      - name: Dictation, with Homebrew's Whisper
+        if: always() && matrix.part == 'what has to work'
+        shell: bash
+        run: |
+          brew install --quiet whisper-cpp
+          cargo test --locked -p tessera-core --lib -- --ignored --nocapture a_mac_hears 2>&1 | tee part.log || { python3 scripts/ci-notes.py part.log; exit 1; }
+          echo "::notice title=dictation::$(grep -o 'heard: .*' part.log)"
+      # To know, never to block: most of the tests were written on Linux.
+      - name: All of them (for information)
+        if: matrix.part == 'all of them'
+        continue-on-error: true
+        timeout-minutes: 60
+        shell: bash
+        run: |
+          mkdir -p rust-test
+          all="--locked --workspace --exclude tessera-app --exclude tessera-background"
+          cargo test $all --no-run
+          # (One that waits for ever doesn't take the other results with it.)
+          cargo test $all --no-fail-fast > rust-test/all.txt 2>&1 &
+          for _ in $(seq 130); do sleep 12; kill -0 $! 2> /dev/null || break; done
+          kill $! 2> /dev/null || true
+          names() { sed 's/^test //; s/ \.\.\. FAILED$//; s/ has been running.*//; s/::/./g' | sort -u; }
+          grep -E '^test .* FAILED' rust-test/all.txt | names > rust-test/failed.txt || true
+          grep 'has been running for over' rust-test/all.txt | names > rust-test/long.txt || true
+          grep -E '^test result' rust-test/all.txt || true
+          echo "::notice title=all::$(grep -c '^test .* ok' rust-test/all.txt) pass here, $(wc -l < rust-test/failed.txt) fail: $(head -c 3000 rust-test/failed.txt | tr '\n' ' ')"
+          echo "::notice title=all, the rest::$(tail -c +3001 rust-test/failed.txt | head -c 3000 | tr '\n' ' ')"
+          echo "::notice title=all, slow::$(head -c 1500 rust-test/long.txt | tr '\n' ' ')"
+          python3 scripts/ci-notes.py --short rust-test/all.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && matrix.part == 'all of them'
+        with:
+          name: rust-tests-mac
+          path: rust-test
+          retention-days: 7
+          if-no-files-found: ignore

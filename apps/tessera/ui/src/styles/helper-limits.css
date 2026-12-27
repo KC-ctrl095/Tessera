@@ -1,0 +1,117 @@
+/* Helper limits: chat options (one summary line that opens in place) and Settings → Models. */
+/* In the menu: its words start where the words of the rows around it do. */
+.hl-sum .opt-line-label {
+  padding-left: 26px;
+}
+.hl-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 9px 4px 35px;
+}
+.hl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: var(--fs-s);
+  color: var(--text-2);
+}
+.hl-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.hl-label > span:first-child {
+  flex: none;
+  width: 76px;
+  font-weight: 560;
+}
+.hl-num.input {
+  flex: none;
+  width: 84px;
+  height: var(--ctl);
+  padding: 0 8px;
+  font-size: var(--fs-s);
+  font-variant-numeric: tabular-nums;
+}
+.hl-row.none .hl-num {
+  opacity: 0.45;
+}
+.hl-unit {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+.hl-none {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  min-height: 40px;
+  min-width: 44px;
+  padding: 0 4px;
+  color: var(--text-2);
+  font-size: var(--fs-s);
+  cursor: pointer;
+}
+.hl-none input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.hl-warn,
+.hl-note {
+  margin: 0;
+  font-size: var(--fs-s);
+  line-height: 1.35;
+  color: var(--muted);
+}
+.hl-warn {
+  color: var(--warn);
+}
+.hl-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 2px;
+}
+/* Settings → Models uses the same explicit number/no-limit choices. */
+.helpers-card .hl-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  margin-top: 10px;
+}
+.helpers-card .hl-label > span:first-child {
+  width: 150px;
+}
+.helpers-card .hl-acts {
+  justify-content: flex-start;
+}
+:root[data-touch] .hl-edit {
+  padding-left: 9px;
+}
+:root[data-touch] .tile-opts .hl-label > span:first-child {
+  width: 66px;
+}
+:root[data-touch] .helpers-card .hl-label > span:first-child {
+  width: 100px;
+}
+.hl-sum {
+  min-height: 40px;
+  min-width: 44px;
+}
+/* As high as the fields above them. */
+.tile-opts .hl-acts .btn {
+  min-height: var(--ctl);
+}
+/* Leave room for rounding down at fractional device scales. */
+:root[data-touch] .hl-num.input,
+:root[data-touch] .hl-none,
+:root[data-touch] .hl-sum,
+:root[data-touch] .hl-acts .btn {
+  min-height: 45px;
+}

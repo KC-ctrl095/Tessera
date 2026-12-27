@@ -1,0 +1,140 @@
+/* Shared settings decisions and intent search. Legacy rows keep their layout. */
+.setting-row[id]:focus-visible,
+[data-setting-anchor]:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: var(--r);
+}
+.setting-answer { color: var(--text-2); font-size: var(--fs-s); margin-top: 2px; }
+
+/* What unfolds says so after its words: ⌄, and ⌃ while it is open. */
+.unfold { flex: none; color: var(--muted); transition: transform var(--t) var(--ease); }
+[aria-expanded="true"] > .unfold, details[open] > summary > .icon.unfold { transform: rotate(180deg); }
+.setting-gap { word-spacing: 5px; }
+.setting-disclose {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-2);
+  font-size: var(--fs-s);
+  border-radius: var(--r-xs);
+}
+.setting-disclose:hover, .setting-disclose:focus-visible { color: var(--text); }
+/* A finger gets its 44 px from the lines around the word. */
+.setting-disclose::after { content: ""; position: absolute; inset: -4px; }
+/* Opens under the whole row, control and all, so neither moves. */
+.setting-details-body { order: 1; flex-basis: 100%; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.setting-row.col > .setting-details-body { order: 0; flex-basis: auto; }
+.setting-details-body > :first-child { margin-top: 0; }
+.setting-details-body > :last-child { margin-bottom: 0; }
+
+.setting-scope {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-s);
+  font-weight: 600;
+  line-height: 20px;
+}
+.setting-choices { margin: 4px 0 0; padding: 0; min-inline-size: 0; border: 0; }
+.setting-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  min-height: 44px;
+  padding: 11px 0;
+  cursor: pointer;
+}
+.setting-choice + .setting-choice { border-top: 1px solid var(--hairline); }
+.setting-choice:focus-within { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: var(--r); }
+/* The dot stands at its word, however many lines follow. */
+.setting-choice input { width: 14px; height: 14px; margin: calc((1.45 * 0.86rem - 14px) / 2) 0 0; accent-color: var(--accent); }
+.setting-choice input[aria-disabled="true"] { opacity: .65; }
+.setting-choice-label { display: block; font-size: var(--fs-s); line-height: 1.45; }
+.setting-choice .setting-help { display: block; margin: 0; }
+.setting-switch { display: inline-flex; align-items: center; gap: 8px; }
+/* With a mouse a switch, and the line that opens more, are as easy to hit as with a finger (touch.css) and look no bigger. */
+@media (pointer: fine) {
+  .setting-row .toggle::after { content: ""; position: absolute; inset: -12px -5px; }
+  .settings-body .advanced-block > .disclosure { position: relative; }
+  .settings-body .advanced-block > .disclosure::after { content: ""; position: absolute; inset: -6px 0; }
+}
+
+/* ── One pattern for every page ──────────────────────────────────────────
+   A heading over its card, closer to it than to the card before; in the card, rows with a title, at most one
+   grey line and the control at the right edge; buttons, fields and selects of one height; nothing under 12 px. */
+.settings-body { scrollbar-gutter: stable; }
+.setting-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.settings-body .stack > :is(.setting-scope, .setting-head) { margin: 10px 0 -8px; }
+.settings-body .stack > :is(.setting-scope, .setting-head):first-child { margin-top: 0; }
+.settings-body .stack > section.stack { margin-top: 10px; }
+.settings-body .sub { font-size: var(--fs-s); }
+.settings-body .setting-help { font-size: var(--fs-s); }
+/* What the whole app writes smaller is 12 px in here at the normal size; `:where` leaves a row's own size alone. */
+.settings-body :where(.small, .link-btn, .chip, .field-label, .field-help, .form-error, .sec-note, .conn-name, .conn-error) { font-size: var(--fs-s); }
+.settings-body :where(.tiny, .badge, .ctx-badge, .conn-sub, .ep-kind, .probe, .fp-label, kbd) { font-size: var(--fs-s); }
+.settings-body :is(.sec-sub .mono, .endpoint-list li, .notify-list .sub, .cf-steps, .cf-perms li, .cf-reassure, .cf-zone, .cf-progress-err, .link-input, .link-summary, .ls-urls li, .ls-line, .tunnel-line, .key-line, .web-facts, .web-url .mono, .web-steps, .zt-small, .nd-item :is(p, code), .nd-note, .pair-copy-link, .setup-cmd, .onb-howto) { font-size: var(--fs-s); }
+/* (The small button too: in here it stands beside fields.) */
+.settings-body :is(.btn, .input:not(textarea)) { height: var(--ctl); font-size: var(--fs-m); }
+.settings-body .btn { padding: 0 12px; border-radius: var(--r); }
+.settings-body .btn-ghost { padding: 0 10px; }
+.settings-body .segmented button { font-size: var(--fs-s); }
+.settings-body .disclosure { min-height: 32px; font-size: var(--fs-s); }
+.settings-body .setting-row:not(.col) > .input { width: auto; max-width: min(50%, 280px); }
+@media (max-width: 639px) { .settings-body .setting-row:not(.col) > .input { width: 100%; max-width: none; } }
+/* An icon before lines of text stands in the middle of the first one, whatever the size of the text. */
+.settings-body :is(.remote-status, .sec-note) > .icon { margin-top: max(0px, calc((1lh - 16px) / 2)); }
+/* What unfolds under the cards is more cards, not a box around them. */
+.settings-body .advanced { gap: 16px; padding: 0; border-radius: 0; background: none; box-shadow: none; }
+/* Three of a kind: side by side where they fit, one under the other on a phone, never a hole. */
+.settings-body .perm-grid.wide { display: flex; flex-wrap: wrap; width: 100%; }
+.settings-body .perm-grid.wide > .perm-card { flex: 1 1 9rem; }
+.settings-body .perm-grid.search-choice > .perm-card { flex-basis: 13.5rem; } /* longer names */
+.settings-body .perm-label { font-size: var(--fs-s); }
+.settings-body .perm-desc { font-size: var(--fs-s); }
+@media (max-width: 639px) {
+  .settings-body .perm-grid.wide > .perm-card { flex-basis: 100%; }
+  /* Three answers have a line of their own under the question, instead of squeezing it. */
+  .settings-body .setting-row:has(> .segmented > :nth-child(3)) > .setting-text { flex-basis: 100%; }
+  .settings-body .setting-row > .segmented:has(> :nth-child(3)) { width: 100%; }
+  .settings-body .setting-row > .segmented:has(> :nth-child(3)) > button { flex: 1 1 auto; justify-content: center; }
+}
+.settings-body .setting-fact { color: var(--muted); font-size: var(--fs-s); }
+.settings-body .warn-text { color: var(--warn); }
+[data-touch] .settings-body :is(.btn, .input:not(textarea)) { height: auto; min-height: 44px; }
+[data-touch] .settings-body .segmented button { min-height: 44px; }
+[data-touch] .settings-body .disclosure { min-height: 44px; }
+[data-touch] .setting-disclose::after { inset: -14px -10px; }
+
+.settings-query .settings-tab { min-height: 44px; }
+.settings-query .settings-intent {
+  align-items: flex-start;
+  justify-content: center;
+  flex-direction: column;
+  height: auto;
+  gap: 2px;
+  padding-block: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.settings-intent .setting-help { margin: 0; }
+.settings-kept { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; white-space: normal; }
+.settings-page { min-width: 0; }
+.settings-page[hidden] { display: none; }
+.settings-query-heading {
+  color: var(--muted);
+  font-size: var(--fs-s);
+  font-weight: 600;
+  margin: 12px 10px 4px;
+}
+.settings-query .settings-none { overflow-wrap: anywhere; }
+.settings-target-panel { display: grid; gap: 10px; }
+.settings-target-panel p { margin: 0; color: var(--muted); }
+.settings-target-panel .settings-intent { min-height: 44px; height: auto; white-space: normal; overflow-wrap: anywhere; }
+.settings-target-panel .settings-intent + .settings-intent { border-top: 1px solid var(--hairline); }
+.settings-target-panel .btn { justify-self: start; min-height: var(--ctl); height: auto; white-space: normal; }
+/* Beside the list of sections the arrow itself stands on the page's left edge, not the room around it. */
+@media (min-width: 640px) { .settings .settings-back { margin-left: calc(3px - var(--tap) / 2); } }
+
+.modal-backdrop:has(> .settings-behind-chat) { display: none; }

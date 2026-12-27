@@ -1,0 +1,284 @@
+/* Use the accent for primary actions, links, focus, carets, on switches, progress
+   and one current or selected mark. Keep grounds, tiles, bubbles, rows, cards,
+   headers, labels, ordinary borders and hover, selected and pressed fills neutral.
+   Status colours are for marks and words, never washes. Charts keep their data colours. */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --grout: #000000;
+  --stone: #0a0a0a;
+  --stone-focus: #0e0e0e;
+  --raised: #161616;
+  --figure-bg: #121212;
+  --overlay: #191919;
+  --hover: #222222;
+  --active: #2d2d2d;
+  --pressed: #353535;
+  /* Selected text is the one place a tint is right: a grey highlight hid among the
+     grey surfaces. Keep it see-through: WebKit (the desktop app) repaints an opaque
+     selection colour as a translucent one, and #464646 came out near-black on black. */
+  --selection: rgba(var(--accent-rgb), 0.4);
+  --sunken: #050505;
+
+  /* Ink */
+  --text: #ededed;
+  --text-2: #c4c4c4;
+  --muted: #b4b4b4;
+  --faint: #a0a0a0;
+
+  --hairline: rgba(255, 255, 255, 0.08);
+  --hairline-strong: rgba(255, 255, 255, 0.13);
+  --hairline-soft: rgba(255, 255, 255, 0.05);
+  --scrim: rgba(0, 0, 0, 0.66);
+  /* A switch that is off: a dim track and a knob that does not shout. */
+  --switch-off: #3a3a3a;
+  --switch-knob: #cfcfcf;
+
+  /* Materials */
+  --gold: #d4af5f;
+  --gold-ink: #1a1408;
+  --lapis: #8aaff5;
+  --verdigris: #5fb39e;
+  --terracotta: #ed8764;
+  --porphyry: #c48fac;
+  --porphyry-rgb: 196, 143, 172;
+
+  /* Stone tints for the mosaic motif */
+  --tess-0: #2b2b2b;
+  --tess-1: #353535;
+  --tess-2: #414141;
+  --tess-3: #262626;
+
+  /* Legacy aliases used across components */
+  --canvas: var(--grout);
+  --surface: var(--stone);
+  --bg: var(--grout);
+  --bg-sidebar: var(--grout);
+  --ws-bg: var(--grout);
+  --pane-bg: var(--stone);
+  --surface-1: var(--raised);
+  --surface-2: var(--overlay);
+  --surface-3: var(--hover);
+  --elev-4: var(--hover);
+  --input-bg: var(--sunken);
+  --code-bg: #0d0d0d;
+  --border: var(--hairline);
+  --border-strong: var(--hairline-strong);
+  --highlight: transparent;
+
+  /* Accent material (overridden at runtime from prefs) */
+  --accent: rgb(138, 175, 245);
+  --accent-rgb: 138, 175, 245;
+  --accent-text: rgb(150, 183, 246);
+  --accent-fg: #141414;
+  --accent-soft: rgba(255, 255, 255, 0.08);
+  --link-ink: color-mix(in srgb, var(--accent-text) 88%, var(--text));
+  --primary-hover: color-mix(in srgb, var(--accent) 88%, var(--text));
+  --accent-ring: rgba(var(--accent-rgb), 0.7);
+  /* Kept so older rules resolve; there are no gradients any more. */
+  --accent-2: var(--accent);
+  --accent-3: var(--accent);
+  --accent-grad: var(--accent);
+  --accent-grad-3: var(--accent);
+
+  /* Semantic */
+  --ok: var(--verdigris);
+  --ok-rgb: 95, 179, 158;
+  --warn: var(--terracotta);
+  --warn-rgb: 237, 135, 100;
+  --err: #f07c59;
+  --err-rgb: 240, 124, 89;
+  --yolo: var(--terracotta);
+  --yolo-rgb: 237, 135, 100;
+  --info: var(--lapis);
+
+  /* Elevation: surfaces separate by tone and hairlines, not shadows. One
+     small shadow is kept for things that float over tiles. */
+  --inner: 0 0 0 0 transparent;
+  --shadow-1: none;
+  --shadow-2: none;
+  --shadow-3: none;
+  --shadow-pop: 0 10px 24px -14px rgba(0, 0, 0, 0.75);
+  --shadow-soft: none;
+  --shadow-composer: none;
+
+  /* One tight corner for everything, half of it on what is smaller than 20 px. Never pills. */
+  --r: 4px;
+  --r-xs: 2px;
+
+  /* Spacing (4px grid) */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s8: 32px;
+
+  /* Type (see fonts.css) */
+  --font: "Hanken Grotesk", -apple-system, system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --display: var(--font);
+  --serif: var(--display);
+  --mono: "Atkinson Hyperlegible Mono", ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  --fs: 14px;
+  /* Small words: 13 px for names and choices, 12 for what explains them, 11 for marks. They grow with the text size and
+     never get smaller than can be read. */
+  --fs-m: max(12px, 0.9286rem);
+  --fs-s: max(12px, 0.8571rem);
+  --fs-xs: max(11px, 0.7857rem);
+  --reading: 1.055rem;
+  --prose: 48rem;
+
+  /* Motion: deliberate and short. Only transform and opacity ever animate. */
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 0.84, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.45, 0, 0.3, 1);
+  /* A gentle spring (about 2% overshoot) for things that rise into place. */
+  --spring: var(--ease-out);
+  --spring-soft: var(--spring);
+  --t-fast: 120ms;
+  --t: 160ms;
+  --t-slow: 220ms;
+  --ease-linear: linear;
+  /* Cycles run only while work is visible. Their cadence is not a UI transition. */
+  --t-scan: 2.2s;
+  --t-loading: 1.1s;
+  --t-spin: 0.8s;
+  --t-image-wait: 1.4s;
+  --t-clock: 1s;
+
+  /* Tiles */
+  --tile-gap: 6px;
+  --tile-r: var(--r);
+  --tile-border: 0px;
+  --tile-border-c: transparent;
+  --edge: 2px;
+  /* A drawn line's width (box-shadow hairlines): 1 px, made whole device pixels on screens that
+     scale by a fraction, such as 2.625 or 1.25 (lib/prefs.ts), so it never blurs at one edge. */
+  --hair: 1px;
+
+  --row-h: 30px;
+  /* A chat's row: its name, and a line about what the chat is doing, clearly closer to it than
+     to the next name. */
+  --chat-h: 40px;
+  --gap: 16px;
+  --msg-w: 72ch;
+  --head-h: 44px;
+  /* Buttons and the fields beside them are as high as each other, everywhere. */
+  --ctl: 32px;
+  --cell: 28px;
+  /* A button that is only a sign. Its middle stands 28 px from both edges of a page or a dialog, wherever it is. */
+  --tap: 30px;
+  --head-x: calc(28px - var(--tap) / 2);
+
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+
+  /* Syntax: warm, low-chroma inks */
+  --hl-kw: #cf9bb6;
+  --hl-str: #a9c48c;
+  --hl-num: #e0a070;
+  --hl-com: #9a9a9a;
+  --hl-fn: #8fb0e8;
+  --hl-type: #dcc07e;
+  --hl-attr: #7cc3b0;
+  --hl-var: #e6927a;
+  --hl-meta: #93b4c9;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --grout: #ebebeb;
+  --stone: #f7f7f7;
+  --stone-focus: #ffffff;
+  --raised: #ffffff;
+  --figure-bg: #fff;
+  --overlay: #ffffff;
+  --hover: #ededed;
+  --active: #e2e2e2;
+  --pressed: #d8d8d8;
+  --selection: rgba(var(--accent-rgb), 0.35);
+  --sunken: #f2f2f2;
+
+  --text: #171717;
+  --text-2: #454545;
+  --muted: #505050;
+  --faint: #575757;
+
+  --hairline: rgba(0, 0, 0, 0.09);
+  --hairline-strong: rgba(0, 0, 0, 0.15);
+  --hairline-soft: rgba(0, 0, 0, 0.05);
+  --scrim: rgba(0, 0, 0, 0.3);
+  --switch-off: #858585;
+  --switch-knob: #ffffff;
+
+  --gold: #8a6620;
+  --gold-ink: #ffffff;
+  --lapis: #335db1;
+  --verdigris: #256958;
+  --terracotta: #9c4023;
+  --porphyry: #794865;
+  --porphyry-rgb: 121, 72, 101;
+
+  --tess-0: #dedede;
+  --tess-1: #d3d3d3;
+  --tess-2: #c9c9c9;
+  --tess-3: #e7e7e7;
+
+  --accent-soft: rgba(0, 0, 0, 0.06);
+  --code-bg: #f2f2f2;
+
+  --ok-rgb: 37, 105, 88;
+  --warn-rgb: 156, 64, 35;
+  --err: #9c3c19;
+  --err-rgb: 156, 60, 25;
+  --yolo-rgb: 156, 64, 35;
+
+  --shadow-pop: 0 10px 24px -14px rgba(0, 0, 0, 0.35);
+
+  --hl-kw: #8a3f6b;
+  --hl-str: #4d6b2a;
+  --hl-num: #a3521f;
+  --hl-com: #6a6a6a;
+  --hl-fn: #2f5496;
+  --hl-type: #85611a;
+  --hl-attr: #1f6b5b;
+  --hl-var: #a8431f;
+  --hl-meta: #3a6580;
+}
+
+[data-density="compact"] {
+  --reading: 1rem;
+  --row-h: 22px;
+  --chat-h: 22px;
+  --gap: 8px;
+  --head-h: 40px;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --row-h: 40px;
+    --chat-h: 48px;
+    --head-h: 52px;
+    --ctl: 44px;
+    --cell: 44px;
+    --tap: 44px;
+  }
+}
+/* The two largest sizes of text (lib/prefs.ts) need taller rows. In px, the lists count with them. (A chat's own grows
+   with its name: layout.css, `data-tall-rows`.) */
+[data-large-text] { --row-h: 34px; }
+[data-large-text][data-density="compact"] { --row-h: 30px; --chat-h: 30px; }
+@media (pointer: coarse) {
+  [data-large-text], [data-large-text][data-density="compact"] { --row-h: 44px; }
+}
+
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    --spring: linear(0, 0.157, 0.438, 0.667 13.5%, 0.829, 0.936, 0.998 27.3%, 1.021 32%, 1.029 36.5%, 1.024 42%, 1.006 53%, 0.998 64%, 1);
+  }
+}

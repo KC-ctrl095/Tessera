@@ -1,0 +1,27 @@
+[package]
+name = "tessera-release"
+description = "Tessera's published releases: read, prove the signature, fetch and unpack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+# Where releases are published (a fork names its own in the workspace's Cargo.toml).
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+base64.workspace = true
+sha2.workspace = true
+url.workspace = true
+# All already in the tree: the signature (rustls builds ring), versions, .tar.gz.
+ring = "0.17"
+semver = "1"
+flate2 = "1"
+
+[dev-dependencies]
+tempfile = "3"
+axum.workspace = true
+futures.workspace = true

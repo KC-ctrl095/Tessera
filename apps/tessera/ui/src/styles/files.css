@@ -1,0 +1,354 @@
+/* The one card for whatever a chat hands over: a file (FileCard), a note (NoteCard), a scheduled task
+   (ScheduleCard), a whiteboard (BoardCards). What it is, its name, a line about it, what to do with it. It starts
+   on the text's edge and is as wide as its name asks for; what a picture or a video says under itself
+   (MediaLine) has the same letters and buttons. Then the web view's downloads bar, and the notification
+   settings that go with agents' messages. */
+
+.shared-file,
+.board-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: fit-content;
+  min-width: min(100%, 420px);
+  max-width: 100%;
+  min-height: 52px;
+  padding: 8px 8px 8px 10px;
+  border-radius: var(--r);
+  background: var(--stone);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+  text-align: left;
+  overflow: hidden;
+}
+.shared-file.compact {
+  min-height: 40px;
+  padding: 4px 6px 4px 8px;
+  width: 100%;
+}
+.shared-file.compact .media-word {
+  display: none;
+}
+.shared-file-icon,
+.board-card-art {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.shared-file.compact .shared-file-icon {
+  width: 28px;
+  height: 28px;
+}
+.shared-file.saved .shared-file-icon {
+  color: var(--ok);
+}
+.shared-file-text,
+.board-card-text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.shared-file-name,
+.board-card-title,
+.media-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-m);
+  font-weight: 560;
+  color: var(--text);
+}
+/* The line changes while it is saved: the card keeps the width its name gave it. */
+.shared-file-meta,
+.board-card-meta,
+.media-facts {
+  width: 0;
+  min-width: 100%;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.shared-file-meta.wrong,
+.media-facts.wrong {
+  white-space: normal;
+  color: var(--err);
+}
+:is(.shared-file-actions, .media-line) .btn,
+.board-card-open {
+  height: var(--ctl);
+  padding: 0 12px;
+}
+.shared-file.compact .btn {
+  height: 32px;
+}
+[data-touch] :is(.shared-file:not(.compact) .shared-file-actions, .media-line) .icon-btn {
+  height: 44px;
+}
+/* As high before its buttons are there. */
+[data-touch] .shared-file:not(.compact) {
+  min-height: 60px;
+}
+/* A folded phone: a long name goes on in a second line instead of being cut. */
+@container pane (max-width: 480px) {
+  .shared-file:not(.compact) .shared-file-name,
+  .board-card-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.3;
+  }
+}
+@container pane (max-width: 360px) {
+  .shared-file-actions .media-save {
+    width: 44px;
+    padding: 0;
+    justify-content: center;
+  }
+  .shared-file-actions .media-word {
+    display: none;
+  }
+}
+.shared-file-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.shared-file-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--accent);
+  width: 100%;
+  transform-origin: left;
+  transition: transform var(--t-fast) var(--ease-out);
+}
+.shared-file-x {
+  width: 26px;
+  height: 26px;
+}
+/* A shared picture or video keeps this place from before its bytes, or the part that draws it, are here. */
+.media-frame, .shared-media { --media-max: min(560px, 62vh); }
+.media-frame {
+  position: relative;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: var(--r);
+  background: var(--figure-bg);
+}
+/* Once it is seen, nothing is around it: a box beside a picture of another shape reads as part of it. */
+.media-frame.seen { background: none; }
+.media-slot { margin: 4px 0 2px; padding-bottom: 56px; }
+.media-slot.audio { height: 100px; }
+/* What a tool call hands over stands on its own in the transcript. */
+.tool-file,
+.item > .board-card {
+  margin: 4px 0;
+}
+
+/* The web view's downloads, between its bar and the page. */
+.wv-downloads {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--pane-bg);
+}
+
+/* The card's name opens the file (text: where Settings says; pictures: the viewer). */
+.shared-file-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: -4px 0 -4px -4px;
+  padding: 4px;
+  border-radius: var(--r);
+  text-align: left;
+  color: inherit;
+}
+.shared-file.compact .shared-file-main {
+  gap: 8px;
+}
+button.shared-file-main:hover {
+  background: var(--hover);
+}
+button.shared-file-main:hover .shared-file-name {
+  color: var(--text);
+}
+button.shared-file-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.shared-file-more {
+  width: 32px;
+  height: 32px;
+}
+.shared-file.compact .shared-file-more {
+  width: 26px;
+  height: 26px;
+}
+
+/* ── A file read in a tile (components/files/FileTile) ──────────────────── */
+.file-body {
+  display: flex;
+  flex-direction: column;
+  background: var(--pane-bg);
+}
+.file-error {
+  pointer-events: auto;
+  padding: 0 24px;
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+.file-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+/* A Markdown file drawn as a page. */
+.file-md {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px clamp(14px, 4%, 32px) 32px;
+}
+.file-md .md {
+  max-width: 76ch;
+}
+
+/* A .csv as its table: names stay on top, a wide one scrolls sideways, numbers stand on the right. */
+.file-table { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; outline: none; padding-bottom: 16px; }
+.file-table:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.file-table > p { margin: 16px; }
+.file-table table { min-width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--fs-m); line-height: 1.45; }
+.file-table :is(th, td) { max-width: 300px; padding: 7px 12px; border-bottom: 1px solid var(--hairline-soft); text-align: left; vertical-align: top; white-space: pre-line; overflow-wrap: break-word; }
+.file-table :is(th, td):first-child { padding-left: 16px; }
+.file-table :is(th, td).num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.file-table th:nth-child(n) { position: sticky; top: 0; z-index: 1; padding: 0; background: var(--pane-bg); border-bottom-color: var(--hairline-strong); color: var(--muted); font-size: var(--fs-s); font-weight: 560; white-space: nowrap; }
+/* A press on a name sorts by it. The arrow has its place before it is there, so that no column moves. */
+.file-table th button { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 34px; padding: 0 4px 0 12px; font: inherit; color: inherit; text-align: left; }
+.file-table th:first-child button { padding-left: 16px; }
+.file-table th.num button { flex-direction: row-reverse; padding: 0 12px 0 4px; }
+.file-table th span { overflow: hidden; text-overflow: ellipsis; }
+.file-table th svg { flex: none; opacity: 0; }
+.file-table th:not([aria-sort="none"]) { color: var(--text); }
+.file-table th:not([aria-sort="none"]) svg { opacity: 1; }
+@media (hover: hover) { .file-table th[aria-sort="none"] button:hover svg { opacity: .5; } }
+.file-table th button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+[data-touch] .file-table th button { min-height: 44px; }
+.file-table-more { margin: 12px 16px 0; }
+
+/* The text itself (TextView): monospace, line numbers for code and logs. */
+.text-view {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+.text-view .cm-editor {
+  height: 100%;
+  background: transparent;
+  color: var(--text);
+}
+.text-view .cm-editor.cm-focused {
+  outline: none;
+}
+.text-view .cm-scroller {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  overscroll-behavior: contain;
+}
+.text-view.prose .cm-scroller {
+  padding-left: 6px;
+}
+.text-view .cm-content {
+  padding: 10px 0 28px;
+  caret-color: var(--accent);
+}
+.text-view .cm-line {
+  padding: 0 14px 0 10px;
+}
+.text-view .cm-gutters {
+  background: var(--pane-bg);
+  border-right: 1px solid var(--hairline);
+  color: var(--faint);
+}
+.text-view .cm-lineNumbers .cm-gutterElement {
+  padding: 0 8px 0 10px;
+  min-width: 3ch;
+}
+.text-view .cm-selectionBackground,
+.text-view .cm-content ::selection {
+  background: var(--selection) !important;
+}
+
+/* ── A file in a window of its own (components/files/FileWindow) ────────── */
+.file-window {
+  position: relative;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--pane-bg);
+  color: var(--text);
+}
+.file-window-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 44px;
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+.file-window-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-s);
+  font-weight: 560;
+  color: var(--text);
+}
+.file-window-name span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.file-window-name svg {
+  flex: none;
+  color: var(--muted);
+}
+.file-window-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.file-window-note {
+  margin: auto;
+  padding: 24px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+  text-align: center;
+}

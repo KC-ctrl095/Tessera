@@ -1,0 +1,15 @@
+/* Phone controls only; kept separate from transcript/performance styles. */
+.title-fast {
+  flex: none;
+}
+:root[data-touch] .helper-row .agent-time {
+  min-width: 0;
+}
+:root[data-touch] .helper-row .agent-go {
+  display: none;
+}
+/* Let the tile's gesture handler scroll attachment rows, not swipe to the next chat. */
+.workspace[data-mode="mobile"] .composer .attachments,
+.workspace[data-mode="dual"] .composer .attachments {
+  touch-action: pan-y;
+}

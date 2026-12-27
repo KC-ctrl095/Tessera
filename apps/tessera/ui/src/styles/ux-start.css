@@ -1,0 +1,56 @@
+/* First-run screens and the lazy Connection and Help pages. */
+@media (pointer: coarse) {
+  :is(.onboarding .device-name-line .link-btn, .remote-panel .disclosure) { min-height: 44px; }
+}
+.start-legal > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.start-legal > summary::-webkit-details-marker { display: none; }
+.start-legal[open] > summary .icon { transform: rotate(90deg); }
+.ux-start-help .setting-row + .setting-row { margin-top: 10px; padding-top: 10px; }
+/* The rows' own height is the card's room above and below them. */
+.ux-start-help .help-guides { gap: 0; margin-block: -6px; }
+.ux-start-help .help-guides .link-btn { min-height: 30px; }
+.ux-start-help .setting-disclose { min-height: 32px; }
+@media (pointer: coarse) {
+  .ux-start-help .help-guides { margin-block: -13px; }
+  .start-legal > summary, .ux-start-help .help-guides .link-btn,
+  .ux-start-help .setting-disclose { min-height: 44px; }
+}
+.ux-start-help .start-legal { border-top: 1px solid var(--hairline); }
+.ux-start-connection .server-card .strong, .ux-start-connection .server-card .endpoint-list .grow,
+.onboarding .onb-lede, .remote-panel .remote-status { overflow-wrap: anywhere; }
+.ux-start-connection .server-card .endpoint-list .grow { white-space: normal; }
+.remote-panel .remote-status { display: grid; grid-template-columns: 16px minmax(0, 1fr); }
+.remote-panel .remote-reach-help { margin: 4px 0 0; }
+.remote-panel .remote-status > :is(.btn, .tunnel-line, .key-line) { grid-column: 2; margin: 0; }
+.remote-panel .remote-status > .btn { justify-self: start; }
+/* Its words end where the switches under it do. */
+.ux-start-connection .remote-status > .btn { justify-self: end; margin-right: -10px; }
+/* Below this the address would break beside the button: it gets the full row and the button sits under it. */
+@media (min-width: 440px) {
+  .ux-start-connection .remote-status:has(> .btn) {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    gap: 0 8px;
+  }
+  .ux-start-connection .remote-status:has(> .btn) > .grow { display: contents; }
+  .ux-start-connection .remote-status .mono { grid-column: 2; }
+  .ux-start-connection .remote-status > .btn { grid-area: 1 / 3 / 3; margin-right: -6px; padding-inline: 6px; }
+  .ux-start-connection .remote-status :is(.remote-reach-help, .tunnel-line, .key-line) { grid-column: 2 / -1; }
+}
+@media (min-width: 701px) and (not (any-pointer: coarse)) {
+  .ux-start-connection .remote-status > .btn { min-height: 0; }
+}
+.web-access #browser-access { flex-wrap: wrap; }
+.web-access .web-facts { margin: 0; padding: 0; background: transparent; }
+/* Connection: what a card holds stands on the card's edge, without a box of its own. */
+.ux-start-connection .sec-note { margin-top: 14px; padding: 14px 0 0; border-top: 1px solid var(--hairline); border-radius: 0; background: none; box-shadow: none; font-size: var(--fs-s); }
+.ux-start-connection .remote-status { flex-wrap: wrap; padding: 16px 18px; border-radius: var(--r); background: var(--surface); }
+[data-theme="light"] .ux-start-connection .remote-status { background: #fff; }
+.ux-start-connection .endpoint-list li { padding-inline: 0; background: none; font-size: var(--fs-s); }
+.ux-start-connection .ep-kind { font-size: var(--fs-s); color: var(--muted); }
+.ux-start-connection .server-card .danger-text { margin-right: -10px; }

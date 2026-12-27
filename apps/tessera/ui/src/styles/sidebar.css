@@ -1,0 +1,201 @@
+/* Two frequent destinations and a single dropdown for the other sections. */
+.sidebar { container: sb / inline-size; }
+/* A sideways stroke over the list is the drawer's, which goes with the finger (App.tsx): a scroller would take it. */
+.sidebar.drawer .sb-scroll { touch-action: pan-y; }
+.sb-settings {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 8px;
+  font-size: var(--fs-m);
+  color: var(--muted);
+  border-radius: var(--r);
+}
+.sb-brand { margin-left: 8px; color: var(--text); }
+.sb-brand .brand-name { font-size: var(--fs-m); }
+.sb-settings:hover { color: var(--text); background: var(--hover); }
+.sb-section-picker { position: relative; flex: none; margin: 0 8px 3px; }
+/* Three places that stay where they are: whatever the third is called, whatever signs come and go. */
+.sb-tabs { display: grid; grid-template-columns: 1fr 1fr 1.6fr; border-bottom: 1px solid var(--hairline); }
+.sb-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 34px;
+  gap: 5px;
+  padding: 0 4px;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.sb-tab-label { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.sb-tab.on { color: var(--text); font-weight: 600; }
+.sb-tabs > .sb-tab.on::after {
+  content: "";
+  position: absolute;
+  inset: auto 8px -1px;
+  height: 2px;
+  background: var(--accent-text);
+}
+.sb-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (hover: hover) {
+  .sb-tab:hover { color: var(--text); background: var(--hover); }
+}
+.sb-more-menu {
+  position: absolute;
+  z-index: 5;
+  right: 0;
+  top: 100%;
+  padding: 4px;
+  width: min(180px, 100%);
+  max-height: 48dvh;
+  overflow: auto;
+  background: var(--raised);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r);
+  box-shadow: var(--shadow-pop);
+}
+.sb-more-menu .sb-tab { width: 100%; justify-content: start; padding: 0 9px; gap: 9px; color: var(--text); border-radius: var(--r); }
+.sb-more-menu .sb-tab-label { flex: 1; text-align: left; }
+.sb-more-menu .sb-tab.on { color: var(--text); background: var(--active); }
+.sb-tab-badge, .sb-tab-n { font-variant-numeric: tabular-nums; font-size: var(--fs-xs); }
+.sb-tab-badge { color: var(--text-2); font-weight: 600; }
+/* Beside the word, without a width of its own: the word stays put when it comes or goes. */
+.sb-tabs .sb-tab-sign { display: flex; flex: none; width: 0; margin-left: -5px; }
+.sb-tabs .sb-tab-sign > * { flex: none; margin-left: 6px; }
+.sb-tab.empty { opacity: .6; }
+.sidebar .srow.active .srow-more { opacity: 1; }
+.sidebar .srow-main { color: var(--text); }
+.sidebar .sb-sub:not(.private) { color: var(--muted); font-size: var(--fs-s); }
+.sb-settings { margin-right: auto; }
+.sb-foot .conn-badge { justify-content: flex-end; gap: 7px; }
+.conn-summary { color: var(--muted); font-size: var(--fs-s); }
+/* The glyph, not its 44 px hit area, ends on the rows' right edge. */
+.sb-top :is(.sb-toggle, .sb-plus) { width: 44px; height: 44px; margin-right: -8px; color: var(--text-2); }
+.sb-top .sb-plus { margin: 0 0 0 auto; }
+@media (pointer: coarse) { .sb-top .sb-toggle { margin-right: 0; } }
+.sidebar.drawer :is(.sb-settings, .sb-tab) { min-height: 44px; }
+@media (pointer: coarse) {
+  .sb-settings, .sb-tab, .btn.sb-panel-add { min-height: 44px; }
+}
+
+/* What the section holds, and how to add one. */
+.sb-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 0 0 0 8px;
+}
+.sb-panel-head.with-action {
+  height: auto;
+  min-height: 44px;
+  gap: 6px;
+  padding: 4px 6px 4px 8px;
+}
+.sb-panel-add {
+  flex: none;
+}
+/* Nothing in it yet: what it is for, and the way to the first one, on one left edge. */
+.sb-none {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 6px 10px 10px;
+}
+.sb-none .btn.sb-panel-add {
+  min-height: 32px;
+}
+.sidebar.drawer .btn.sb-panel-add {
+  min-height: 44px;
+}
+.sb-none p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-s);
+  line-height: 1.5;
+}
+.sb-panel-count {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Notes (components/notes/NotesList.tsx) ─────────────────────────────── */
+.nrow .nrow-main {
+  height: auto;
+  min-height: 48px;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
+}
+.nrow-loading .nrow-preview {
+  visibility: hidden;
+}
+.nrow-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.nrow-preview {
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sb-note-empty {
+  display: flex;
+  gap: 10px;
+  padding: 10px;
+  color: var(--faint);
+  font-size: var(--fs-s);
+  line-height: 1.4;
+}
+.sb-note-empty p {
+  margin: 0;
+}
+.sb-note-empty .icon {
+  flex: none;
+  margin-top: 1px;
+}
+
+/* From text size Large on a note's day goes in front of its first words: the name has its lines for itself (layout.css). */
+[data-tall-rows] .nrow > .nrow-main {
+  flex-flow: row wrap;
+  align-items: baseline;
+  gap: 0 var(--s2);
+  padding-block: .5rem;
+}
+[data-tall-rows] .nrow-line { display: contents; }
+[data-tall-rows] .nrow-title { line-height: 1.2rem; }
+[data-tall-rows] .nrow-preview { flex: 1; min-width: 0; line-height: 1rem; }
+
+/* Windowed chat list (components/WindowedRows.tsx): fixed heights. */
+.vrows {
+  box-sizing: border-box;
+}
+.vrows > .srow {
+  height: var(--chat-h);
+}
+.sb-sub.vsub {
+  display: flex;
+  align-items: baseline;
+  height: 32px;
+  padding-top: 11px;
+  box-sizing: border-box;
+  line-height: 18px;
+  white-space: nowrap;
+}
+[data-tall-rows] .sb-scroll .sb-sub.vsub { height: 2.4rem; padding-top: 1rem; line-height: 1.2rem; }
+

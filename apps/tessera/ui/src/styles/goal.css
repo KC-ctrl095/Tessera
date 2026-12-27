@@ -1,0 +1,111 @@
+/* A turn at work, from its plan down to each single step. Loaded with TaskLedger.tsx. */
+
+/* ── The plan: its name, how far along, the step at hand ── */
+.plan-block { margin-bottom: 2px; }
+.plan-heading { display: block; width: 100%; padding: 4px 0; text-align: start; font-size: var(--fs-m); font-variant-numeric: tabular-nums; color: var(--muted); }
+[data-touch] .plan-heading { min-height: 44px; }
+.plan-top { display: flex; align-items: baseline; gap: 8px; }
+.plan-top .chev { align-self: flex-start; height: 1.4rem; margin-inline-start: -3px; }
+.plan-heading:is(:hover, :focus-visible) .chev { color: var(--text); }
+.plan-goal { min-width: 0; color: var(--text); font-weight: 600; font-size: 1rem; line-height: 1.4; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+/* Opened, the plan says all of its name. */
+.plan-heading[aria-expanded="true"] .plan-goal, .plan-inside .plan-goal { display: block; }
+.plan-progress, .plan-result { flex: none; font-size: var(--fs-s); white-space: nowrap; }
+.turn-fold-failed { color: var(--err); }
+.plan-inside { padding: 2px 0 6px; }
+/* How far along it is: one thin segment per step, done in the accent. */
+.plan-bar { display: flex; gap: 3px; margin: 8px 0 6px; }
+.plan-bar i { flex: 1; min-width: 4px; height: 3px; background: var(--hairline-strong); }
+.plan-bar i:is([data-state="done"], [data-state="skipped"]) { background: var(--accent); }
+.plan-bar i[data-state="in_progress"] { background: color-mix(in srgb, var(--accent) 45%, var(--hairline-strong)); }
+.plan-bar i[data-state="blocked"] { background: var(--err); }
+.plan-list { list-style: none; margin: 0; padding: 0; }
+.plan-step { width: 100%; display: flex; align-items: flex-start; gap: 8px; padding: 5px 0; text-align: start; color: var(--text-2); font-size: var(--fs-m); line-height: 1.4; overflow-wrap: anywhere; }
+.step-name { min-width: 0; margin-inline-end: auto; }
+.plan-now .step-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plan-step .plan-mark { height: 1.4em; margin-block: 0; }
+.plan-stop:is([data-state="done"], [data-state="skipped"]) .plan-step { color: var(--muted); }
+.plan-stop.active .plan-step, .plan-now { color: var(--text); font-weight: 510; }
+button.plan-step:hover .step-name { text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--muted); }
+.step-text { margin: 0 0 8px 22px; color: var(--muted); font-size: var(--fs-m); line-height: 1.5; overflow-wrap: anywhere; }
+[data-touch] .plan-list .plan-step { padding: 8px 0; }
+/* In the column of all small lines' marks (chat.css), and as big. */
+.plan-mark { flex: none; display: inline-grid; place-items: center; width: 14px; height: 1em; align-self: flex-start; margin: .24em 2px 0 -2px; color: var(--muted); }
+.plan-mark i { display: block; width: 5px; height: 5px; background: currentColor; }
+.plan-mark[data-state="in_progress"] { color: var(--accent-text); }
+.plan-mark[data-state="in_progress"] i { width: 9px; height: 9px; }
+.plan-mark[data-state="paused"] i { width: 9px; height: 9px; background: none; border-inline: 3px solid; }
+.plan-mark:is([data-state="blocked"],[data-state="unmet"]) { color: var(--err); }
+.plan-mark:is([data-state="done"],[data-state="met"]) { color: var(--text-2); }
+/* A step not started yet is an empty square: done, now and next differ by shape, not by reading. */
+.plan-mark:is([data-state="pending"], [data-state="unchecked"]) i { width: 9px; height: 9px; background: none; border: var(--hair) solid currentColor; }
+.work-mark > .plan-mark { height: 1.4em; margin: 0; align-self: center; }
+
+/* ── What it said on the way ── */
+/* What a turn said on the way, one tone quieter than its answer. Never while it is written: that may be the answer. */
+:is(.work-report, .work-history:not(.work-stream)) .md-answer { color: var(--text-2); }
+.work-note[hidden] { display: none; }
+
+/* ── The opened turn: everything it said and did, in order ── */
+/* What it said is the text. What it did stands close under it, a row each: its name, its numbers, the way in. */
+.work-history { margin-top: calc(14px - var(--gap)); }
+.item-fold + .work-history, .work-earlier + .work-history { margin-top: calc(4px - var(--gap)); }
+.work-step, .item-fold + .work-step, .work-earlier + .work-step { margin-top: calc(-1 * var(--gap)); }
+.work-history:not(.work-step) + .work-step { margin-top: calc(4px - var(--gap)); }
+/* The drawer ends here: what follows was written for the reader. */
+.work-history + .item:not(.work-history, .work-earlier) { margin-top: calc(26px - var(--gap)); }
+.work-step .tool { font-size: inherit; }
+.work-step :is(.tool-head, .thinking-head) { position: relative; width: 100%; height: auto; min-height: 28px; margin: 0; padding: 0; gap: 8px; background: none; color: var(--text-2); }
+.work-step :is(.step-icon, .thinking-icon) { color: var(--muted); }
+.step-words, .work-step .thinking-preview { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-m); line-height: 1.5; color: var(--text-2); }
+.step-verb, .work-step .thinking-preview { color: var(--muted); }
+.step-code { font-family: var(--mono); font-size: var(--fs-s); }
+.work-step :is(.tool-head, .thinking-head) .chev { margin: 0 0 0 -3px; color: var(--faint); }
+.work-step .tool-meta { margin: 0; }
+.work-step :is(.tool-time, .diffstat, .recall-count) { font-size: var(--fs-s); color: var(--muted); }
+.work-step :is(.tool-head, .thinking-head):hover :is(.step-words, .step-verb, .thinking-preview) { color: var(--text); }
+.work-step :is(.tool-head, .thinking-head):hover .chev { color: var(--text); }
+.work-step .thinking.open .thinking-head .chev { transform: rotate(180deg); }
+.work-step .tool-audit .chev { margin: 0; opacity: 1; }
+/* What is going on now, and what went wrong, are seen without reading. */
+.work-step .tool[data-status="running"] .step-words { color: var(--text); }
+.work-step .tool[data-status="error"] .step-icon, .step-failed { color: var(--err); }
+.work-step .tool[data-status="approval"] .step-icon { color: var(--warn); }
+.step-failed, .step-ended { flex: none; font-size: var(--fs-s); }
+/* First why, for the person. What the agent was told stands under it. */
+.step-why { margin: 2px 0 6px; font-size: var(--fs-m); line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.work-step .badge-err { display: none; }
+.work-step :is(.tool-body, .thinking-body) { margin: 2px 0 10px 5px; padding-inline-start: 16px; }
+.work-step .tool-live.tail { margin: 2px 0 6px 22px; }
+.work-step .subagents { margin: 2px 0 8px 22px; }
+/* What the harness did in between is a row like the rest. */
+.work-step .small-line { --high: 28px; }
+/* A finger's rows lie side by side: each one's area is its own. */
+[data-touch] .work-step :is(.tool-head, .thinking-head) { min-height: 36px; }
+[data-touch] .work-step .small-line { --high: 36px; }
+[data-touch] .work-step :is(.tool-head, .thinking-head)::after { inset: 0; height: auto; transform: none; }
+.work-earlier { margin-top: calc(-1 * var(--gap)); }
+.work-earlier button { display: flex; align-items: center; gap: 6px; min-height: 32px; font-size: var(--fs-s); color: var(--muted); }
+.work-earlier button:hover { color: var(--text); }
+.work-earlier:not(.work-more) .chev { transform: rotate(180deg); }
+[data-touch] .work-earlier button { min-height: 44px; }
+
+/* ── Behind the plan: the goal in full, its checks, the agent's notes ── */
+.goal-details { color: var(--text-2); font-size: var(--fs-m); overflow-wrap: anywhere; }
+.goal-details h4 { margin: 15px 0 4px; font-size: 1rem; font-weight: 570; color: var(--text); }
+.goal-details ul { list-style: none; padding: 0; }
+.goal-details p, .goal-details li { line-height: 1.55; margin: 4px 0; }
+.goal-text { white-space: pre-line; }
+.plan-check { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; line-height: 1.48; }
+.plan-check p { color: var(--muted); }
+.goal-summary { display: flex; align-items: center; gap: 6px; min-height: 32px; color: var(--muted); font-size: var(--fs-s); }
+.goal-summary:hover { color: var(--text); }
+.goal-details.open .goal-summary .chev { transform: rotate(180deg); }
+.goal-actions { display: flex; gap: 16px; font-size: var(--fs-s); color: var(--muted); margin-top: 12px; align-items: center; }
+.goal-actions button { min-height: var(--ctl); }
+.goal-actions button:hover { color: var(--text); }
+[data-touch] .goal-summary { min-height: 44px; }
+
+/* The ring is for the keyboard, not for a finger that was here before a key was pressed (lib/prefs.ts). */
+.work-step :is(.tool-head, .thinking-head):focus-visible { outline: none; }
+:root:not([data-pointer]) .work-step :is(.tool-head, .thinking-head):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: var(--r); }

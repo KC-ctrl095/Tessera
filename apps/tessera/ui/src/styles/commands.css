@@ -1,0 +1,24 @@
+/* A command at work (components/chat/Commands.tsx): its stop at the end of its line, and the line of a turn that is
+   over while something of it goes on. Loaded with that part. */
+.turn-fold.goes:not(.open) .work-mark .tess i { opacity: 1; }
+/* What goes with the words gives way first, then they are cut: never the time. */
+.turn-fold.goes .turn-fold-sum { flex: 1 1 8em; max-width: max-content; }
+.turn-more { flex: none; margin-inline-start: .3em; color: var(--text-2); white-space: nowrap; }
+.turn-fold.goes .turn-time { color: var(--text-2); }
+.tool-went { color: var(--muted); }
+.step-tools { display: contents; }
+
+.stop-one { flex: none; color: var(--muted); }
+/* At the far end of the line, where the steps have theirs: it stands still while the clock counts. (Under a plan too: it
+   goes up by the line's height from where it would stand, right below it.) */
+.turn-fold { position: relative; }
+.turn-fold > .stop-one { position: absolute; right: 0; margin-top: -31px; }
+.turn-fold-head:has(+ .stop-one) { padding-inline-end: 30px; }
+[data-touch] .turn-fold > .stop-one { margin-top: -44px; }
+[data-touch] .turn-fold-head:has(+ .stop-one) { padding-inline-end: 46px; }
+/* A finger's own area over the rows above and below, whose own begin beside it. */
+[data-touch] .work-step .stop-one { position: relative; height: 36px; }
+@container pane (max-width: 480px) {
+  .tool-went { display: none; }
+}
+.tool-bad { color: var(--err); }

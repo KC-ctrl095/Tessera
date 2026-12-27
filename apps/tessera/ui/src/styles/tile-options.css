@@ -1,0 +1,136 @@
+/* The menu of a chat's tile (components/chat/TileOptions.tsx), loaded with it: rows as in every menu. */
+.tile-opts[data-quiet] :focus-visible {
+  outline: none;
+}
+/* What a row is set to, at its end. The row's own name never gives way for it. */
+.opt-line-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: right;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.opt-line-value .fast-mark {
+  display: inline-block;
+  vertical-align: -1px;
+}
+.opt-line-value.warn,
+.perm-seg .yolo .icon {
+  color: var(--yolo);
+}
+.menu-item:has(> .opt-line-value) .menu-text {
+  flex: 1 0 auto;
+}
+/* Consequences stay readable. */
+.tile-opts .menu-desc {
+  white-space: normal;
+}
+/* What the agent may do is chosen with care: rows of two lines, a finger high with a mouse too. */
+.perm-seg .menu-item {
+  min-height: 44px;
+}
+/* What was allowed for the rest of the chat: a line each, and the way to take it back. */
+.opt-allowed {
+  display: flex;
+  align-items: flex-start;
+}
+.opt-allowed .menu-item {
+  flex: 1;
+  min-width: 0;
+}
+.opt-allowed .menu-item[aria-expanded="true"] .menu-label {
+  white-space: normal;
+}
+.opt-allowed .menu-desc {
+  overflow-wrap: anywhere;
+}
+.opt-allowed > .icon-btn {
+  flex: none;
+  color: var(--muted);
+}
+/* How much room is left, and what to do when it runs out. */
+.opt-room {
+  display: flex;
+  align-items: center;
+}
+.opt-do {
+  flex: none;
+  align-self: stretch;
+  padding: 0 9px;
+  border-radius: var(--r);
+  font-size: var(--fs-s);
+  font-weight: 560;
+  color: var(--link-ink);
+}
+.opt-do:hover {
+  background: var(--hover);
+}
+.opt-do:disabled {
+  opacity: 0.45;
+}
+.opt-room:has(.opt-do) .menu-go {
+  display: none;
+}
+/* A page: the way back, then its rows. What is no row starts where their words do. */
+.opt-back {
+  font-weight: 560;
+}
+.opt-hint {
+  margin: 6px 9px 8px 35px;
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  color: var(--muted);
+}
+.opt-facts {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px 12px;
+  margin: 8px 9px 10px 35px;
+  font-size: var(--fs-m);
+}
+.opt-facts dt {
+  color: var(--muted);
+}
+.opt-facts dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.opt-line {
+  cursor: pointer;
+}
+.opt-line-action {
+  flex: none;
+  font-size: var(--fs-s);
+  font-weight: 560;
+  color: var(--link-ink);
+}
+/* A switch ends where the other rows' ends do: its track, not the 44 px a finger gets. */
+.opt-line > .toggle {
+  width: 44px;
+  height: 44px;
+  margin: -7px -5px -7px 0;
+  background: transparent;
+  box-shadow: none;
+}
+.opt-line > .toggle::before {
+  content: "";
+  position: absolute;
+  inset: 12px 5px;
+  border-radius: var(--r);
+  background: var(--switch-off);
+  pointer-events: none;
+}
+.opt-line > .toggle[aria-checked="true"]::before {
+  background: var(--accent);
+}
+.opt-line > .toggle .toggle-knob {
+  top: 15px;
+  left: 8px;
+}
+:root .opt-line > .toggle::after {
+  content: none;
+}

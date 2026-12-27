@@ -1,0 +1,40 @@
+/* Keep the standard 30px rows (44px on touch) and full-width phone sheets. */
+.ux-know-menu:not(.as-sheet) .menu { min-width: min(220px, 100%); max-width: 252px; }
+.ux-know-menu .menu-label,
+.ux-know-menu .menu-desc { white-space: normal; overflow-wrap: anywhere; }
+
+.ux-know-edit-body { padding: 12px 16px 16px; overflow: auto; }
+.mem-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin-bottom: 10px; }
+.mem-head p { margin: 0; }
+.counter { color: var(--muted); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.counter.near { color: var(--warn); }
+.counter.over { color: var(--err); }
+.ux-know-editor .input { width: 100%; min-height: 150px; }
+.ux-know-error { color: var(--err); }
+[data-touch] .ux-know-editor :is(.btn, .modal-close) { min-width: 44px; min-height: 44px; }
+
+.ux-know-access { max-width: 60ch; margin-inline: auto; padding: 12px 16px; }
+.ux-know-access .setting-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.ux-know-access .setting-text { flex: 1 1 12rem; min-width: 0; }
+.ux-know-access .setting-help { color: var(--muted); font-size: var(--fs-s); line-height: 1.45; }
+.ux-know-access .setting-title, .ux-know-readers dt { font-weight: 600; }
+.ux-know-access .setting-row.col { align-items: stretch; flex-direction: column; }
+.ux-know-access .setting-row.col .setting-text { flex-basis: auto; }
+.ux-know-access .setting-switch { padding: 12px 5px; }
+.ux-know-access .setting-switch .toggle::after { content: ""; position: absolute; inset: -12px -5px; }
+.ux-know-readers { margin: 0; }
+.ux-know-readers dd { margin: 0 0 12px; }
+.ux-know-readers ul { margin: 0; padding-left: 18px; }
+.note-panel:has(.ux-know-access) .np-bar button { min-width: var(--tap); min-height: var(--tap); }
+/* Move the actions as a group before they squeeze the warning into a column. */
+.note-tile .note-bar.warn { flex-wrap: wrap; row-gap: 4px; }
+.note-tile .note-bar.warn .note-bar-text { flex-basis: min(80%, 17rem); overflow-wrap: anywhere; }
+.note-tile .note-bar.warn .note-bar-actions { flex-wrap: wrap; min-width: 0; max-width: 100%; margin-left: auto; }
+.note-tile .note-bar.warn button { height: auto; min-height: 30px; min-width: 44px; padding-inline: 5px; white-space: normal; }
+@media (pointer: coarse) {
+  .note-tile .note-bar.warn button { min-height: 44px; }
+}
+
+@media (max-width: 639px) {
+  .modal.ux-know-editor { width: 100%; max-width: none; height: 100%; border-radius: 0; }
+}
