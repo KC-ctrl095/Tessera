@@ -182,6 +182,17 @@ run(async () => {
       await p.shot(`${SHOTS}/selection-${name.replace(/^an? /, "").replace(/ /g, "-")}-${theme}.png`);
     }
     await p.eval(`getSelection().removeAllRanges()`);
+    // An answer that gets its final form is off the page for a moment, and another one may ask then what is marked.
+    const again = await p.eval(`(async () => {
+      const { saveSelection, restoreSelection } = await __mod('lib/mdstream.ts'), { selected } = await __mod('lib/markdown.ts');
+      const words = document.querySelector('${pane} .msg-assistant p'), rest = () => new Promise((r) => setTimeout(r, 60));
+      getSelection().selectAllChildren(words); await rest();
+      const was = saveSelection([words]); getSelection().removeAllRanges(); await rest();
+      const none = selected() === null; restoreSelection(was, [words]);
+      return { was: !!was, none, known: !!selected() };
+    })()`);
+    check(again.was && again.none && again.known, `${theme}: words the app marks again are known to be marked at once`, again);
+    await p.eval(`getSelection().removeAllRanges()`);
     console.log("errors", p.errors);
     check(!p.errors.length, `${theme}: no page errors`, p.errors);
     await p.close();

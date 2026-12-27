@@ -13,7 +13,8 @@ import { checkBoardUrl } from "./boardUrls";
 import { boardFrameUrl, boardLocalUrl, pinFrames } from "./boardFrames";
 import { webPageSrc } from "./webVisual";
 import { resolvedTheme } from "./prefs";
-import { api, botById, ensureBoardContent, setState, state } from "./store";
+import { api, botById, ensureBoardContent, setState, state, type ToolResultEntry } from "./store";
+import { askedOf } from "./asked";
 import { mention } from "./mention";
 import { captureTile } from "./snapshot";
 import { confirmDialog, toast, toastError } from "./ui";
@@ -124,12 +125,22 @@ export function answerLabel(b: Whiteboard, a: AskAnswer): string {
   }
 }
 
+/** The question was over when an answer to it came, mostly by one from another device: what the chat goes on with. */
+function over(session: string, { prompt, input }: NonNullable<Whiteboard["ask"]>, seq: number) {
+  const options = input.type === "choice" ? input.options : [];
+  const e = state.sessions[session]?.entries.findLast((e): e is ToolResultEntry => e.kind === "tool_result" && e.seq > seq && /(?:board|browser|AskUserQuestion)$/.test(e.tool));
+  const label = e && askedOf(e.tool, { prompt, options, questions: [{ question: prompt, options: options.map((label) => ({ label })) }] }, e)[0]?.label;
+  const what = label?.replace(/^(Chose|Answered) ?/, "");
+  toast({ level: "info", message: !label || label === "No answer" ? "This question is over" : `Already answered${what && `: ${what}`}` });
+}
+
 /** Answer a board's ask; resolves true when the server took it. */
 export async function answerAsk(b: Whiteboard, a: AskAnswer): Promise<boolean> {
   const ask = b.ask;
   if (!ask) return false;
+  const seq = state.sessions[b.session_id]?.entries.at(-1)?.seq ?? 0, asked = structuredClone(unwrap(ask)), chat = b.session_id;
   // Noted first: the board's update (the ask cleared) may arrive before the reply.
-  setState("answered", ask.id, { board: { ...unwrap(b), ask: structuredClone(unwrap(ask)) }, answer: a, seq: state.sessions[b.session_id]?.entries.at(-1)?.seq ?? 0 });
+  setState("answered", ask.id, { board: { ...unwrap(b), ask: asked }, answer: a, seq });
   const forget = () => setState("answered", produce((d) => void delete d[ask.id]));
   try {
     await api.answerBoard(b.id, ask.id, a);
@@ -138,7 +149,9 @@ export async function answerAsk(b: Whiteboard, a: AskAnswer): Promise<boolean> {
     return true;
   } catch (e) {
     forget();
-    toastError(e, a.type === "signature" ? "The signature wasn't sent" : "The answer wasn't sent");
+    // (The line of the answer that counts comes with the server's next words, if it isn't there yet.)
+    if ((e as { code?: string }).code === "not_found") setTimeout(over, 300, chat, asked, seq);
+    else toastError(e, a.type === "signature" ? "The signature wasn't sent" : "The answer wasn't sent");
     return false;
   }
 }

@@ -486,9 +486,9 @@ impl Inner {
             .map(|bots| bots.into_iter().map(|b| b.name).collect())
             .unwrap_or_default();
         names.extend(self.machine_list().into_iter().map(|m| m.name));
-        let mut secrets = self.redaction_secrets();
-        let forms = crate::auth::value_forms(secrets.iter());
-        secrets.extend(forms);
+        let mut secrets = self.redaction_secrets().to_vec();
+        secrets.extend(crate::auth::value_forms(&secrets));
+        let secrets = Known::from(secrets);
         let mut recent: Vec<String> = Vec::new();
         if let Some(id) = session
             && self.store.private_owner(id).is_none()
@@ -536,13 +536,12 @@ impl Inner {
     fn scrub_voice(&self, message: impl std::fmt::Display, key: Option<&str>) -> String {
         // Providers can echo Authorization, and transport errors can include
         // userinfo/query credentials. Scrub before truncation or wire output.
-        let mut secrets = self.redaction_secrets();
+        let mut secrets = self.redaction_secrets().to_vec();
         if let Some(key) = key.filter(|k| !k.is_empty()) {
             secrets.push(key.to_string());
         }
-        let forms = crate::auth::value_forms(secrets.iter());
-        secrets.extend(forms);
-        let text = crate::tools::redact(&message.to_string(), &secrets);
+        secrets.extend(crate::auth::value_forms(&secrets));
+        let text = crate::tools::redact(&message.to_string(), &secrets.into());
         let text = regex::Regex::new(r"://[^/\s@]+@")
             .expect("userinfo pattern")
             .replace_all(&text, "://[hidden]@");

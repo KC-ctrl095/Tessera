@@ -1,14 +1,17 @@
-//! A model request on its way out. A chat with twenty screenshots sends 30 MB
-//! with every step: they are not put into the request's JSON, but read one by
+//! A model request on its way out. Its conversation is written into the JSON
+//! straight from the chat: a tree of values of it, copied anew for every step,
+//! was most of what a step of a long chat cost. A chat with twenty screenshots
+//! sends 30 MB with every step: they are not put into the JSON, but read one by
 //! one while it is sent, so a request costs the memory of its words.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use bytes::Bytes;
 use futures::StreamExt;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
+use serde::Serialize;
 use serde_json::Value;
 use tessera_proto::{ContentPart, Picture};
 
@@ -35,43 +38,87 @@ pub(super) fn image_data_url(mime: &str, data: &Picture) -> String {
     format!("data:{mime};base64,{}", picture(data))
 }
 
+/// The text of a message, not copied where it is only one.
+pub(crate) fn words(parts: &[ContentPart]) -> Cow<'_, str> {
+    let mut texts = parts.iter().filter_map(|part| match part {
+        ContentPart::Text { text } => Some(text.as_str()),
+        ContentPart::Image { .. } => None,
+    });
+    match (texts.next(), texts.next()) {
+        (Some(_), Some(_)) => tessera_proto::plain_text(parts).into(),
+        (text, _) => text.unwrap_or_default().into(),
+    }
+}
+
+/// One field of a request.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Field<'a, M, T> {
+    Small(&'a Value),
+    Messages(M),
+    Tools(T),
+}
+
+/// A request's JSON: `small` and the two long fields. All of them stand in the
+/// order of the alphabet, and so do the fields of what they hold: a provider's
+/// cache keeps a conversation only while it is sent the same to the byte.
+pub(super) fn json(
+    small: &Value,
+    messages: (&str, impl Serialize),
+    tools: Option<impl Serialize>,
+) -> Vec<u8> {
+    let small = small.as_object().into_iter().flatten();
+    let mut fields: BTreeMap<&str, _> = small
+        .map(|(name, value)| (name.as_str(), Field::Small(value)))
+        .collect();
+    fields.insert(messages.0, Field::Messages(messages.1));
+    if let Some(tools) = tools {
+        fields.insert("tools", Field::Tools(tools));
+    }
+    let mut json = serde_json::to_vec(&fields).expect("a request is plain JSON");
+    // It stays until the reply begins: without the room it could have grown into.
+    json.shrink_to_fit();
+    json
+}
+
 enum Piece {
     Json(Bytes),
     Picture(Picture),
 }
 
-/// `body` as this request's JSON, with the pictures of `messages` in it. It is
-/// taken: the reply can take minutes, and needs none of it.
+/// `json` as this request's body, with the pictures of `messages` in it.
 pub(super) fn post(
     request: reqwest::RequestBuilder,
-    body: Value,
+    json: Vec<u8>,
     messages: &[Msg],
 ) -> reqwest::RequestBuilder {
     let request = request.header(CONTENT_TYPE, "application/json");
-    let json = body.to_string();
-    drop(body);
-    if !json.contains(MARK.as_str()) {
-        return request.body(json);
-    }
     let pictures: HashMap<usize, &Picture> = messages
         .iter()
         .filter_map(pictures::parts)
         .flatten()
         .filter_map(|part| match part {
-            ContentPart::Image { data, .. } => Some((data.key(), data)),
-            ContentPart::Text { .. } => None,
+            ContentPart::Image { data, .. } if data.len() >= BIG => Some((data.key(), data)),
+            _ => None,
         })
         .collect();
+    if pictures.is_empty() {
+        return request.body(json);
+    }
+    let text = std::str::from_utf8(&json).unwrap_or_default();
     let mut cuts = Vec::new();
-    for (at, _) in json.match_indices(MARK.as_str()) {
+    for (at, _) in text.match_indices(MARK.as_str()) {
         let number = at + MARK.len();
-        let picture = json
+        let picture = text
             .get(number..number + NUMBER)
             .and_then(|n| usize::from_str_radix(n, 16).ok())
             .and_then(|n| pictures.get(&n));
         if let Some(picture) = picture {
             cuts.push((at, number + NUMBER, Picture::clone(picture)));
         }
+    }
+    if cuts.is_empty() {
+        return request.body(json);
     }
     let json = Bytes::from(json);
     let (mut pieces, mut length, mut from) = (Vec::new(), 0, 0);
@@ -161,6 +208,7 @@ mod tests {
         assert!(marked.to_string().len() < 1024);
         let whole = body(&|p| format!("data:image/png;base64,{}", p.text().unwrap())).to_string();
         let http = reqwest::Client::new();
+        let marked = marked.to_string().into_bytes();
         let (headers, got) = received(|url| post(http.post(url), marked, &messages)).await;
         assert!(got == whole, "the pictures are not in place");
         assert!(headers.contains("content-type: application/json"));
@@ -169,7 +217,8 @@ mod tests {
         // Words alone go out as they are.
         let words = json!({"messages": ["hello"]});
         let said = words.to_string();
-        let (_, got) = received(|url| post(http.post(url), words, &messages)).await;
+        let (_, got) =
+            received(|url| post(http.post(url), words.to_string().into(), &messages)).await;
         assert_eq!(got, said);
     }
 }

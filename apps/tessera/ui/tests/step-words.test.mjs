@@ -69,6 +69,10 @@ test('a step is not told as something else than what it did', () => {
     ['whiteboard', { action: 'look', id: 'x' }, 'Looking at a visual', 'Looked at a visual'],
     ['whiteboard', { action: 'read', id: 'x' }, 'Reading a visual', 'Read a visual'],
     ['job', { action: 'wake', when: 'after' }, 'Setting a time to go on', 'Set a time to go on'],
+    ['job', { action: 'wake', when: 'after', for: 'Waiting for The training.' }, 'Setting up the wait for the training', 'Waits for the training'],
+    ['job', { action: 'wake', when: 'exit', id: 'job-1' }, 'Setting up the wait for “Build the app”', 'Waits for “Build the app”'],
+    ['job', { action: 'wake', when: 'exit' }, 'Setting up the wait for a running task', 'Waits for a running task'],
+    ['job', { action: 'wake', when: 'file', path: 'out/done.txt' }, 'Setting up the wait for a file', 'Waits for a file'],
     ['BashOutput', { bash_id: 'job-2' }, 'Checking link_check.py', 'Checked link_check.py'],
     ['SendMessage', { to: 'a1b2', message: 'x' }, 'Messaging a helper', 'Messaged a helper'],
     ['Monitor', { command: 'tail -f x', description: 'Watch the log' }, 'Watch the log', 'Watch the log'],
@@ -309,6 +313,14 @@ test('who has no tool for a step is told as who may not do it, never as an unkno
   assert.equal(whyNot('bash', { command: 'ls' }, 'Not executed: tool `bash` is registered but unavailable to this helper: the role excludes it.', { kind: 'subagent' }), 'This helper may not run commands.');
   assert.equal(whyNot('edit', { path: 'a.md' }, none('edit'), { permission: 'read_only' }), 'This chat is set to Read-only.');
   assert.equal(whyNot('str_replace_editor', {}, none('str_replace_editor')), 'The agent tried something Tessera doesn’t have.');
+  // The chat was set to something else since: the reason is the one it had then, as the list of its tools tells it.
+  for (const [tool, args] of [['bash', { command: 'rm -r build' }], ['edit', { path: 'a.md' }], ['mcp__garden__water', {}]]) for (const permission of ['default', 'ask', 'auto'])
+    assert.equal(whyNot(tool, args, none(tool), { permission }), 'This chat was set to Read-only.', `${tool} on ${permission}`);
+  assert.equal(whyNot('mcp__tessera__write', { path: 'a.md' }, 'Unknown tool `write`. Tessera\'s tools here: docs, glob, grep, read.'), 'This chat was set to Read-only.');
+  assert.equal(whyNot('bash', { command: 'ls' }, none('bash', ['read', 'grep', ...Array.from({ length: 200 }, (_, i) => `mcp__garden__bed_${i}`)].join(', '))), 'This chat was set to Read-only.');
+  // It had its commands, so it wasn't that, and Tessera does have it: why isn't known.
+  for (const [tool, args] of [['machines', { action: 'list' }], ['agent', { tasks: [{}] }], ['message_bot', {}]]) for (const permission of ['default', 'read_only'])
+    assert.equal(whyNot(tool, args, none(tool, 'read, write, edit, bash, grep, docs'), { permission }), undefined, `${tool} on ${permission}`);
   // It never ran: nothing failed.
   assert.equal(tools.notRun(none('bash')), 'Not possible here');
 });

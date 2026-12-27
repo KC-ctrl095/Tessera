@@ -312,7 +312,8 @@
  * `secret_machines` off|picked|all, `secret_machines_picked` (known machine ids only; a revoked machine leaves
  * it) and `bot_handoff` on|ask|off; `mock_security` plays another kernel, or a Windows server with `windows: true`), `get_usage` with API prices, billing, unpriced models and subscriptions
  * (days are the asking device's by its `utc_offsets`; `POST /__mock/usage-row { ts }` adds a request at an exact instant;
- * `/__mock/reset?usage=rows` leaves out the made-up history, `?legacy_usage=1` is a server from before `by_hour`),
+ * `/__mock/reset?usage=rows` leaves out the made-up history, `?late=1500` brings what is older than a month that much later,
+ * `?legacy_usage=1` is a server from before `by_hour`),
  * `set_subscription`, `set_model_price`, each subscription's `limits` (ChatGPT: 5-hour 42%, weekly 18%;
  * `mock_plan_limits { provider, limits }` sets them); known key formats and passwords a sentence names ("the router password is …") in `send`
  * and `edit_queued` become secrets (`$NAME` in the message, the server's "Saved to Passwords & keys: …" notice; `/__mock/reset?old_typed=1`: a server
@@ -362,7 +363,8 @@ const BASE_CONTEXT = 3184; // system prompt + tool schemas
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
-const now = () => Date.now();
+let ahead = 0; // `POST /__mock/ahead?ms=…` (tests): the server's clock is that much later, until the next reset
+const now = () => Date.now() + ahead;
 const hex = (bytes = 6) => crypto.randomBytes(bytes).toString('hex');
 const randInt = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
 const clone = (v) => structuredClone(v);
@@ -2947,6 +2949,7 @@ function buildState(fresh = false) {
   };
 }
 function resetState(fresh = false) {
+  ahead = 0;
   if (state) {
     for (const rec of state.sessions.values()) {
       rec.turn?.cancel();
@@ -3047,14 +3050,57 @@ async function streamSpeech(operation, conn, mode) {
     return { audio: '', mime: 'audio/pcm', ms: 2400, pieces: pieces.length };
   } finally { conn.speaking.delete(operation); }
 }
+/** A message for a device that asks for the pictures it shows (store/pictures.rs `tell`): of its big ones it says where they are. */
+function tellOfPictures(sid, e) {
+  if (!e?.content?.some?.((p) => p.type === 'image' && p.data.length >= 16 << 10)) return e;
+  return { ...e, content: e.content.map((p, nth) => {
+    if (p.type !== 'image' || p.data.length < 16 << 10) return p;
+    const [width, height] = pictureSides(Buffer.from(p.data.slice(0, 1 << 16), 'base64')) ?? [];
+    return { ...p, data: { id: `sent:${sid}:${e.seq}.${e.ts}:${nth}`, size: Buffer.byteLength(p.data, 'base64'), ...(width && { width, height }) } };
+  }) };
+}
+/** (Of a PNG and a JPEG, as it is drawn.) */
+function pictureSides(b) {
+  if (b.readUInt32BE(0) === 0x89504e47) return [b.readUInt32BE(16), b.readUInt32BE(20)];
+  for (let i = 2; b[0] === 0xff && b[1] === 0xd8 && i + 9 < b.length; i += 2 + b.readUInt16BE(i + 2)) if (b[i + 1] >= 0xc0 && b[i + 1] <= 0xc3) {
+    const sides = [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)];
+    return liesDown(b) ? sides.reverse() : sides;
+  }
+}
+/** A camera's note says to turn this JPEG by a quarter (engine/notify.rs `lies_down`). */
+function liesDown(b) {
+  const at = b.indexOf('Exif\0\0', 0, 'latin1') + 6, u16 = (i) => (at + i + 2 > b.length ? 0 : b[at] === 0x49 ? b.readUInt16LE(at + i) : b.readUInt16BE(at + i));
+  for (let n = 0; at > 5 && n < u16(8); n++) if (u16(10 + n * 12) === 0x0112) return u16(18 + n * 12) >= 5;
+  return false;
+}
 function broadcast(event) {
   const data = Buffer.from(JSON.stringify({ event }));
   const sid = eventSession(event);
   for (const c of clients) if (!sid || seesSession(sid, c.deviceId)) {
+    const mine = forFollower(c, event, sid);
+    if (!mine) continue;
     if (c.lightEvents && event.type === 'board_updated')
       c.send({ event: { ...event, board: boardReference(event.board) } });
+    else if (c.picturesApart && (mine.type === 'entry_added' || mine.type === 'entries_changed'))
+      c.send({ event: { ...mine, ...(mine.entry && { entry: tellOfPictures(sid, mine.entry) }), ...(mine.entries && { entries: mine.entries.map((e) => tellOfPictures(sid, e)) }) } });
+    else if (mine !== event) c.send({ event: mine });
     else c.sendRaw(data);
   }
+}
+/** What a page gets of a chat it doesn't hold (server/src/follow.rs): what its lists need, never the words. */
+function forFollower(c, event, sid) {
+  if (!c.followed || !sid || c.followed.has(sid)) return event;
+  const { type, entry, delta } = event;
+  if (type === 'tool_output' || type === 'entries_changed') return null;
+  if (type === 'entry_added' && entry.kind !== 'notice' && !entry.author?.startsWith('subagent:'))
+    return { type: 'entry_noted', session_id: sid, seq: entry.seq, ...(entry.kind === 'tool_result' ? { call_id: entry.call_id } : {}) };
+  if (type === 'session_updated') { const { task, ...session } = event.session; return { type, session }; }
+  if (type === 'stream_started' || type === 'stream_ended') c.parts.delete(sid);
+  if (type !== 'stream_delta') return event;
+  const part = `${delta.part} ${delta.index}`;
+  if (c.parts.get(sid) === part) return null;
+  c.parts.set(sid, part);
+  return { ...event, delta: { ...delta, ...(delta.part === 'tool_call' ? { arguments: '' } : { text: '' }) } };
 }
 // What a chat is doing (`SessionInfo.now`), put together with every change of it as engine/chat_now.rs does,
 // with fewer rules for the words: which of them may stand there is the server's business.
@@ -3154,7 +3200,7 @@ function tellNow(rec) {
   if (waits) now.waits = waits;
   const until = busy ? info.waiting && rec.limitUntil : waits && waits === rec.wake?.words && rec.wake.until;
   if (until) now.until = until;
-  const paused = !busy && /^(Paused after [^.]*?|Cut off by a restart)(?: in one turn)?\./.exec(turn.findLast((e) => e.kind === 'notice')?.text ?? '')?.[1];
+  const paused = !busy && /^(Paused after [^.]*?|Cut off by a restart)(?: in one turn| without anything new)?\./.exec(turn.findLast((e) => e.kind === 'notice')?.text ?? '')?.[1];
   if (paused) [now.stopped, now.helps] = [paused, 'Reply to go on'];
   if (info.status === 'error') {
     [now.stopped, now.helps] = whyStopped(turn.findLast((e) => e.kind === 'notice' && e.level === 'error')?.text ?? '');
@@ -3724,10 +3770,11 @@ class Turn {
     this.complete(call, text, is_error, out?.details ?? exec.details);
     return { call, denied: false, is_error, text, gave_way: !!out?.gave_way };
   }
-  /** The person stopped this one command, not the turn (tools/bash.rs `STOPPED_ALONE`). */
+  /** The person stopped this one command, not the turn (tools/bash.rs `format_result`, `killed_text`, `STOPPED_ALONE`). */
   stopped(rt) {
-    const ms = now() - rt.since;
-    return { text: `${rt.output}[killed · ${(ms / 1000).toFixed(1)}s]\nThe user stopped this command, not your work: go on, and don't start it again unless they ask for it.`, is_error: true, details: { stopped: true, by: 'person', exit_code: null, duration_ms: ms } };
+    const ms = now() - rt.since, id = `job-${hex(4)}`, body = rt.output.trimEnd();
+    return { text: `${body ? `${body}\n` : '(no output) '}[killed · ${(ms / 1000).toFixed(1)}s]\nStopped \`${id}\`; cleanup checked 2 known processes, with none still running. Cleanup is best-effort. A daemon that cleared its environment and detached before observation may escape.\nThe user stopped this command, not your work: go on, and don't start it again unless they ask for it.`,
+      is_error: true, details: { stopped: true, by: 'person', job_id: id, cleanup_pending: false, exit_code: -9, duration_ms: ms } };
   }
   /** What the agent waited for goes on without it: a command as a background job (tools/bash.rs hand_off), with the rest of its `parts`. */
   leave(call, rt, parts) {
@@ -5167,6 +5214,7 @@ async function scenarioSwarmSummary(t, batch) {
 
 const SCENARIOS = [
   [/\bfolder setup\b/i, scenarioFolderSetup],
+  [/^say one word\b/i, async (t, text) => { if (/slowly/i.test(text)) await t.sleep(2500); return t.step({ text: 'Water.' }); }],
   [/^(remind me|look up .* every) /i, scenarioRemind],
   [/^ask me for (a login|a bare login|an api key)/i, scenarioLogin],
   [/^ask me (a (long )?question|yes or no|for a word|two things)/i, scenarioQuestion],
@@ -7555,9 +7603,19 @@ function changedFiles(rec, toSeq) {
   }
   return files;
 }
-/** restore_files: what goes back, what goes, what stays and why. */
-function planFiles(files, dry, res) {
+/** restore_files: what goes back, what goes, what stays and why. `rec.byHand`: files somebody wrote in, and whether that was after the last look (`filesShown`). */
+function planFiles(files, dry, res, rec) {
+  const shown = rec.filesShown ?? new Set();
+  rec.filesShown = new Set();
   for (const [path, f] of files) {
+    const meanwhile = rec.byHand?.get(path) === 'meanwhile';
+    if (rec.byHand?.has(path)) f.touched = true;
+    if (!dry && f.touched && (meanwhile || !shown.has(path)) && (!f.created || shown.has(path))) {
+      res.skipped.push({ path, reason: 'changed meanwhile, by a command or by hand' });
+      continue;
+    }
+    if (dry && meanwhile) rec.byHand.set(path, 'before');
+    if (dry && !(f.created && f.touched)) rec.filesShown.add(path);
     if (!f.created) {
       if (f.touched) res.notes.push(`${path} had changes made after the agent's last edit (by a command or by hand); ${dry ? 'rewinding would overwrite' : 'rewinding overwrote'} them.`);
       res.restored.push(path);
@@ -7589,9 +7647,23 @@ function copySession(src, entries, title, archived = false) {
 const handlers = {
   hello(p, conn) {
     conn.client = `${p.client ?? '?'} ${p.version ?? ''}`.trim();
-    return { ...state.serverInfo, ...(!LEGACY_JOBS && { command_checks: true, job_requests_v2: true, ...(!LEGACY_REMINDERS && { job_reminders: true }) }), ...takesTyped(), ...(!LEGACY_QUEUE && { scoped_stop: true, reads_now: true, moves_queued: true, try_again: true, ...(state.edits !== 'old' && { edits_messages: true }) }), ...(!LEGACY_COMMANDS && { commands: true }), ...(process.env.MOCK_LEGACY_EVENTS ? {} : { light_events: true }), ...(process.env.MOCK_LEGACY_SESSION_LIST ? {} : { session_list_pages: true }) };
+    return { ...state.serverInfo, ...(!LEGACY_JOBS && { command_checks: true, job_requests_v2: true, ...(!LEGACY_REMINDERS && { job_reminders: true }) }), ...takesTyped(), ...(!LEGACY_QUEUE && { scoped_stop: true, reads_now: true, moves_queued: true, try_again: true, gets_ready: true, ...(state.edits !== 'old' && { edits_messages: true }) }), ...(!LEGACY_COMMANDS && { commands: true }), ...(process.env.MOCK_LEGACY_EVENTS ? {} : { light_events: true }), ...(state.picturesInside || process.env.MOCK_LEGACY_EVENTS ? {} : { pictures_apart: true }), ...(process.env.MOCK_LEGACY_SESSION_LIST ? {} : { session_list_pages: true }) };
   },
-  negotiate_events(_p, conn) { conn.lightEvents = true; return true; },
+  negotiate_events(_p, conn) {
+    if (process.env.MOCK_LEGACY_EVENTS) throw badRequest('invalid request: unknown variant `negotiate_events`');
+    conn.lightEvents = true;
+    return true;
+  },
+  negotiate_pictures(_p, conn) {
+    if (state.picturesInside || process.env.MOCK_LEGACY_EVENTS) throw badRequest('invalid request: unknown variant `negotiate_pictures`');
+    conn.picturesApart = true;
+    return true;
+  },
+  follow_chats(p, conn) {
+    conn.followed = new Set(p.session_ids);
+    conn.parts = new Map();
+    return true;
+  },
   list_session_page(p) {
     const cmp = (a, b) => b.updated_at - a.updated_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
     const all = [...state.sessions.values()].map(r => r.info);
@@ -7650,7 +7722,7 @@ const handlers = {
     const since = p.since_seq == null ? null : Number(p.since_seq);
     return snapshot(getRec(p), since);
   },
-  get_session_page(p) {
+  get_session_page(p, conn) {
     const rec = getRec(p);
     if (rec.legacyHistory) throw badRequest('unknown method `get_session_page`');
     const snap = snapshot(rec, Number.MAX_SAFE_INTEGER);
@@ -7663,7 +7735,7 @@ const handlers = {
     const limit = Math.max(1, Math.min(200, p.limit ?? 120));
     let start = end, bytes = 0;
     while (start > 0 && end - start < limit) {
-      const { seq, ts, ...body } = rec.entries[start - 1];
+      const { seq, ts, ...body } = conn?.picturesApart ? tellOfPictures(rec.info.id, rec.entries[start - 1]) : rec.entries[start - 1];
       const size = Buffer.byteLength(JSON.stringify(body));
       if (start < end && bytes + size > 512 * 1024) break;
       bytes += size; start--;
@@ -8077,7 +8149,7 @@ const handlers = {
     };
     if (!after.length) return res; // nothing after that point
     const changed = changedFiles(rec, toSeq);
-    if (files) planFiles(changed, dry, res);
+    if (files) planFiles(changed, dry, res, rec);
     if (dry) return res;
     if (files && (res.restored.length || res.deleted.length)) {
       // Those changes are undone now: a later rewind won't offer them again.
@@ -8113,6 +8185,12 @@ const handlers = {
     }
     res.session = rec.info;
     return res;
+  },
+  /** Somebody writes in a file of this chat's folder. */
+  mock_by_hand(p) {
+    const rec = getRec(p);
+    (rec.byHand ??= new Map()).set(p.path, 'meanwhile');
+    return null;
   },
   /** engine/rewind.rs `edit_message`: back to before the message, and the changed one out in its place. */
   async edit_message(p, conn) {
@@ -8183,6 +8261,14 @@ const handlers = {
       startTurn(rec, ownText(rec.entries.findLast((e) => e.kind === 'user' && !e.author)?.content ?? []));
     }
     return rec.info;
+  },
+  /** engine/claude_code/start.rs: its Claude Code starts while the message is written. Nothing of it is seen. */
+  get_ready(p) {
+    getRec(p);
+    return null;
+  },
+  get_new_chat_ready() {
+    return null;
   },
   abort(p) {
     return stopChat(p, true);
@@ -8413,7 +8499,7 @@ const handlers = {
     const prov = findProvider(need(p, 'id'));
     state.providers = state.providers.filter((x) => x !== prov);
     state.providerKeys.delete(prov.id);
-    if (state.serverInfo.default_model?.provider === prov.id) state.serverInfo.default_model = null;
+    // (What was set for new chats and the other roles goes on naming its models, as on a real server.)
     broadcast({ type: 'providers_changed' });
     return null;
   },
@@ -8859,7 +8945,7 @@ const handlers = {
     if (typeof b !== 'object' || Array.isArray(b)) throw badRequest('bot must be an object');
     const id = String(b.id ?? '').trim();
     const existing = id ? botById(id) : null;
-    if (id && !existing) throw notFound(`Bot not found: ${id}`);
+    if (id && !existing) throw notFound('This bot was deleted.');
     const name = String(b.name ?? '').trim();
     if (!name) throw badRequest('Bot name is required');
     const handle = normHandle(b.handle) || normHandle(name);
@@ -8894,6 +8980,11 @@ const handlers = {
     };
     if (existing) state.bots[state.bots.indexOf(existing)] = bot;
     else state.bots.push(bot);
+    // Whoever may message it still may under its new name for mentions.
+    if (existing && existing.handle !== handle) for (const x of state.bots) if (x.can_message.includes(existing.handle)) {
+      x.can_message = x.can_message.map((h) => (h === existing.handle ? handle : h));
+      broadcast({ type: 'bot_updated', bot: x });
+    }
     broadcast({ type: 'bot_updated', bot });
     return bot;
   },
@@ -8929,6 +9020,7 @@ const handlers = {
     if (next == null && once && j.enabled !== false) throw badRequest('That time has passed. Choose a later one.');
     if (next == null && !once) throw badRequest(`Invalid schedule \`${j.schedule}\`: use 5 or 6 cron fields or "@every 30m"`);
     const existing = j.id ? state.jobs.find((x) => x.id === j.id) : null;
+    if (j.id && !existing) throw notFound('This task was deleted.');
     // An app from before reminders leaves out that it is one.
     const reminder = !LEGACY_REMINDERS && !j.check?.command && (j.reminder ?? existing?.reminder);
     if (existing?.check && !j.check) {
@@ -8954,7 +9046,7 @@ const handlers = {
     if (enabled && over) throw badRequest(`its schedule is over (${over}): raise or clear \`max_runs\`, or set a later \`until\`, to turn it on`);
     if (enabled && until && next > until) throw badRequest('no run would come before its end date (`until`): set a later one');
     const job = {
-      id: j.id || `job_${hex(4)}`, name, schedule: String(j.schedule).trim(), prompt: String(j.prompt ?? ''),
+      id: existing?.id ?? `job_${hex(4)}`, name, schedule: String(j.schedule).trim(), prompt: String(j.prompt ?? ''),
       cwd: expandHome(String(j.cwd || `${HOME}/projects`)),
       ...(j.model?.provider && j.model?.model ? { model: modelRef(j.model) }
         : !LEGACY_JOBS && !botId && j.check?.command ? { model: { provider: '@', model: 'utility' } } : {}),
@@ -8975,6 +9067,12 @@ const handlers = {
     };
     if (existing) state.jobs[state.jobs.indexOf(existing)] = job;
     else state.jobs.push(job);
+    // The chat of its last run is called the same, unless somebody gave it another name.
+    const ran = state.sessions.get(existing?.last_session);
+    if (ran && ran.info.title === existing.name && name !== existing.name) {
+      ran.info.title = name;
+      emitSession(ran);
+    }
     broadcast({ type: 'job_updated', job });
     return job;
   },
@@ -10746,7 +10844,9 @@ function settingsUsage(p) {
       ...(s.plan_changes?.length ? { plan_changes: [...s.plan_changes] } : {}),
     };
   });
-  return { from, to, total, by_model: byModelSorted, by_model_tier: tierRows, by_kind: [...byKind.values()].sort(byUse), by_day: byDay, ...(to - from <= 25 * 3_600_000 && !state.usageNoHours ? { by_hour: settingsHours(byDay, from, to, offsets) } : {}), unpriced, subscriptions };
+  // A server from before the hours of a day knows neither `days_from` nor `first`.
+  const old = state.usageNoHours, begin = Math.min(...(state.usageRowsOnly ? [] : [first.getTime()]), ...(state.usageRows ?? []).map((r) => r.ts));
+  return { from, to, total, by_model: byModelSorted, by_model_tier: tierRows, by_kind: [...byKind.values()].sort(byUse), by_day: old ? byDay : byDay.filter((d) => d.day >= (p.days_from ?? '')), ...(to - from <= 25 * 3_600_000 && !old ? { by_hour: settingsHours(byDay, from, to, offsets) } : {}), unpriced, subscriptions, ...(!old && begin < Infinity ? { first: begin } : {}) };
 }
 /** One day by its hours: real rows in theirs, the made-up rest between nine and six. */
 function settingsHours(byDay, from, to, offsets) {
@@ -10974,7 +11074,12 @@ Object.assign(handlers, {
     if (p.hint !== undefined) k.hint = p.hint;
     return settingsSecurity();
   },
-  get_usage: (p) => { recheckAccountPlans(); return settingsUsage(p); },
+  get_usage: async (p) => {
+    recheckAccountPlans();
+    // A slow line: a month is soon here, what is from before it comes later.
+    if (state.usageLate && p.from < now() - 40 * 86_400_000) await sleep(state.usageLate);
+    return settingsUsage(p);
+  },
   // USAGE (tests): `mock_plan_limits { provider, limits, credits? }` sets what a provider last reported (null: nothing).
   mock_plan_limits(p) {
     const provider = String(need(p, 'provider'));
@@ -11114,6 +11219,7 @@ handlers.mock_tunnel = (p = {}) => {
 // (with `online`); nas runs only as a machine (no device entry).
 // `mock_machines { list?: MachineInfo[] | [], online?: { id, online }, join?: { name, preset?, os? } }` replaces
 // the list, flips one, or has a new computer join (as `tessera node enable '<link>'` would; tests).
+// `ran: { id, action, target, chat, outcome }`: an agent's action started and ended there (`activity`, both times).
 // Chats: "build it on Desktop" (on a machine's name) or "check my machines" runs the `machines` tool:
 // `run` (asks first, unless the chat is YOLO) and `list`.
 function machinesState() {
@@ -11181,6 +11287,15 @@ Object.assign(handlers, {
     return null;
   },
   mock_machines(p = {}) {
+    if (p.ran) {
+      const { id, ...a } = p.ran, m = machineById(id);
+      m.running++;
+      broadcast({ type: 'machines_changed', activity: true });
+      m.running--;
+      m.recent = [{ ts: now(), ...a }, ...m.recent].slice(0, 50);
+      broadcast({ type: 'machines_changed', activity: true });
+      return null;
+    }
     if (Array.isArray(p.list)) state.machines = p.list.map(machineCopy);
     if (p.online) machineById(p.online.id).online = !!p.online.online;
     if (p.join) {
@@ -11319,7 +11434,7 @@ SCENARIOS.unshift([/\b(as (administrator|root)|with sudo)\b.*\bon (desktop|macbo
 // when the bot has no access there, or may only read.
 // Authors of "user" entries that aren't the user's (engine.rs): a plain chat's agent asking a bot writes as
 // `chat:<session id>`, a subagent's task as its bot or `chat:<parent id>`, a job run's instructions as `job:<id>`.
-// `mock_session { title?, kind?, bot_id?, members?, entries: [{ kind: 'user' | 'assistant', text, author? }] }`
+// `mock_session { title?, kind?, bot_id?, members?, entries: [{ kind: 'user' | 'assistant', text, author?, ago? (ms) }] }`
 // → SessionInfo: a session holding these entries as a server stored them (tests: an older server's bot DM).
 const MACHINE_ACCESS = ['no_access', 'read_only', 'allowed'];
 /** What a bot may do on machine `id` before the machine's own say. */
@@ -11373,11 +11488,14 @@ function botMachineAccess(bot, id) {
     rec.legacyHistory = !!p.legacy_history;
     if (p.model) { rec.info.model = modelRef(p.model); rec.info.context.window = windowFor(rec.info.model); }
     for (const e of p.entries ?? []) {
-      const content = e.kind === 'assistant' ? [{ type: 'text', text: String(e.text ?? '') }] : [{ type: 'text', text: String(e.text ?? '') }];
+      const content = [{ type: 'text', text: String(e.text ?? '') }];
+      const more = { ...(e.author ? { author: e.author } : {}), ...(e.ago ? { ts: now() - e.ago } : {}) };
       addEntry(rec, e.kind === 'assistant'
-        ? { kind: 'assistant', content, model: { ...rec.info.model }, usage: zeroUsage(), stop: 'stop', ...(e.author ? { author: e.author } : {}) }
-        : { kind: 'user', content, ...(e.author ? { author: e.author } : {}) });
+        ? { kind: 'assistant', content, model: { ...rec.info.model }, usage: zeroUsage(), stop: 'stop', ...more }
+        : { kind: 'user', content, ...more });
     }
+    // Its last turn ended with the last of them.
+    rec.info.updated_at = Math.max(rec.info.updated_at, rec.entries.at(-1)?.ts ?? 0);
     rec.info.preview = computePreview(rec.entries);
     // How long the chat is, whatever its entries here come to.
     if (p.tokens) { rec.mockTokens = p.tokens; rec.info.context.tokens = p.tokens; rec.info.context.source = 'reported'; }
@@ -11557,7 +11675,8 @@ const composerMock = () => (state.composer ??= { muted: new Set(), delay: 0 });
   for (const method of ['get_session', 'get_session_page']) {
     const getSession = handlers[method];
     handlers[method] = (p, conn) => {
-      const snap = getSession(p, conn);
+      let snap = getSession(p, conn);
+      if (conn?.picturesApart) snap = { ...snap, entries: snap.entries.map((e) => tellOfPictures(snap.info.id, e)) };
       const delay = state.composer?.delay ?? 0;
       if (!delay) return snap;
       const then = JSON.parse(JSON.stringify(snap));
@@ -11816,7 +11935,7 @@ class WsConn {
     try { msg = JSON.parse(raw); } catch { return this.send({ id: 0, error: { code: 'bad_request', message: 'invalid JSON' } }); }
     const id = typeof msg?.id === 'number' ? msg.id : 0;
     const method = msg?.method;
-    recordRequest({ kind: 'rpc', method, bytes: Buffer.byteLength(raw) });
+    recordRequest({ kind: 'rpc', method, bytes: Buffer.byteLength(raw), ...(method === 'read_shared_file' && { file: msg.params?.id }) });
     const handler = typeof method === 'string' && Object.hasOwn(handlers, method) ? handlers[method] : null;
     if (!handler) return this.send({ id, error: { code: 'bad_request', message: `unknown method \`${method}\`` } });
     if (!QUIET) log(`ws#${this.id} → ${method}${msg.params?.session_id ? ` ${msg.params.session_id}` : ''}`);
@@ -11830,7 +11949,10 @@ class WsConn {
     };
     try {
       privateGuard(params, this);
+      // Asking for a chat follows it, and so does making it.
+      if (/^get_session(_page)?$/.test(method)) this.followed?.add(params.session_id);
       const result = handler(params, this);
+      if (/^create_(session|channel)$/.test(method)) this.followed?.add(result.id);
       if (result && typeof result.then === 'function') {
         result.then((r) => this.send({ id, result: r === undefined ? null : privateFilter(method, r, this) }), fail);
         return;
@@ -11857,7 +11979,13 @@ class WsConn {
     } else {
       header = Buffer.alloc(10); header[0] = 0x80 | opcode; header[1] = 127; header.writeBigUInt64BE(BigInt(len), 2);
     }
-    this.socket.write(Buffer.concat([header, payload]));
+    const frame = Buffer.concat([header, payload]);
+    if (!state.writes && !this.line) return void this.socket.write(frame);
+    // A slow line brings one after the other.
+    const line = this.line = (this.line ?? Promise.resolve()).then(() => state.writes && sleep(frame.length * 1000 / state.writes)).then(() => {
+      if (this.line === line) this.line = null;
+      if (this.socket.writable) this.socket.write(frame);
+    });
   }
   close(code = 1000, reason = '') {
     if (this.dead || this.closeSent) return;
@@ -11898,8 +12026,9 @@ function customHeaders(req) {
     .join(' ');
 }
 function handleUpgrade(req, socket, head) {
-  if (now() < (state.awayUntil ?? 0)) return void socket.destroy();
   const url = new URL(req.url ?? '/', 'http://localhost');
+  // (`through`: another device of a test that still reaches the server while the app can't.)
+  if (now() < (state.awayUntil ?? 0) && !url.searchParams.has('through')) return void socket.destroy();
   const reject = (status, body) => {
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`, () => socket.destroy());
   };
@@ -12337,6 +12466,7 @@ async function handleHttp(req, res) {
     return res.end('invalid or revoked token');
   }
   if (p === '/api/ws') return sendJson(res, 426, { code: 'bad_request', message: 'Expected a WebSocket upgrade' }, { Upgrade: 'websocket' });
+  if (p === '/__mock/ahead' && req.method === 'POST') return sendJson(res, 200, { ahead: (ahead = Number(url.searchParams.get('ms')) || 0) });
   if (p === '/__mock/drop' && req.method === 'POST') {
     const hard = url.searchParams.has('hard');
     const n = clients.size;
@@ -12346,8 +12476,9 @@ async function handleHttp(req, res) {
     log(`dropped ${n} WebSocket connection(s)${hard ? ' (hard)' : ''}`);
     return sendJson(res, 200, { dropped: n });
   }
-  if (p === '/__mock/slow' && req.method === 'POST') { // a slow line to the server: it takes `bytes` a second (0: all there is)
+  if (p === '/__mock/slow' && req.method === 'POST') { // a slow line to the server: it takes `bytes` a second (0: all there is); and from it: `back`
     state.reads = Number(url.searchParams.get('bytes')) || 0;
+    state.writes = Number(url.searchParams.get('back')) || 0;
     return sendJson(res, 200, null);
   }
   if (p === '/__mock/updates' && req.method === 'GET') return sendJson(res, 200, { ...updatesHere(), run: undefined });
@@ -12411,6 +12542,7 @@ async function handleHttp(req, res) {
     if (url.searchParams.get('legacy_notification_policy') === '1') notifyState().noPolicy = true;
     // USAGE (tests): only the rows a test sends, or a server from before it told the hours of a day.
     state.usageRowsOnly = url.searchParams.get('usage') === 'rows';
+    state.usageLate = Number(url.searchParams.get('late')) || 0;
     state.usageNoHours = url.searchParams.get('legacy_usage') === '1';
     LEGACY_QUEUE = !!process.env.MOCK_LEGACY_QUEUE || url.searchParams.get('legacy_queue') === '1';
     LEGACY_JOBS = !!process.env.MOCK_LEGACY_JOBS || url.searchParams.get('legacy_jobs') === '1';
@@ -12668,6 +12800,8 @@ async function handleHttp(req, res) {
   if (p === '/__mock/drawn' && req.method === 'GET') return sendJson(res, 200, state.drawn ?? []);
   if (p === '/__mock/file-reads' && req.method === 'GET') return sendJson(res, 200, Object.fromEntries([...(state.sharedFiles ?? [])].map(([id, x]) => [id, x.reads ?? 0])));
   // How shared files arrive (video.mjs): { ms: a piece's time, fail: the next N pieces fail, with code and message }.
+  // { inside: true }: a server from before `negotiate_pictures`.
+  if (p === '/__mock/pictures' && req.method === 'POST') { state.picturesInside = !!JSON.parse(await readBody(req, 1 << 16)).inside; return sendJson(res, 200, {}); }
   if (p === '/__mock/file-pace' && req.method === 'POST') { state.filePace = JSON.parse((await readBody(req, 1 << 16)) || '{}'); return sendJson(res, 200, state.filePace); }
   if (p === '/__mock/file-asked' && req.method === 'GET') return sendJson(res, 200, Object.fromEntries([...(state.sharedFiles ?? [])].map(([id, x]) => [id, { offsets: x.asked ?? [], most: x.most ?? 0 }])));
   if (p === '/__mock/page-preview' && req.method === 'POST') { // PREVIEW: slow, missing, or an older server without previews
@@ -12882,7 +13016,7 @@ function addNotification({ title, body = '', says = '', session_id = null, from 
   }
   if (!delay && !read && !['finished', 'test', 'digest', 'reminder'].includes(kind)) {
     const duplicate = [...ns.list].reverse().find((n) => n.sent && n.source_key === source_key && n.title === title && n.body === body && (n.kind || '') === kind && n.urgent === urgent);
-    if (duplicate && !urgent) { duplicate.repeat_count = (duplicate.repeat_count || 1) + 1; duplicate.reason = 'it says the same as an earlier one'; inboxChanged(); return { ...notificationPayload(duplicate), grouped_into: duplicate.id }; }
+    if (duplicate && !urgent) { duplicate.repeat_count = (duplicate.repeat_count || 1) + 1; duplicate.due_at = t; duplicate.reason = 'it says the same as an earlier one'; inboxChanged(); return { ...notificationPayload(duplicate), grouped_into: duplicate.id }; }
   }
   const fields = { level, source, reason, alert_reason, repeat_count: 1, title: String(title || from).slice(0, 80), body: String(body).slice(0, 600), from, ...(says ? { says } : {}), ...(device ? { device } : {}), urgent: !!urgent, ...(kind ? { kind } : {}), ...(source_key ? { source_key } : {}), ...(quiet ? { quiet: true } : {}), ...((privateHint || state.sessions.get(session_id)?.info.private) ? { private: true } : {}) };
   const earlier = replace === 'unread' && session_id
@@ -13211,13 +13345,13 @@ Object.assign(handlers, {
     }
     for (const { info, entries } of state.sessions.values()) for (const e of info.private ? [] : entries) if (e.kind === 'user' && !e.author) e.content.forEach((part, i) => {
       const note = /^\[Attached image: (.+?) · /.exec(e.content[i + 1]?.text ?? '');
-      if (part.type === 'image' && !/ · saved at /.test(e.content[i + 1]?.text ?? '')) add({ id: `sent:${info.id}:${e.seq}:${i}`, name: note?.[1] ?? 'Photo', mime: part.mime, size: Math.floor(part.data.length / 4) * 3, created_at: e.ts, session_id: info.id, source: 'upload', path: '' }, typedText(e), e.seq);
+      if (part.type === 'image' && !/ · saved at /.test(e.content[i + 1]?.text ?? '')) add({ id: `sent:${info.id}:${e.seq}:${i}`, name: note?.[1] ?? 'Photo', mime: part.mime, size: Buffer.byteLength(part.data, 'base64'), created_at: e.ts, session_id: info.id, source: 'upload', path: '' }, typedText(e), e.seq);
     });
     return hits.sort((a, b) => b.file.created_at - a.file.created_at).slice(0, p.limit ?? 12);
   },
   read_shared_file(p) {
     notifyState();
-    const sent = /^sent:([^:]+):(\d+):(\d+)$/.exec(need(p, 'id')), kept = sent && state.sessions.get(sent[1])?.entries.find((e) => e.seq === Number(sent[2]))?.content?.[sent[3]];
+    const sent = /^sent:([^:]+):(\d+)(?:\.(\d+))?:(\d+)$/.exec(need(p, 'id')), kept = sent && state.sessions.get(sent[1])?.entries.find((e) => e.seq === Number(sent[2]) && (!sent[3] || e.ts === Number(sent[3])))?.content?.[sent[4]];
     const x = sent ? kept?.type === 'image' && { bytes: Buffer.from(kept.data, 'base64') } : state.sharedFiles.get(p.id);
     if (!x) throw notFound('this file is no longer on the server');
     x.reads = (x.reads ?? 0) + 1;
@@ -13230,9 +13364,11 @@ Object.assign(handlers, {
     const len = Math.min(1 << 20, Math.max(1, p.len ?? 1 << 20));
     const part = x.bytes.subarray(off, off + len);
     const piece = { data: part.toString('base64'), offset: off, size: x.bytes.length, eof: off + part.length >= x.bytes.length };
-    // Slow (tests): one piece after the other at `ms` each would hide that several are asked for, so each takes its own time.
+    // Slow (tests): one piece after the other at `ms` each would hide that several are asked for, so each takes its own
+    // time. `line`: that is what a slow line does, one behind the other.
     if (!pace.ms) { pace.flying--; return piece; }
-    return new Promise((done) => setTimeout(() => { pace.flying--; done(piece); }, pace.ms));
+    const at = Date.now(), due = (pace.free = Math.max(at, (pace.line && pace.free) || 0) + pace.ms);
+    return new Promise((done) => setTimeout(() => { pace.flying--; done(piece); }, due - at));
   },
   // ── UPDATES (engine/updates.rs) ──
   get_updates: () => updateStatus(),
@@ -13304,7 +13440,7 @@ Object.assign(handlers, {
 // POST /__mock/draw-chat { title?, model?, running?, private?, turns: [{ q, steps?: [step], answer? }] }: a finished chat, as stored.
 // A step: { say?, show: 'name', title?, html? | markdown? | image?: base64 png, mime?, legacy?, inline? } (the same
 // name again updates that board), { fail: 'why' } (a `whiteboard show` that failed), { share: { name, mime?, data?,
-// size?, width?, height? }, by?: 'whiteboard' }, { bash: 'command' }, or any other call { tool, args?, text?, details? }.
+// size?, width?, height? }, by?: 'whiteboard' }, { bash: 'command' }, or any other call { tool, args?, text?, details?, picture?: { mime, data } }.
 // `{name}` in `say` and `answer` becomes the board's id. `sent: [{ name, mime?, text? | data?, size? }]`: files that went
 // with the question (`picture: true`: as a picture). → { session, boards: { name: id }, calls: { 'name:1': call id }, files: { name: id } }.
 function seedDrawChat({ title = 'Shown in the chat', turns = [], model, private: priv = false } = {}) {
@@ -13325,7 +13461,7 @@ function seedDrawChat({ title = 'Shown in the chat', turns = [], model, private:
       const call = `call_d${hex(3)}${++n}`;
       const say = s.say ? [fill(s.say)] : [];
       if (s.bash) { items.push(A(...say, CALL(call, 'bash', { command: s.bash })), R(call, 'bash', 'ok', { details: { exit_code: 0 } })); continue; }
-      if (s.tool) { items.push(A(...say, CALL(call, s.tool, s.args ?? {})), R(call, s.tool, s.text ?? 'ok', { details: s.details })); continue; }
+      if (s.tool) { items.push(A(...say, CALL(call, s.tool, s.args ?? {})), R(call, s.tool, s.text ?? 'ok', { details: s.details, ...(s.picture && { content: [{ type: 'text', text: s.text ?? 'ok' }, { type: 'image', ...s.picture }] }) })); continue; }
       if (s.fail) { items.push(A(...say, CALL(call, 'whiteboard', { action: 'show', title: s.title ?? 'Failed drawing', html: '<p>x</p>' })), R(call, 'whiteboard', s.fail, { is_error: true })); continue; }
       if (s.share) {
         const file = shareFile({ session_id: id, ...s.share });

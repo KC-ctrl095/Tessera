@@ -28,6 +28,19 @@ struct FakeServer {
     /// Answer like a server older than "only risky ones" (it can't read them).
     old: std::sync::atomic::AtomicBool,
     answered: Mutex<Vec<String>>,
+    /// Far away: no answer to a command's output comes back.
+    far: std::sync::atomic::AtomicBool,
+    /// Pieces of output the machine took back without an answer.
+    taken_back: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// A piece of output on its way.
+struct OnItsWay(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for OnItsWay {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl FakeServer {
@@ -64,6 +77,13 @@ impl Link for FakeServer {
             }
             Request::NodeProgress { call_id, chunk, .. } => {
                 self.progress.lock().push((call_id, chunk));
+                if self.far.load(std::sync::atomic::Ordering::SeqCst) {
+                    let piece = OnItsWay(self.taken_back.clone());
+                    return Box::pin(async move {
+                        let _piece = piece;
+                        futures::future::pending().await
+                    });
+                }
                 Ok(Value::Null)
             }
             Request::NodeScope { scope, .. } => {
@@ -94,6 +114,8 @@ struct Rig {
     stops: Option<u32>,
     /// The next calls come from a bot that may only read files here.
     files_only: bool,
+    /// The server makes the text of the next calls from what comes live.
+    live: bool,
     #[cfg(unix)]
     root: PathBuf,
 }
@@ -156,6 +178,8 @@ async fn rig_with(
         revoked: Default::default(),
         old: Default::default(),
         answered: Mutex::new(Vec::new()),
+        far: Default::default(),
+        taken_back: Default::default(),
     });
     let node = Node::open_with(paths.clone(), home, session).unwrap();
     let (events, rx) = mpsc::unbounded_channel();
@@ -185,6 +209,7 @@ async fn rig_with(
         bot: None,
         stops: None,
         files_only: false,
+        live: false,
         #[cfg(unix)]
         root,
     }
@@ -207,6 +232,7 @@ impl Rig {
                     env: Default::default(),
                     stops: self.stops,
                     files_only: self.files_only,
+                    live: self.live,
                 },
             }))
             .unwrap();
@@ -305,6 +331,7 @@ async fn the_machine_enforces_its_own_scope() {
                 env: Default::default(),
                 stops: None,
                 files_only: false,
+                live: false,
             },
             reason: "outside the folders it allows".into(),
         }))
@@ -1112,6 +1139,123 @@ async fn a_bot_that_may_only_read_files_only_reads_files() {
         look.refused && look.output.contains("may only read files and list folders"),
         "{}",
         look.output
+    );
+}
+
+/// What a command prints and its result leave without a way there and back
+/// for each piece: a server far away gets all of it, and in order, before
+/// it answered anything.
+#[tokio::test]
+async fn output_and_result_dont_wait_for_answers() {
+    if !sandbox_ok() {
+        return;
+    }
+    let mut r = rig().await;
+    r.server
+        .far
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let command = "for i in 1 2 3; do echo line $i; sleep 0.1; echo oops $i >&2; sleep 0.1; done";
+    let id = r.send(r.run(command), PermissionMode::Default, true);
+    let heard = tokio::time::timeout(Duration::from_secs(20), async {
+        while r.server.replies_sent_for(&id).is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // (As it was when the result came.)
+        r.server.progress.lock().clone()
+    });
+    let heard = heard.await.expect("the result waits for an answer");
+    let heard: String = heard.into_iter().map(|(_, t)| t).collect();
+    assert_eq!(heard, "line 1\noops 1\nline 2\noops 2\nline 3\noops 3\n");
+    assert!(r.reply(&id).await.ok);
+}
+
+/// A result that leaves while output is still on its way takes nothing of
+/// that back: the client ends the whole connection when a message breaks off
+/// while it is written, and with it all else that runs on this machine.
+#[tokio::test]
+async fn a_result_takes_back_nothing_that_is_on_its_way() {
+    if !sandbox_ok() {
+        return;
+    }
+    let mut r = rig().await;
+    r.server
+        .far
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    r.live = true;
+    // More than may be on its way, so the wait of 5 s runs out for both.
+    let seq = r.run("seq 100000");
+    let mut ids = vec![r.send(seq.clone(), PermissionMode::Default, true)];
+    ids.push(r.send(seq, PermissionMode::Default, true));
+    for _ in 0..ids.len() {
+        let answer = tokio::time::timeout(Duration::from_secs(20), r.replies.recv());
+        let (_, answer) = answer.await.expect("the machine answers").unwrap();
+        assert!(answer.ok && answer.output.len() < 200, "{answer:?}");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let taken_back = &r.server.taken_back;
+    assert_eq!(taken_back.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let sent = r.server.progress.lock().clone();
+    // What is missing is named where it is missing.
+    for id in &ids {
+        let last = sent.iter().rfind(|(i, _)| i == id).unwrap();
+        assert_eq!(
+            last.1,
+            "\n[The connection was too slow for the rest of this output]\n"
+        );
+    }
+    // The room is one for both, or a letter's echo would wait twice as long.
+    let sent: usize = sent.iter().map(|(_, t)| t.len()).sum();
+    assert!(sent < 150_000, "{sent} bytes without an answer");
+}
+
+/// Output that came live isn't sent again with the answer to a server that
+/// makes the text of it itself; a server that doesn't say so gets it all.
+#[tokio::test]
+async fn output_that_came_live_isnt_sent_twice() {
+    if !sandbox_ok() {
+        return;
+    }
+    let mut r = rig().await;
+    let work = r.work.display().to_string();
+    let run = |command: &str, limit| NodeAction::Run {
+        command: command.into(),
+        cwd: work.clone(),
+        timeout_secs: Some(limit),
+        admin: false,
+    };
+    let sent = |r: &Rig, id: &str| -> usize {
+        let all = r.server.progress.lock();
+        all.iter()
+            .filter(|(c, _)| c == id)
+            .map(|(_, t)| t.len())
+            .sum()
+    };
+    let lines = "seq 40000";
+    for live in [true, false] {
+        r.live = live;
+        let id = r.send(run(lines, 60), PermissionMode::Default, true);
+        let answer = r.reply(&id).await;
+        assert!(answer.ok && answer.exit_code == Some(0), "{answer:?}");
+        assert_eq!(sent(&r, &id), 228_894);
+        let end = answer.output.lines().next_back().unwrap();
+        assert!(end.starts_with("[exit 0 · "), "{end}");
+        if live {
+            assert!(answer.output.len() < 200, "{} bytes", answer.output.len());
+        } else {
+            assert!(answer.output.len() > 228_000);
+        }
+    }
+    r.live = true;
+    let quiet = r.send(run("true", 60), PermissionMode::Default, true);
+    let answer = r.reply(&quiet).await.output;
+    assert!(answer.starts_with("(no output) [exit 0"), "{answer}");
+    let slow = run("seq 40000; sleep 30", 1);
+    let slow = r.send(slow, PermissionMode::Default, true);
+    let answer = r.reply(&slow).await.output;
+    let end = answer.lines().next_back().unwrap();
+    assert!(
+        answer.len() < 200 && end.starts_with("[stopped: the time limit"),
+        "{answer}"
     );
 }
 

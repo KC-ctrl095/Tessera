@@ -98,7 +98,11 @@ say. All of it is optional:
   on, else the first that is stuck, else the first still to come, and nothing for
   a plan that wasn't touched in this turn. Older servers sent the steps done.
 - `waits`, `until`: what of its own it waits for (helpers, its model, a usage
-  limit, a time), and when that ends.
+  limit, a time), and when that ends. A chat at rest that goes on by itself
+  (`job` `wake`) says it in its agent's words ("Waiting for the training") or as
+  "Waiting"; `until` is then when it looks again, absent when it goes on with the
+  end of a command, or at a time Claude Code set itself. What begins its next turn
+  is a user entry with author `job-wake` (none for Claude Code's own).
 - `stopped`, `helps`: why the last turn ended before the work did, until the next
   one starts or the chat is rewound, and the one thing that helps. `until` is then
   when the limit that stopped it resets. The person's own Stop leaves nothing.
@@ -148,7 +152,8 @@ chats, newest first: `FileHit { file: SharedFile, said, session_title, seq? }`.
 They are found by their names and by what was written with them (`said`), or by
 their kind: "photos", "videos", "recordings", "files". A picture that was sent
 within a message is there too, as a `file` without a `path`; its `id` works in
-`read_shared_file`. `limit` is 12 when absent. Older servers reject it.
+`read_shared_file` (as does the one of a picture that a message only tells of,
+`negotiate_pictures`). `limit` is 12 when absent. Older servers reject it.
 
 ## HTTP endpoints (server)
 
@@ -243,7 +248,13 @@ front of a public tunnel so strangers can't reach the endpoints at all.
 
 ## Rust client transport and request admission
 
-Desktop/Android shells and the CLI use the Rust client. Its reader runs while
+Desktop/Android shells and the CLI use the Rust client. With the server's key
+pinned it opens an address right away (the key, not a health check, tells the
+right server): after the socket is open and the login is answered it may ask,
+three turns in all after TCP. An address that takes the connection and then
+says nothing for 5 seconds counts as nobody there. `GET /api/health` is asked
+only after a failure, for the words of its message, and before a login on this
+computer without a pinned key. Its reader runs while
 frames are being written. No inbound activity for 40 seconds closes the link
 (regardless of outgoing progress). Foreground probes have a fixed 2.5-second
 ceiling starting only after their Ping is flushed, or reconnect immediately
@@ -359,6 +370,20 @@ without a new message; in any other state it changes nothing. Claude Code
 does its own retries: there only the second half applies.
 `server_info.try_again: true` says that the server knows the request.
 
+`get_ready { session_id }` → null says that someone writes the next message of
+this chat, and nothing of what. A chat that runs in Claude Code has it started
+by the time the message is sent; anywhere else, and wherever something speaks
+against it, nothing happens. No entry, no event and no error tells of it, and
+no model is asked. An app sends it with the first letter of a message, and
+never waits for the answer. (Another choice of model or settings with
+`update_session` needs no second one.)
+`get_new_chat_ready { cwd?, model?, bot_id?, thinking?, permission?, fast?,
+subagents? }` → null is the same for a chat that doesn't exist yet: what
+`create_session` and `update_session` are given when it is made. It is made by
+those alone, and nothing shows of it before. Sent again after another choice:
+each device has one such chat, and the last one counts.
+`server_info.gets_ready: true` says that the server knows both.
+
 A turn that failed ends with a notice of level `error`. Its first line is for
 the person ("Claude Opus is busy."); what follows is what the provider
 said, for who asks. Older servers write one line ("Model request failed: …").
@@ -389,9 +414,13 @@ input cannot move the resume boundary past it. Failed/untaken sends persist an
 empty delivery version, so continue/restart sends the full current ledger plus
 unseen work. Pre-fix `ledger_version` JSON values are deliberately not trusted;
 old links retain their CLI session/context, but get one full ledger resend.
+A change the agent makes itself with `task` counts as confirmed: it is not told
+back.
 UUIDs stay in stdin/replay transport metadata, not prompt text. The SDK contract
 supports them. The tests use a stand-in for Claude Code.
-Unchanged Claude Code work state is a one-line hash/version marker. Native
+Unchanged Claude Code work state is a one-line hash/version marker. The first
+message after a compaction carries all of it. A full copy sent with a command
+(`/compact`, a skill) confirms no version, so the next message has it again. Native
 in-place checkpoint nudges do the same when their cached checkpoint already
 holds that ledger; a replacement checkpoint still carries one bounded full copy.
 `TaskLedger.archived` is optional (`{section: {count, artifact}}`), defaulting to
@@ -454,17 +483,23 @@ the app.
 **Sessions** use Noise `NK_25519_ChaChaPoly_BLAKE2s`, prologue
 `tessera/e2e/1`, against the pinned key over `GET /api/secure`:
 
-1. Device → server: handshake message 1 (binary frame).
+1. Device → server: handshake message 1 (binary frame). It may stand in the
+   address too, `?first=<base64, with + and / as %2B and %2F>`: the answer
+   then comes with the open socket, a round trip earlier. The device sends it
+   as the first frame all the same, for older servers, which don't
+   look at the address. One that differs from the address ends the
+   connection. It holds a key made for this one connection and no secret, so
+   it may stand in a proxy's log.
 2. Server → device: handshake message 2. If the server can't read message 1
    (usually because the device pinned another key), it closes with code
    **4001**.
 3. From then on every WebSocket binary frame is one Noise transport message
    (≤ 65 535 bytes). Its plaintext is `flag ‖ data`, where flag `1` ends a
-   message and `0` means more follows. Reassembled messages are capped at
-   64 MiB. Nonces are implicit counters, so any tampering, reordering or
-   replay ends the connection.
-4. The first message is `SessionAuth { token, proof? }`, sent after the
-   handshake so the token has forward secrecy. A web browser adds `proof`:
+   message and `0` means more follows; `3` and `7` end a packed one (below).
+   Reassembled messages are capped at 64 MiB. Nonces are implicit counters,
+   so any tampering, reordering or replay ends the connection.
+4. The first message is `SessionAuth { token, proof?, unpacks? }`, sent after
+   the handshake so the token has forward secrecy. A web browser adds `proof`:
    its key's signature (ECDSA P-256 with SHA-256, `r ‖ s`, base64) over
    `tessera browser login v1` (`e2e::BROWSER_PROOF`) followed by the Noise
    handshake hash, so a login works only with the key and only for that
@@ -472,7 +507,40 @@ the app.
    without a valid proof gets the same refusal as an unknown token; while web
    access is off, every login at `/web` is refused with "Web browser access
    is turned off on this server.", and the page keeps its pairing). After
-   that the connection carries the JSON messages below.
+   that the connection carries the JSON messages below. A device needn't wait
+   for the reply with its first questions: a refused login ends the connection
+   before any of them is read. The apps wait with whatever changes something
+   until the reply came.
+
+**Packed messages.** `SessionAuth.unpacks: { from, words? }` says that the
+device opens packed messages and from which length on (in bytes) it gains by
+them. The server may then send a message as raw deflate (RFC 1951), sealed
+like any other; flag `3` instead of `1` ends it. A device that said the number
+of the protocol's words it has (`words: 1`, `crates/secure/src/words.txt`) may
+get flag `7`: the same with these words in front, as if they had been said
+before, which halves a small event. The words are part of the program and the
+same for everybody; other words get another number.
+
+- **Every message is packed by itself**, never with anything of another one.
+- **No text gets shorter because of another one in its message.** The packer
+  goes over the message with zeros in place of every text, then packs each text
+  by itself (`crates/secure/src/pack.rs`); one after the other that is a stream
+  like any, and a device needs to know nothing of it. A text is every string,
+  except under a few names that only ever hold the program's own words and ids
+  (`OURS`); a value with a shape of its own (`arguments`, `details`, `geometry`,
+  `opaque`) is one as a whole.
+- Only named answers and events are packed (`crates/server/src/packing.rs`):
+  chats, lists, notes, boards. Never an answer with a credential in it
+  (pairing codes, access headers, sign-ins), a terminal, a web view's
+  pictures or anything for a machine.
+- What is packed already (pictures, sound, files) goes as it is, and so does
+  whatever packing would make less than an eighth smaller.
+- An opener refuses packed messages it didn't ask for, and unpacks at most
+  what a message may have in all (the limit of reassembly): a small message
+  that would grow beyond it ends the connection at that point.
+- Devices don't pack what they send. Older servers ignore `unpacks`, older
+  devices never get a packed message. The Rust client asks for it from 100
+  bytes on and not on this computer (loopback), the web app from 2,048 on.
 
 A client with a pinned key never falls back to plaintext. Text frames on an
 encrypted connection end it.
@@ -510,9 +578,22 @@ Server → client (`ServerMessage`), one of:
 { "event": { "type": "entry_added", "session_id": "…", "entry": { … } } }
 ```
 
-The first request on a connection should be `hello`. Every authenticated
-connection receives **all** events (the harness is single-owner); clients filter
-by `session_id`. A machine's connection (`tessera node`) receives none of them.
+The first request on a connection should be `hello`; others may follow at once,
+without waiting for its answer. Every authenticated connection may receive
+**all** events (the harness is single-owner); clients filter by `session_id`. A
+machine's connection (`tessera node`) receives none of them.
+
+`follow_chats { session_ids }` → `true`: from then on what is said and done in a
+chat comes only for the chats this connection holds, which are the ones named,
+those it asks for (`get_session`, `get_session_page`) and those it creates. Of
+every other chat comes what a list of chats and a notification need:
+`session_updated` without `task`, `entry_noted { session_id, seq, call_id? }`
+instead of `entry_added` (notices and helpers' reports come whole), of
+`stream_delta` the first of each part, empty, and no `tool_output` or
+`entries_changed`. Everything else comes as ever. Opening such a chat brings its
+words with the snapshot. Sent again it names all of them anew; more than 4,096
+chats mean every chat. A connection that never sends it gets everything, as
+before. Older servers answer it with an error, which the apps ignore.
 
 `stream_delta` events batch text, thinking and tool-call progress for about
 40 ms. A tool-call start, `stream_ended` and errors go out at once. Tool deltas
@@ -533,7 +614,9 @@ A later delivered entry does not prove that earlier entries arrived. An explicit
 resync during an in-flight snapshot must arrange another fetch after it, including
 first loads and the final bounded snapshot/event race retry. Foregrounding fetches
 open chats once even if their cached status says idle. There is no idle-chat
-polling loop.
+polling loop. The dropped events may have told of anything, so a client also asks
+for its lists again as on a new connection (chats, bots, tasks, notes, models),
+but not more often than twice a minute: on a slow link they are part of the load.
 
 `memory_report` → the server's account of its memory (the shape is the
 server's own, read by `tessera doctor`): the process's private and resident
@@ -673,19 +756,37 @@ Events (`listen`):
 | Event             | Payload |
 |-------------------|---------|
 | `tessera://event` | `Event` |
+| `tessera://events` | `[when, Event][]` (Android): what came while the app was away, `when` in ms |
 | `tessera://status`| `ConnectionStatus` |
 | `tessera://open-session` | `{ sessionId: string }`: a notification was tapped |
 | `tessera://servers` | –: the shell changed the saved servers itself (a server's `endpoints`/`headers` after `get_server_route`); read them again with `servers_get` |
 
 Where WebKit draws the page (Linux, macOS, iOS) `tessera://event`, `tessera://status`
 and `tessera://servers` are not emitted, the page asks for them:
-`page_events { page: 0, after: 0 }` starts to read, `page_events { page, after }`
-waits for what came after that. Both answer `{ page, after, news: [[name, payload]] }`,
-in order and about 64 KB at a time. `null` means there is nothing to read here:
+`page_events { page: 0, after: 0, unseen: false }` starts to read, `page_events { page,
+after, unseen }` waits for what came after that. Both answer `{ page, after, news:
+[[name, payload]] }`, in order and about 64 KB at a time. An event that waited longer than
+0.1 s comes as `tessera://events`, `[[when, Event]]`, `when` in ms: the page reckons from
+that how long a step took. `unseen: true` says that nobody sees the page (minimised, on
+another workspace) and no voice is on. Then `session_updated`, `entry_added`,
+`entry_noted`, `entries_changed`, `stream_started`, `stream_delta`, `stream_ended`, `tool_started`,
+`tool_output`, `queue_changed`, `job_updated`, `browser_frame` and `machines_changed
+{ activity: true }` come together, once a second and up to 2 MB, and anything else at once
+with all that came before it. `page_seen` says that somebody looks again. `null` means there is nothing
+to read here:
 `listen` (Windows, Android), or a page loaded later reads now. An answer that was
 lost comes again to the same question. A page more than 8 MB behind misses events
 and gets a `resync` instead. `rpc` holds its answer back, half a second at most,
 until the page has taken the news that came before it.
+
+On Android `stream_started`, `stream_delta`, `stream_ended`, `tool_started`, `tool_output`,
+`entry_added`, `entry_noted`, `session_updated` and `machines_changed { activity: true }` wait
+in the shell while the app isn't on the screen: each script wakes the web view's processes,
+for a page nobody sees. They come as one `tessera://events`, all of them and in order: before
+anything else the page is told, when it asks something (nothing waits until the answer is
+there), after 30 seconds or 64 KB, and when the app is back. A `session_updated` that says
+something new about where the chat stands (`status`, or `needs`, `done`, `stopped`, `ended` in
+`now`) goes at once.
 
 `rpc` requires the saved ID of the server that owns the app's current
 workspace. The shell refuses the call if the installed client is for a
@@ -854,9 +955,10 @@ read. In every other chat a steer is in `queued` until the model gets it.
 
 `SessionInfo.waited_ms` (optional; absent from older servers and when it is 0)
 is how long the running turn has waited for its person so far: for the answer to
-an approval or a question. A clock that shows how long the turn works leaves it
-out. The next result of a call says how much of it came before it, in
-`details.waited_ms`: a finished turn's time leaves that out.
+an approval or a question, also while the server restarted. A clock that shows
+how long the turn works leaves it out. The next result of a call says how much
+of it came before it, in `details.waited_ms`: a finished turn's time leaves that
+out.
 
 `abort`, `abort_turn` and `abort_all` (the chat's own Stop) end what the agent
 is doing, never what the user said to it meanwhile. Their waiting steers, then
@@ -1011,7 +1113,8 @@ chat whose agent asks is not held or waited for. `hold_secs: 0` ends the own
 hold, or without `job` all of them. A held chat says so in
 `SessionInfo.waiting`. The command line has it as `tessera service wind-down
 [--timeout 15m] [--cancel]`, which ends with `safe to restart` (exit 0), with
-what is left when the time is over (3), or with 4 for an older server.
+what is left when the time is over (3), with 4 for an older server, or with 1
+for a server that runs but doesn't answer.
 
 After a restart, sessions that were running are marked `interrupted` with a
 notice. The serving process continues some by itself: those a stop on purpose
@@ -1326,13 +1429,15 @@ when their chat is deleted. On first start with this table, usage already
 stored in chats is counted once (titles and summaries weren't stored, so only
 turns).
 
-`get_usage { from?, to?, utc_offsets? }` (unix ms; default the last 30 days
-up to now; `utc_offsets: [UtcOffset { since, minutes }]` is the asking
+`get_usage { from?, to?, utc_offsets?, days_from? }` (unix ms; default the last
+30 days up to now; `utc_offsets: [UtcOffset { since, minutes }]` is the asking
 device's time zone over the period, its offset from UTC in minutes east from
 each instant on, oldest first, the first also standing for everything before
-it: at most 400, ±18 h, in order, else `bad_request`) →
+it: at most 400, ±18 h, in order, else `bad_request`; `days_from`
+(`YYYY-MM-DD`) leaves the days before it out of `by_day`, nothing else: the
+device has them) →
 `UsageReport { from, to, total, by_model, by_kind, by_day, by_hour?,
-by_model_tier?, unpriced, subscriptions }`:
+by_model_tier?, unpriced, subscriptions, first? }`:
 - `UsageTotals { requests, input, output, cache_read, cache_write, cost_usd?,
   api_cost_usd?, cost_fast_price_fallback?, api_fast_price_fallback? }`:
   `cost_usd` is the billed-per-token estimate (API keys, and
@@ -1367,6 +1472,12 @@ by_model_tier?, unpriced, subscriptions }`:
   time zone (older apps don't send theirs);
 - `by_hour?: [DayUsage]`: the same by hour (`day` is `"YYYY-MM-DD HH"`),
   only for a period of one day. Absent for longer ones and on older servers;
+- `first?`: when the first request of all was recorded (unix ms), whatever the
+  period; absent when there is none and on older servers. A device that wants
+  the whole history asks for it in parts, the newest first, back to here: one
+  answer about a busy year is hundreds of kB, and on a slow line everything
+  else would wait behind it. For a long time it shows it then asks with
+  `days_from` and has only the totals sent;
 - `unpriced`: `provider/model` of hosted models used in the period whose
   price is unknown (their requests count in no cost). Local servers are
   never listed: they cost nothing unless the user sets a price;
@@ -1956,7 +2067,10 @@ subagent sessions.
   only if they are unchanged since the agent last wrote them; otherwise they
   are left alone and listed in `skipped` with a reason. A restored file that
   also had later changes by other means is still restored, with a line in
-  `notes`. **Changes made by shell commands are not undone**: those commands
+  `notes`, if the last dry run in the chat showed it as it is. What was changed
+  after that (while the user was asked) is never overwritten or deleted: the
+  file is in `skipped`, "changed meanwhile, by a command or by hand".
+  **Changes made by shell commands are not undone**: those commands
   are listed in `not_undone`. When only files are rewound, the agent gets a
   user entry with author `harness` saying what was undone.
 - **Conversation.** The session keeps its id; entries after `to_seq` are
@@ -2318,9 +2432,11 @@ Any device:
   to turn itself off (it records that locally) and refuses its hellos until
   it is turned on again on that computer (a higher `generation`). Revoking
   the device (`revoke_device`) revokes its machine too.
-- Event `machines_changed` (no payload): fetch `list_machines` again. Sent
+- Event `machines_changed { activity? }`: fetch `list_machines` again. Sent
   when machines come and go, change scope, pause, and when actions start or
-  end.
+  end. `activity: true` (left out otherwise): an action started or ended, so
+  only `running` and `recent` are new, and an app that shows neither has
+  nothing to fetch. An older server never sends it.
 
 Machine logins. A token is either a device's own login (everything a device
 may do) or a machine login, which may only send `hello` (answered without the
@@ -2377,12 +2493,13 @@ The machine's own connection (end-to-end encrypted, its machine login):
   is always offered: its checked chosen-folder reads/writes need no backend
   capability; without a working `sandbox`, the preset sets `commands: false`.
 - Event `node_call { call: NodeCall { call_id, action, session_id, chat,
-  mode, approved, stops?, files_only? } }` (`stops`: the machine's `MachineScope.stops`
+  mode, approved, stops?, files_only?, live? } }` (`stops`: the machine's `MachineScope.stops`
   when the action was asked for; a machine refuses a call from before its
   user's latest Stop, even after a Resume. Older servers send none: then only
   the Stop itself, while it lasts, holds such calls back; `files_only`: the bot
   acting may only read files and list folders there, so the machine refuses
-  anything else for it, looking at the screen included), where `action` is `{ action: "read", path, offset?,
+  anything else for it, looking at the screen included; `live`: see
+  `node_reply` below), where `action` is `{ action: "read", path, offset?,
   limit? } | { action: "list", path } | { action: "write", path, content } |
   { action: "edit", path, old, new, all } | { action: "run", command, cwd,
   timeout_secs?, admin? } | { action: "desktop", desktop: DesktopOp, look? }`
@@ -2414,8 +2531,12 @@ The machine's own connection (end-to-end encrypted, its machine login):
   server-redacted progress so node-side truncation cannot expose a fragment.
   Then `node_reply { call_id, result: NodeResult { output, ok,
   refused, exit_code?, image? } }` → null (`image`: `NodeImage { mime, data
-  (base64), width, height }`, a checked file picture or desktop screenshot). Only
-  that connection's answers to calls
+  (base64), width, height }`, a checked file picture or desktop screenshot).
+  For a `run` with `live` whose output came as `node_progress`, `output` is
+  only its last lines (how the command ended); an older machine repeats all
+  of it. What hasn't left 5 s after the command ended stays on the machine,
+  and the last `node_progress` says so in the output's own text. Only that
+  connection's answers to calls
   routed to it count; anything else is refused.
 - A foreground run can become a server-side `job` without any new wire action.
   The original call keeps its progress stream and node-enforced time limit.
@@ -2720,7 +2841,8 @@ The server assigns `level` (`page`, `digest`, `silent`), `source` (bot,
 chat, job, helper, system or external), stable `source_key`, a short plain
 `reason` and `repeat_count` (at least one). Missing fields have serde defaults
 and TypeScript fields are optional for old servers. An ordinary exact repeat
-returns `grouped_into` with the original id and increments the existing count.
+returns `grouped_into` with the original id, increments the existing count and
+moves its `due_at`, and so its place in the list, to now (`created_at` stays).
 Changed text has a fresh id and stays as a separate item. Urgent revisions
 always remain deliverable, even when repeated. No per-source time throttle
 can hide a first occurrence or urgent flag.
@@ -2824,11 +2946,12 @@ reservation/count together. An old run cannot end a duty reassigned to another b
 
 Older servers know none of them: apps offer them only where it is advertised.
 
-`save_job`: a limit left out keeps the stored one (older apps don't know
-them) and `0` clears it; `runs`, `last_end` and `ended` are the server's;
-turning on a job whose schedule is over fails until its limit is raised or
-cleared (`bad_request`), as does one with no run before its `until`.
-Older servers ignore the new fields.
+`save_job`: an empty `id` makes a job, one the server doesn't have (deleted on
+another device meanwhile) is `not_found`; servers up to 0.3.0 made it again. A
+limit left out keeps the stored one (older apps don't know them) and `0` clears
+it; `runs`, `last_end` and `ended` are the server's; turning on a job whose
+schedule is over fails until its limit is raised or cleared (`bad_request`), as
+does one with no run before its `until`. Older servers ignore the new fields.
 
 `ServerInfo.command_checks` advertises these additive job fields:
 `thinking?` and `check?: { command, notify?, urgent_pattern?, only_when_changed? }`.
@@ -3121,6 +3244,18 @@ Offscreen references do not trigger downloads. A duplicate reference must not
 evict the same version's already fetched body. Without negotiation, the server
 continues sending the complete boards that older clients expect. New clients
 leave this off when an older server does not advertise support.
+
+`hello.pictures_apart` advertises `negotiate_pictures`, such an opt-in for the
+pictures in messages, returning true. On these connections `get_session`,
+`get_session_page`, `entry_added` and `entries_changed` carry an image of
+16 KB of base64 or more as `{ "type": "image", "mime", "data": PictureRef }`,
+with `PictureRef { id, size, width?, height? }` where the text stands
+otherwise. `id` works in `read_shared_file`, for that message only; `width` and
+`height` are its sides as it is drawn. A page of the history isn't full because
+of such pictures, up to 8 MB of them. The apps ask for the pictures the user sent when
+they are seen (for somebody who goes up through the chat, a little before), and
+for a tool's when its step is opened. `send` and `edit_message` take pictures
+with their data only.
 
 
 `create_board { session_id, title, content, placed? }` → `Whiteboard` with
@@ -3775,8 +3910,10 @@ ids, checked on save: only existing notes are kept, at most 50) and
 - Bot chats have everything other chats have: whiteboards, notes, attachments,
   fast mode, the subagents switch (and the browser where the preset allows).
 
-- `list_bots` / `save_bot {bot}` (empty `id` creates; the handle is normalised
-  and must be unique) / `delete_bot {id}`; events `bot_updated`, `bot_removed`.
+- `list_bots` / `save_bot {bot}` (empty `id` creates, one the server doesn't
+  have is `not_found`; the handle is normalised and must be unique, and other
+  bots' `can_message` follow a changed one) / `delete_bot {id}`; events
+  `bot_updated`, `bot_removed`.
 - **Bot chat**: `create_session { bot_id }`. The session's `bot_id` is set,
   and its model, thinking, permission and cwd default to the bot's (model
   and thinking keep following it, see Models). Assistant

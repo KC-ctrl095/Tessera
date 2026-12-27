@@ -1,6 +1,7 @@
 // Work, counted and never timed, so a slow computer changes none of it: how much of a chat of 6,241 entries is read
-// when one more arrives, and how many elements are styled anew by a page that turns, a grip that is held, a turn at
-// work with nothing arriving and a piece of an answer. Each of these once took in the whole chat or both tiles.
+// when one more arrives, how many elements are styled anew by a page that turns, a grip that is held, a turn at
+// work with nothing arriving and a piece of an answer, how often such pieces ask what is marked, and what one more
+// page of earlier messages sets to work. Each of these once took in the whole chat or both tiles.
 import { check, device, finish, mock, run, signIn, sleep, wsClient } from './cdp.mjs';
 
 const T = '.pane.focused .transcript';
@@ -16,6 +17,17 @@ async function styling(p, act) {
   events.sort((a, b) => a.ts - b.ts);
   const passes = events.filter((e) => e.name === 'UpdateLayoutTree' && e.args?.elementCount).map((e) => e.args.elementCount);
   return { passes: passes.length, all: passes.reduce((a, b) => a + b, 0), most: Math.max(0, ...passes), layouts: events.filter((e) => e.name === 'Layout').length };
+}
+/** How often functions of the interface ran while `act` did, by their names: the engine counts them. */
+async function calls(p, names, act) {
+  await p.send('Profiler.enable');
+  await p.send('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
+  await p.send('Profiler.takePreciseCoverage');
+  await act();
+  const all = (await p.send('Profiler.takePreciseCoverage')).result.flatMap((script) => script.functions);
+  await p.send('Profiler.stopPreciseCoverage');
+  await p.send('Profiler.disable');
+  return Object.fromEntries(names.map((name) => [name, all.filter((f) => f.functionName === name).reduce((n, f) => n + f.ranges[0].count, 0)]));
 }
 const touch = (p, type, x, y) => p.send('Input.dispatchTouchEvent', { type, touchPoints: x === undefined ? [] : [{ x, y }] });
 async function stroke(p, from, to, y, steps = 14) {
@@ -44,7 +56,7 @@ run(async () => {
   await signIn(p, 'Work counts');
   await p.eval(`(async () => {
     window.W = { ws: await __mod('lib/workspace.ts'), s: await __mod('lib/store.ts'), h: await __mod('lib/history.ts') };
-    W.raw = (await import(performance.getEntriesByType('resource').map((e) => e.name).find((n) => n.includes('solid-js_store')))).unwrap;
+    W.raw = (await __lib('solid-js_store')).unwrap;
     W.frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
     W.ws.openSession('${rich}', { pane: W.ws.workspace.focused() });
   })()`);
@@ -115,7 +127,13 @@ run(async () => {
   check(thought <= 60, 'eighty pieces of reasoning nobody opened style nothing but the sign', thought);
   await p.eval(`(async () => { for (let i = 0; i < 8; i++) await W.piece('These words begin one paragraph of the answer. '); })()`);
   await sleep(600);
+  // To say what is marked on the page the browser lays it out first.
+  await p.eval(`(() => {
+    W.asked = 0;
+    for (const [on, get] of [[Document.prototype, Document.prototype.getSelection], [window, window.getSelection]]) on.getSelection = function () { W.asked++; return get.call(this); };
+  })()`);
   await styling(p, () => p.eval(`(async () => { for (let i = 0; i < 60; i++) await W.piece('and it goes on '); })()`));
+  const asked = await p.eval('W.asked');
   const each = [];
   for (const e of events) {
     if (e.name === 'piece') each.push(0);
@@ -123,6 +141,7 @@ run(async () => {
   }
   const usual = each.slice().sort((m, n) => m - n)[each.length >> 1];
   check(each.length === 60 && usual <= 8, 'a piece of an answer styles the paragraph it lands in, nothing else', { usual, each: each.join(' ') });
+  check(asked <= 2, 'and sixty of them don\'t each ask the browser what is marked on the page', asked);
   await p.eval(`W.s.applyEvent({ type: 'entry_added', session_id: '${a}', entry: { kind: 'assistant', seq: ++W.seq, ts: Date.now(), model: W.model, stop: 'tool_use', content: [{ type: 'text', text: 'These words begin one paragraph of the answer.' }, { type: 'tool_call', id: 'count-first', name: 'read', arguments: { path: '/synthetic/first' } }] } })`);
   await sleep(600);
   const read = await p.eval(`(async () => {
@@ -145,8 +164,56 @@ run(async () => {
   check(read.entries > 6000, 'the whole chat is there', read);
   check(read.reads <= 600 && read.seen <= 600, 'an entry that arrives reads the end of the chat, never all of it', read);
   check(await p.eval(`document.querySelector('.pane.focused').textContent.includes('count-9') || W.raw(W.s.state.sessions['${a}'].entries).at(-1).call_id === 'count-9'`), 'and all of them arrived');
+
+  console.log('— a long, rich chat on a page of its own: one more page of it, and its tables —');
+  const long = (await ws.rpc('mock_transcript_perf', { turns: 750 })).result.id;
+  const q = await device();
+  await q.viewport(412, 915, true, 1);
+  // Tables whose width the browser compares in every frame, and rows that still settle in when their page is put out of view.
+  await q.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    const of = ResizeObserver.prototype, { observe, unobserve } = of, tables = window.__tables = new Set(); window.__settling = 0;
+    of.observe = function (el, ...how) { if (el.localName === 'table') tables.add(el); return observe.call(this, el, ...how); };
+    of.unobserve = function (el) { tables.delete(el); return unobserve.call(this, el); };
+    const add = DOMTokenList.prototype.add; DOMTokenList.prototype.add = function (...names) { add.apply(this, names); if (names.includes('settled') && this.contains('item-page')) for (const page of document.querySelectorAll('.item-page')) if (page.classList === this) window.__settling += page.querySelectorAll(':scope > .enter').length; };
+  })()` });
+  await signIn(q, 'Work counts, a long chat');
+  await q.eval(`(async () => { window.W = { ws: await __mod('lib/workspace.ts'), s: await __mod('lib/store.ts') }; W.ws.openSession('${long}', { pane: W.ws.workspace.focused() }); })()`);
+  await q.waitFor(`[...document.querySelectorAll('${T} .msg-assistant')].at(-1)?.textContent.includes('Newest synthetic message.')`, 60000);
+  // A page is there when its rows are. (A press in the frame after one came does nothing yet: then once more.)
+  const older = (n) => q.eval(`(async () => {
+    const rows = () => document.querySelectorAll('${T} .item').length;
+    for (let i = 0; i < ${n}; i++) for (const was = rows(); rows() === was; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))) {
+      const more = document.querySelector('${T} .load-more button');
+      if (!more.disabled) more.click();
+    }
+    return rows();
+  })()`);
+  const SOLID = ['runComputation', 'unwrap'];
+  let rows = await older(2);
+  await settled(q);
+  const early = await calls(q, SOLID, () => older(1));
+  rows = await older(20) - rows;
+  await settled(q);
+  const late = await calls(q, SOLID, () => older(1));
+  // (They are counted by their names, and the built page has others.)
+  if (!process.env.BUILT) {
+    check(rows > 1200 && early.runComputation > 1000, 'two pages of earlier messages were counted, the second one twenty pages further up', { rows, early, late });
+    check(late.runComputation <= early.runComputation * 1.25, 'one more page sets only its own rows to work, however long the chat on the page already is', { early, late });
+    check(late.unwrap <= early.unwrap * 1.5, 'and the store looks at what is new, not through the whole chat', { early, late });
+  }
+  const tables = await q.eval(`(() => {
+    const all = [...document.querySelectorAll('.table-wrap')], on = all.filter((w) => w.scrollWidth > w.clientWidth);
+    const timed = all.filter((w) => getComputedStyle(w).animationName !== 'none');
+    return { all: all.length, on: on.length, timed: timed.length, wrong: timed.filter((w) => !on.includes(w)).length };
+  })()`);
+  check(tables.all > 200 && tables.on < tables.all && !tables.wrong, 'the browser looks after the edge of a table only where the table goes on to the side', tables);
+  const after = await q.eval(`({ tables: document.querySelectorAll('.table-wrap').length, watched: __tables.size, settling: __settling })`);
+  check(after.watched < 100, 'nor does it measure tables far out of view', after);
+  check(!after.settling, 'a row out of view is never left settling in', after);
+  check(!q.errors.length, 'no page errors there', q.errors.slice(0, 3));
+  await q.close();
   check(!p.errors.length, 'no page errors', p.errors.slice(0, 3));
-  console.log('\ncounted', JSON.stringify({ turned, held, pulled, idle, thought, piece: usual, read }));
+  console.log('\ncounted', JSON.stringify({ turned, held, pulled, idle, thought, piece: usual, asked, read, early, late, tables }));
   await p.close();
   ws.close();
   finish();

@@ -2,7 +2,7 @@
 use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -12,14 +12,27 @@ use tokio::time::Instant;
 
 const WRITE_IDLE: Duration = Duration::from_secs(40);
 
-/// When the socket last took bytes, and how many bytes of the message going
-/// out now are still to be handed to it.
+/// When the socket last took bytes, how many bytes of the message going out
+/// now are still to be handed to it, and whether anything ever came back.
 #[derive(Clone)]
-pub(crate) struct WriteProgress(Arc<Mutex<Instant>>, pub(crate) Arc<AtomicUsize>);
+pub(crate) struct WriteProgress(
+    Arc<Mutex<Instant>>,
+    pub(crate) Arc<AtomicUsize>,
+    Arc<AtomicBool>,
+);
 
 impl WriteProgress {
     pub(crate) fn new() -> Self {
-        Self(Arc::new(Mutex::new(Instant::now())), Arc::default())
+        Self(
+            Arc::new(Mutex::new(Instant::now())),
+            Arc::default(),
+            Arc::default(),
+        )
+    }
+
+    /// Somebody is there.
+    pub(crate) fn heard(&self) -> bool {
+        self.2.load(Ordering::Relaxed)
     }
 
     pub(crate) fn begin(&self) {
@@ -62,7 +75,12 @@ impl<S: AsyncRead + Unpin> AsyncRead for ProgressIo<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+        let (me, had) = (self.get_mut(), buf.filled().len());
+        let read = Pin::new(&mut me.inner).poll_read(cx, buf);
+        if buf.filled().len() > had {
+            me.progress.2.store(true, Ordering::Relaxed);
+        }
+        read
     }
 }
 

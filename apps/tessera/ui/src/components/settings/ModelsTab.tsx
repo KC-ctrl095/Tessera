@@ -400,6 +400,8 @@ function roleValue(role: ModelRole, all: ModelRole[]): { main: string; sub?: str
     return { main: `Same as ${other ? (PLAIN[other.name]?.title.toLowerCase() ?? other.label) : v.slice(1)}`, sub: role.resolved ? refLabel(role.resolved) : undefined, unset: false };
   }
   const ref = parseRef(v);
+  // Its AI was removed: the server goes on naming it, but nothing is chosen any more.
+  if (ref && state.providersLoaded && !state.providers.some((p) => p.id === ref.provider)) return { main: role.name === "default" ? "None yet" : fallbackOf(role, all), unset: true };
   return { main: ref ? modelLabel(ref) : v, sub: ref ? state.providers.find((p) => p.id === ref.provider)?.name ?? ref.provider : undefined, unset: false };
 }
 

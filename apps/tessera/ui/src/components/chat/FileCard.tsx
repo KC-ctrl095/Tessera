@@ -4,17 +4,18 @@
 // tap on its name opens it where Settings says (a text file: a tile by
 // default; a picture: the picture viewer); its ⋯ menu (or a right-click, or
 // a long press) offers every way (components/files/fileMenu.ts).
-import { For, Show, createMemo, createSignal, onMount, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { OPEN_LABEL, defaultOpen, isPictureFile, isTextLike, openFile, openWithApp, sharedViewFile, viewPicture } from "../../lib/fileOpen";
 import { dismissWebDownload, downloads, fileMeta, filesKnown, openSaved, placed, rejoinSaves, uploadFile, webDownloads, type SharedFile } from "../../lib/files";
-import type { AttachedFile } from "../../lib/images";
+import { TINY, aloneShape, toldSize, type AttachedFile, type OwnImage } from "../../lib/images";
 import { savingLine } from "../../lib/mediaFacts";
 import { mediaKind } from "../../lib/mediaFrame";
 import { isDesktopApp } from "../../lib/native";
 import { pictureSize } from "../../lib/pictureSize";
 import type { SessionInfo } from "../../proto/SessionInfo";
 import { state, type SessionState } from "../../lib/store";
+import { toldOf, watchRow } from "../../lib/toldPicture";
 import { argsObject } from "../../lib/tools";
 import { basename, isTauri } from "../../lib/util";
 import { fileMenuItems, openFileMenu } from "../files/fileMenu";
@@ -23,10 +24,12 @@ import { longPress, type Anchor } from "../primitives";
 import { SaveButton } from "./MediaLine";
 import { FileIcon } from "../files/FileIcon";
 import { SharedMedia } from "./SharedMedia";
+import { ToldImage, ToolPicture } from "./ToldImage";
 import { ToolCard, toolView } from "./ToolCard";
 
 export { NoteCallCard, NoteOpenButton } from "./NoteCard";
 export { ScheduleCard } from "./ScheduleCard";
+export { ToolPicture };
 
 /** `note`: why it is a card and not seen in place. `text`: what is in it, when the chat has that. */
 export function FileCard(props: { file: SharedFile; text?: string; compact?: boolean; note?: string; onDismiss?: () => void }) {
@@ -116,26 +119,28 @@ export function FileCard(props: { file: SharedFile; text?: string; compact?: boo
 
 /** At most this many pictures of one message are shown in it: the last says how many more there are. */
 const PICTURES = 4;
-/** A picture no larger than this stays as it is: a sign, an icon. */
-const TINY = 120;
 
 /** The pictures of a message of mine as one block: one alone in its own shape, more side by side (chat.css). A press opens the viewer, with all of them (lib/viewer.ts). */
-export function OwnPictures(props: { images: { src: string; name?: string }[] }) {
+export function OwnPictures(props: { images: OwnImage[] }) {
+  let box!: HTMLDivElement;
   const n = () => props.images.length;
-  const [size, setSize] = createSignal(n() === 1 ? pictureSize(props.images[0].src) : undefined);
-  const shape = () => {
-    const [w, h] = size() ?? [320, 240];
-    // A very long one is cut, a tiny one has a little room around it: the viewer shows all of it.
-    return Math.max(w, h) > TINY ? { "--w": `${w}px`, "--shape": Math.min(6, Math.max(0.62, w / h)) } : { "--w": "0px", "--shape": 240 / (h + 24) };
-  };
+  const sizeOf = ({ src, part }: OwnImage) => (src ? pictureSize(src) : toldSize(part));
+  const [size, setSize] = createSignal(n() === 1 ? sizeOf(props.images[0]) : undefined);
+  const [near, setNear] = createSignal(false);
+  createEffect(() => { if (props.images.some((i) => !i.src)) onCleanup(watchRow(box, setNear)); });
   return (
-    <div class="bubble-images" data-n={n()} style={n() === 1 ? shape() : undefined}>
-      <For each={props.images}>{(img, i) => (
-        <button type="button" class="bubble-img" aria-label="View image" data-more={i() === PICTURES - 1 && n() > PICTURES ? n() - i() : undefined}>
-          <img src={img.src} alt={img.name ?? "Attached image"} data-name={img.name} loading="lazy" decoding="async"
-            onLoad={(e) => { const { naturalWidth: w, naturalHeight: h } = e.currentTarget; e.currentTarget.classList.toggle("tiny", Math.max(w, h) <= TINY); setSize([w, h]); }} />
-        </button>
-      )}</For>
+    <div ref={box} class="bubble-images" data-n={n()} style={n() === 1 ? aloneShape(size()) : undefined}>
+      <For each={props.images}>{(img, i) => {
+        const drawn = {
+          alt: img.name ?? "Attached image", "data-name": img.name,
+          onLoad: ({ currentTarget: el }: { currentTarget: HTMLImageElement }) => { const { naturalWidth: w, naturalHeight: h } = el; el.classList.toggle("tiny", Math.max(w, h) <= TINY); setSize([w, h]); },
+        };
+        return (
+          <button type="button" class="bubble-img" aria-label="View image" data-more={i() === PICTURES - 1 && n() > PICTURES ? n() - i() : undefined}>
+            {img.src ? <img src={img.src} loading="lazy" decoding="async" {...drawn} /> : <ToldImage at={toldOf(img.part)!} near={near() && i() < PICTURES} {...drawn} />}
+          </button>
+        );
+      }}</For>
     </div>
   );
 }

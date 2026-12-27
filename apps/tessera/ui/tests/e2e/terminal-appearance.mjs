@@ -19,7 +19,8 @@ run(async () => {
     const p = await device(); await p.viewport(w,h,touch,dpr); await signIn(p,'Appearance '+label);
     await p.eval(`__mod('lib/workspace.ts').then(m=>m.openPane({type:'terminal',machine:null}))`);
     await p.waitFor(`document.querySelector('.xterm-rows')?.textContent.includes('Welcome')`);
-    const palette = '\x1b[2J\x1b[H\x1b]2;Terminal preview\x07' +
+    // (After a gap it is drawn from the first whole line on.)
+    const palette = '\r\n\x1b[2J\x1b[H\x1b]2;Terminal preview\x07' +
       'Native terminal preview\r\n\r\n' +
       Array.from({length:16},(_,i)=>`\x1b[${i<8?30+i:90+i-8}m${String(i).padStart(2,'0')} \x1b[0m`).join('') + '\r\n\r\n' +
       '\x1b[1mBold text\x1b[0m  regular text\r\n' +

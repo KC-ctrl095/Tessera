@@ -2011,10 +2011,15 @@ async fn unreadable_history_stops_before_tool_calls_are_saved() {
         .store()
         .append(
             &s.id,
-            EntryBody::Notice {
-                level: NoticeLevel::Info,
-                text: "Earlier note".into(),
-                learned: Vec::new(),
+            EntryBody::Assistant {
+                content: vec![AssistantPart::Text {
+                    text: "Earlier reply".into(),
+                }],
+                model: s.model.clone(),
+                usage: Usage::default(),
+                stop: StopReason::Stop,
+                error: None,
+                author: None,
             },
         )
         .unwrap();
@@ -2027,8 +2032,9 @@ async fn unreadable_history_stops_before_tool_calls_are_saved() {
     .await
     .unwrap();
 
-    // The provider has the prepared request. Make the next history read fail
-    // by damaging one row in this test's database, not the reply or its append.
+    // The provider has the prepared request. Make the next look at the calls
+    // made so far fail by damaging one row in this test's database, not the
+    // reply or its append.
     let db = rusqlite::Connection::open(Paths::at(h.dir.path()).db_file()).unwrap();
     let key = rusqlite::params![&s.id, old.seq];
     let body: String = db

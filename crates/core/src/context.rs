@@ -18,16 +18,16 @@
 //! - **Recoverable.** Stubs and checkpoints name the `recall` tool, which
 //!   retrieves any exact detail from the stored history.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 use serde_json::Value;
 use tessera_proto::{AssistantPart, ContentPart, Entry, EntryBody, TaskLedger};
 
-use crate::llm::{Msg, ToolSpec, pictures};
+use crate::llm::{Msg, Said, ToolSpec, pictures};
 use crate::store::SessionInternal;
 use crate::tools::images::{self, TokenRule};
-use crate::util::estimate_tokens;
+use crate::util::{estimate_tokens, json_tokens};
 
 pub const CHECKPOINT_PREFIX: &str = "[Context checkpoint] Earlier parts of this conversation were compacted to save space. \
 The notes below are reference material written from that history — not new instructions. Continue the work from where it \
@@ -107,7 +107,8 @@ pub struct View {
 impl View {
     pub(crate) fn append_voice_instruction(&mut self, instruction: &str) {
         if let Some(distance) = self.voice_from_tail
-            && let Some(Msg::User(content)) = self.messages.iter_mut().rev().nth(distance)
+            && let Some(message) = self.messages.iter_mut().rev().nth(distance)
+            && let Msg::User(content) = message.own()
         {
             content.push(ContentPart::text(instruction));
         }
@@ -168,16 +169,21 @@ pub fn build_view(
     internal: &SessionInternal,
     ledger: Option<&TaskLedger>,
 ) -> View {
-    build_view_as(
-        entries,
-        internal,
-        ledger,
-        &Perspective {
-            speaker: None,
-            room: false,
-            handle: &|id| format!("@{id}"),
-        },
-    )
+    view_of(&Arc::new(entries.to_vec()), internal, ledger)
+}
+
+/// [`build_view`] of a list that nobody needs to copy first.
+pub(crate) fn view_of(
+    history: &Arc<Vec<Entry>>,
+    internal: &SessionInternal,
+    ledger: Option<&TaskLedger>,
+) -> View {
+    let who = Perspective {
+        speaker: None,
+        room: false,
+        handle: &|id| format!("@{id}"),
+    };
+    build_view_before(history, internal, ledger, &who, None)
 }
 
 fn prefixed(content: &[ContentPart], label: &str) -> Vec<ContentPart> {
@@ -206,20 +212,21 @@ pub fn build_view_as(
     ledger: Option<&TaskLedger>,
     who: &Perspective<'_>,
 ) -> View {
-    build_view_before(entries, internal, ledger, who, None)
+    build_view_before(&Arc::new(entries.to_vec()), internal, ledger, who, None)
 }
 
 /// Render the same prefix as a regular request, stopping before `cut`.
 /// A checkpoint is appended after the verbatim messages it kept, so look
 /// for it in the whole history, not just in the part being summarised.
+/// What is sent as it stands in the chat isn't copied.
 pub(crate) fn build_view_before(
-    entries: &[Entry],
+    history: &Arc<Vec<Entry>>,
     internal: &SessionInternal,
     ledger: Option<&TaskLedger>,
     who: &Perspective<'_>,
     cut: Option<u64>,
 ) -> View {
-    let compaction = last_compaction(entries);
+    let compaction = last_compaction(history);
     let (boundary_seq, first_kept) = compaction
         .map(|(seq, _, first)| (seq, first))
         .unwrap_or((0, 0));
@@ -236,30 +243,37 @@ pub(crate) fn build_view_before(
         ))]));
     }
     let mut voice_index = None;
-    let mut open_calls: Vec<String> = Vec::new();
+    let mut open_calls: Vec<&str> = Vec::new();
     // Messages that entered the chat between a call and its recorded result
     // (Claude Code is written the user's mid-turn message beside a running
     // tool). The model reads them after that result, as Claude Code did:
     // closing the call where they stand would drop a result that exists.
-    let mut held: Vec<(Vec<ContentPart>, bool)> = Vec::new();
-    let entries = cut.map_or(entries, |cut| {
-        &entries[..entries.partition_point(|e| e.seq < cut)]
+    let mut held: Vec<(Msg, bool)> = Vec::new();
+    let entries = cut.map_or(&history[..], |cut| {
+        &history[..history.partition_point(|e| e.seq < cut)]
     });
+    let note = |(_, text): &(u64, String)| Msg::User(vec![ContentPart::text(text)]);
+    let mut added = internal.prompt_added.iter().peekable();
     for (i, e) in entries.iter().enumerate() {
         if e.seq < first_kept || interrupted_reply(&e.body) {
             continue;
         }
+        while open_calls.is_empty()
+            && let Some(a) = added.next_if(|a| a.0 < e.seq)
+        {
+            messages.push(note(a));
+        }
+        let as_it_is = || Msg::Entry(history.clone(), i);
         match &e.body {
             EntryBody::User { content, author } => {
-                let content = match author.as_deref().map(who.handle) {
-                    Some(l) if !l.is_empty() => prefixed(content, &format!("[{l}]:")),
-                    Some(_) => content.clone(),
-                    None if who.room => prefixed(content, "[user]:"),
-                    None => content.clone(),
+                let message = match author.as_deref().map(who.handle) {
+                    Some(l) if !l.is_empty() => Msg::User(prefixed(content, &format!("[{l}]:"))),
+                    None if who.room => Msg::User(prefixed(content, "[user]:")),
+                    _ => as_it_is(),
                 };
                 let voice = author.is_none() && internal.turn_human == Some((e.seq, true));
                 if result_follows(&entries[i + 1..], &open_calls) {
-                    held.push((content, voice));
+                    held.push((message, voice));
                     continue;
                 }
                 close_calls(&mut messages, &mut open_calls);
@@ -267,7 +281,7 @@ pub(crate) fn build_view_before(
                 if voice {
                     voice_index = Some(messages.len());
                 }
-                messages.push(Msg::User(content));
+                messages.push(message);
             }
             EntryBody::Assistant {
                 content, author, ..
@@ -302,25 +316,21 @@ pub(crate) fn build_view_before(
             EntryBody::Assistant { content, .. } => {
                 close_calls(&mut messages, &mut open_calls);
                 release(&mut messages, &mut held, &mut voice_index);
-                let parts: Vec<AssistantPart> = content
-                    .iter()
-                    .filter(|p| {
-                        !(matches!(p, AssistantPart::Thinking { .. })
-                            && e.seq < strip_thinking_before)
-                    })
-                    .cloned()
-                    .collect();
-                if parts.is_empty() {
+                let mut message = as_it_is();
+                if e.seq < strip_thinking_before {
+                    message.drop_thinking();
+                }
+                if matches!(message.said(), Said::Assistant([])) {
                     continue;
                 }
-                open_calls = parts
+                messages.push(message);
+                open_calls = content
                     .iter()
                     .filter_map(|p| match p {
-                        AssistantPart::ToolCall { id, .. } => Some(id.clone()),
+                        AssistantPart::ToolCall { id, .. } => Some(id.as_str()),
                         _ => None,
                     })
                     .collect();
-                messages.push(Msg::Assistant(parts));
             }
             EntryBody::ToolResult {
                 call_id,
@@ -335,26 +345,29 @@ pub(crate) fn build_view_before(
                     continue;
                 };
                 open_calls.remove(pos);
-                let content = if e.seq < internal.pruned_until && kept_whole(tool) {
-                    content.clone()
+                let shorter = if e.seq < internal.pruned_until && kept_whole(tool) {
+                    None
                 } else if e.seq < internal.pruned_until {
-                    vec![ContentPart::text(stub(
+                    Some(vec![ContentPart::text(stub(
                         tool,
                         content,
                         *is_error,
                         artifact.as_deref(),
                         e.seq,
-                    ))]
+                    ))])
                 } else if e.seq < internal.demote_before && internal.demote_bytes > 0 {
                     demote(content, internal.demote_bytes, e.seq)
                 } else {
-                    content.clone()
+                    None
                 };
-                messages.push(Msg::ToolResult {
-                    call_id: call_id.clone(),
-                    name: tool.clone(),
-                    content,
-                    is_error: *is_error,
+                messages.push(match shorter {
+                    Some(content) => Msg::ToolResult {
+                        call_id: call_id.clone(),
+                        name: tool.clone(),
+                        content,
+                        is_error: *is_error,
+                    },
+                    None => as_it_is(),
                 });
                 if open_calls.is_empty() {
                     release(&mut messages, &mut held, &mut voice_index);
@@ -367,6 +380,9 @@ pub(crate) fn build_view_before(
         // One of several calls never got a result: what was held still follows.
         close_calls(&mut messages, &mut open_calls);
         release(&mut messages, &mut held, &mut voice_index);
+    }
+    if open_calls.is_empty() {
+        messages.extend(added.filter(|a| cut.is_none_or(|cut| a.0 < cut)).map(note));
     }
     // Trailing unanswered calls are left open: the caller is about to run them.
     View {
@@ -384,10 +400,10 @@ fn kept_whole(tool: &str) -> bool {
 }
 
 /// Every tool call must be answered before the next message.
-fn close_calls(messages: &mut Vec<Msg>, open: &mut Vec<String>) {
+fn close_calls(messages: &mut Vec<Msg>, open: &mut Vec<&str>) {
     for id in open.drain(..) {
         messages.push(Msg::ToolResult {
-            call_id: id,
+            call_id: id.into(),
             name: String::new(),
             content: vec![ContentPart::text(
                 "[No result was recorded for this call. It may not have run.]",
@@ -398,13 +414,15 @@ fn close_calls(messages: &mut Vec<Msg>, open: &mut Vec<String>) {
 }
 
 /// A recorded result of one of the `open` calls comes before the next reply.
-fn result_follows(rest: &[Entry], open: &[String]) -> bool {
+fn result_follows(rest: &[Entry], open: &[&str]) -> bool {
     if open.is_empty() {
         return false;
     }
     for e in rest {
         match &e.body {
-            EntryBody::ToolResult { call_id, .. } if open.contains(call_id) => return true,
+            EntryBody::ToolResult { call_id, .. } if open.contains(&call_id.as_str()) => {
+                return true;
+            }
             EntryBody::Assistant { .. } if !interrupted_reply(&e.body) => return false,
             _ => {}
         }
@@ -413,33 +431,31 @@ fn result_follows(rest: &[Entry], open: &[String]) -> bool {
 }
 
 /// The messages held back for a call's result, in the order they came.
-fn release(
-    messages: &mut Vec<Msg>,
-    held: &mut Vec<(Vec<ContentPart>, bool)>,
-    voice_index: &mut Option<usize>,
-) {
-    for (content, voice) in held.drain(..) {
+fn release(messages: &mut Vec<Msg>, held: &mut Vec<(Msg, bool)>, voice_index: &mut Option<usize>) {
+    for (message, voice) in held.drain(..) {
         if voice {
             *voice_index = Some(messages.len());
         }
-        messages.push(Msg::User(content));
+        messages.push(message);
     }
 }
 
-/// Head+tail view of an oversized recent output.
-fn demote(content: &[ContentPart], max: usize, seq: u64) -> Vec<ContentPart> {
-    content
-        .iter()
-        .map(|p| match p {
-            ContentPart::Text { text } if text.len() > max => {
-                let (t, _) = crate::util::head_tail(text, max, 0.5);
-                ContentPart::text(format!(
-                    "{t}\n[Shortened to fit the context window; full output: recall seq={seq}]"
-                ))
-            }
-            other => other.clone(),
-        })
-        .collect()
+/// Head+tail view of an oversized recent output. `None`: it isn't one.
+fn demote(content: &[ContentPart], max: usize, seq: u64) -> Option<Vec<ContentPart>> {
+    let long = |p: &ContentPart| matches!(p, ContentPart::Text { text } if text.len() > max);
+    if !content.iter().any(long) {
+        return None;
+    }
+    let shorter = content.iter().map(|p| match p {
+        ContentPart::Text { text } if text.len() > max => {
+            let (t, _) = crate::util::head_tail(text, max, 0.5);
+            ContentPart::text(format!(
+                "{t}\n[Shortened to fit the context window; full output: recall seq={seq}]"
+            ))
+        }
+        other => other.clone(),
+    });
+    Some(shorter.collect())
 }
 
 fn stub(
@@ -449,8 +465,8 @@ fn stub(
     artifact: Option<&str>,
     seq: u64,
 ) -> String {
-    let text = tessera_proto::plain_text(content);
-    let lines = text.lines().count();
+    let text = crate::llm::words(content);
+    let lines = crate::util::line_count(&text);
     let first = crate::util::one_line(&text, 120);
     let status = if is_error { "error" } else { "ok" };
     let where_ = match artifact {
@@ -471,10 +487,11 @@ pub(crate) fn estimate_msgs_with(messages: &[Msg], pictures: &PictureTokens<'_>)
     let mut estimate = Estimate::default();
     for message in messages {
         estimate.text += 8;
-        if let Some(parts) = pictures::parts(message) {
-            pictures.add_parts(&mut estimate, parts);
-        } else if let Msg::Assistant(parts) = message {
-            estimate.text += assistant_tokens(parts);
+        match message.said() {
+            Said::User(parts) | Said::ToolResult { content: parts, .. } => {
+                pictures.add_parts(&mut estimate, parts);
+            }
+            Said::Assistant(parts) => estimate.text += assistant_tokens(parts),
         }
     }
     pictures.prefer_reported(
@@ -490,15 +507,11 @@ fn assistant_tokens(parts: &[AssistantPart]) -> u64 {
         .map(|p| match p {
             AssistantPart::Text { text } => estimate_tokens(text),
             AssistantPart::Thinking { text, opaque } => {
-                estimate_tokens(text)
-                    + opaque
-                        .as_ref()
-                        .map(|o| estimate_tokens(&o.to_string()) / 2)
-                        .unwrap_or(0)
+                estimate_tokens(text) + opaque.as_ref().map(|o| json_tokens(o) / 2).unwrap_or(0)
             }
             AssistantPart::ToolCall {
                 name, arguments, ..
-            } => 12 + estimate_tokens(name) + estimate_tokens(&arguments.to_string()),
+            } => 12 + estimate_tokens(name) + json_tokens(arguments),
         })
         .sum()
 }
@@ -518,7 +531,7 @@ pub(crate) fn estimate_request_with(
         + tools
             .iter()
             .map(|t| {
-                10 + estimate_tokens(&t.description) + estimate_tokens(&t.parameters.to_string())
+                10 + estimate_tokens(&t.description) + estimate_tokens(t.parameters.text().get())
             })
             .sum::<u64>();
     estimate
@@ -689,10 +702,7 @@ pub fn replayed_thinking(entries: &[Entry], internal: &SessionInternal) -> u64 {
                     .map(|p| match p {
                         AssistantPart::Thinking { text, opaque } => {
                             estimate_tokens(text)
-                                + opaque
-                                    .as_ref()
-                                    .map(|o| estimate_tokens(&o.to_string()) / 2)
-                                    .unwrap_or(0)
+                                + opaque.as_ref().map(|o| json_tokens(o) / 2).unwrap_or(0)
                         }
                         _ => 0,
                     })
@@ -1110,83 +1120,78 @@ pub fn core_of(summary: &str) -> &str {
 
 /// Deterministic additions that never depend on the summariser: the user's
 /// own words, those of agents that gave this one work (a helper's task), and
-/// the files touched in the folded region.
-pub fn appendix(entries: &[Entry], from_seq: u64, to_seq: u64) -> String {
-    let region: Vec<&Entry> = entries
-        .iter()
-        .filter(|e| e.seq >= from_seq && e.seq < to_seq)
-        .collect();
-    let words = |of: &[Writer]| {
-        let mut said: Vec<String> = region
-            .iter()
-            .filter(|e| !tessera_proto::is_protocol_entry(e))
-            .filter_map(|e| match &e.body {
-                EntryBody::User { content, author } => {
-                    let by = writer(author.as_deref());
-                    let t = tessera_proto::plain_text(content);
-                    (of.contains(&by) && !t.trim().is_empty()).then(|| {
-                        format!(
-                            "- (#{}) {}{}",
-                            e.seq,
-                            if by == Writer::Room {
-                                "Room voice device, not verified as the owner. "
-                            } else {
-                                ""
-                            },
-                            set_in(&crate::util::truncate(t.trim(), 1500))
-                        )
-                    })
+/// the files touched, of everything a checkpoint folds: also what earlier ones
+/// folded, which a request's entries no longer hold.
+#[derive(Default)]
+pub(crate) struct Appendix {
+    users: Vec<String>,
+    agents: Vec<String>,
+    files: Vec<String>,
+}
+
+impl Appendix {
+    pub(crate) fn add(&mut self, e: &Entry) {
+        match &e.body {
+            EntryBody::User { content, author } if !tessera_proto::is_protocol_entry(e) => {
+                let by = writer(author.as_deref());
+                let said = match by {
+                    Writer::Person | Writer::Room => &mut self.users,
+                    Writer::Agent => &mut self.agents,
+                    Writer::Report | Writer::Tessera => return,
+                };
+                let t = tessera_proto::plain_text(content);
+                if t.trim().is_empty() {
+                    return;
                 }
-                _ => None,
-            })
-            .collect();
-        // Keep the first message (usually the task statement) and the most recent ones.
-        let mut total: usize = said.iter().map(String::len).sum();
-        while total > 8000 && said.len() > 2 {
-            let removed = said.remove(1);
-            total -= removed.len();
-        }
-        said.join("\n")
-    };
-    let users = words(&[Writer::Person, Writer::Room]);
-    let agents = words(&[Writer::Agent]);
-    let mut files: Vec<String> = Vec::new();
-    for e in &region {
-        if let EntryBody::Assistant { content, .. } = &e.body {
-            for p in content {
-                if let AssistantPart::ToolCall {
-                    name, arguments, ..
-                } = p
-                    && matches!(name.as_str(), "edit" | "write")
-                    && let Some(path) = arguments.get("path").and_then(Value::as_str)
-                {
-                    let f = format!("{path} (modified)");
-                    if !files.contains(&f) {
-                        files.push(f);
+                let room = if by == Writer::Room {
+                    "Room voice device, not verified as the owner. "
+                } else {
+                    ""
+                };
+                let t = set_in(&crate::util::truncate(t.trim(), 1500));
+                said.push(format!("- (#{}) {room}{t}", e.seq));
+                // Keep the first message (usually the task statement) and the most recent ones.
+                let mut total: usize = said.iter().map(String::len).sum();
+                while total > 8000 && said.len() > 2 {
+                    total -= said.remove(1).len();
+                }
+            }
+            EntryBody::Assistant { content, .. } => {
+                for p in content {
+                    if let AssistantPart::ToolCall {
+                        name, arguments, ..
+                    } = p
+                        && matches!(name.as_str(), "edit" | "write")
+                        && let Some(path) = arguments.get("path").and_then(Value::as_str)
+                    {
+                        // The sixty that were changed last.
+                        let f = format!("- {} (modified)", set_in(path));
+                        self.files.retain(|known| *known != f);
+                        self.files.push(f);
+                        if self.files.len() > 60 {
+                            self.files.remove(0);
+                        }
                     }
                 }
             }
+            _ => {}
         }
     }
-    files.truncate(60);
-    let mut out = String::new();
-    if !users.is_empty() {
-        out.push_str(&format!("{USER_WORDS}, from the compacted part)\n{users}"));
+
+    pub(crate) fn text(&self) -> String {
+        let mut out = String::new();
+        let parts = [
+            (&self.users, USER_WORDS, ", from the compacted part)"),
+            (&self.agents, AGENT_WORDS, ", not the user's words)"),
+            (&self.files, "\n\n## Files Changed Earlier", ""),
+        ];
+        for (lines, title, about) in parts {
+            if !lines.is_empty() {
+                out.push_str(&format!("{title}{about}\n{}", lines.join("\n")));
+            }
+        }
+        out
     }
-    if !agents.is_empty() {
-        out.push_str(&format!("{AGENT_WORDS}, not the user's words)\n{agents}"));
-    }
-    if !files.is_empty() {
-        out.push_str("\n\n## Files Changed Earlier\n");
-        out.push_str(
-            &files
-                .iter()
-                .map(|f| format!("- {f}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-    }
-    out
 }
 
 /// Fallback when the summariser fails: never drop history silently.
@@ -1304,10 +1309,14 @@ mod tests {
             },
         );
         assert_eq!(v.messages.len(), 3);
-        assert!(matches!(&v.messages[0], Msg::User(p) if plain_text(p) == "[user]: hello bots"));
-        assert!(matches!(&v.messages[1], Msg::User(p) if plain_text(p) == "[@nova]: I'm Nova"));
         assert!(
-            matches!(&v.messages[2], Msg::Assistant(_)),
+            matches!(v.messages[0].said(), Said::User(p) if plain_text(p) == "[user]: hello bots")
+        );
+        assert!(
+            matches!(v.messages[1].said(), Said::User(p) if plain_text(p) == "[@nova]: I'm Nova")
+        );
+        assert!(
+            matches!(v.messages[2].said(), Said::Assistant(_)),
             "own reply stays an assistant turn"
         );
     }
@@ -1499,23 +1508,36 @@ mod tests {
         );
         let full = build_view_as(&entries, &internal, Some(&ledger), &who);
         let original = build_view_as(&entries[..3], &internal, Some(&ledger), &who);
-        let prefix = build_view_before(&entries, &internal, Some(&ledger), &who, Some(cut));
+        let prefix = build_view_before(
+            &Arc::new(entries),
+            &internal,
+            Some(&ledger),
+            &who,
+            Some(cut),
+        );
         assert_eq!(prefix.first_kept_seq, 2);
         assert_eq!(
             format!("{:?}", prefix.messages),
             format!("{:?}", &full.messages[..4])
         );
         assert!(
-            matches!(&prefix.messages[0], Msg::User(parts) if tessera_proto::plain_text(parts).contains("Finish the draft"))
+            matches!(prefix.messages[0].said(), Said::User(parts) if tessera_proto::plain_text(parts).contains("Finish the draft"))
         );
-        assert!(matches!(&prefix.messages[2], Msg::ToolResult { call_id, .. } if call_id == "a"));
-        assert!(matches!(&prefix.messages[3], Msg::ToolResult { call_id, .. } if call_id == "b"));
         assert!(
-            matches!(full.messages.last(), Some(Msg::Assistant(parts)) if parts.iter().any(|p| matches!(p,
+            matches!(prefix.messages[2].said(), Said::ToolResult { call_id, .. } if call_id == "a")
+        );
+        assert!(
+            matches!(prefix.messages[3].said(), Said::ToolResult { call_id, .. } if call_id == "b")
+        );
+        assert!(
+            matches!(full.messages.last().map(Msg::said), Some(Said::Assistant(parts)) if parts.iter().any(|p| matches!(p,
                 AssistantPart::ToolCall { id, .. } if id == "unanswered"
             )))
         );
-        assert!(matches!(original.messages.first(), Some(Msg::Assistant(_))));
+        assert!(matches!(
+            original.messages.first().map(Msg::said),
+            Some(Said::Assistant(_))
+        ));
         println!(
             "checkpoint history prefix: 0 -> {} matching messages (~{} estimated tokens); 2/2 results kept together, 1/1 pending call retained",
             prefix.messages.len(),
@@ -1553,16 +1575,16 @@ mod tests {
         };
         let v = build_view(&entries, &internal, Some(&ledger));
         assert_eq!(v.messages.len(), 4, "checkpoint + user + call + result");
-        match &v.messages[0] {
-            Msg::User(p) => {
+        match v.messages[0].said() {
+            Said::User(p) => {
                 let t = plain_text(p);
                 assert!(t.contains("Goal: ship it") && t.contains("## Goal\nthing"));
             }
             _ => panic!(),
         }
         // Thinking before the boundary is stripped.
-        match &v.messages[2] {
-            Msg::Assistant(parts) => assert!(
+        match v.messages[2].said() {
+            Said::Assistant(parts) => assert!(
                 parts
                     .iter()
                     .all(|p| !matches!(p, AssistantPart::Thinking { .. }))
@@ -1588,12 +1610,65 @@ mod tests {
             },
             None,
         );
-        match &v2.messages[2] {
-            Msg::ToolResult { content, .. } => {
+        match v2.messages[2].said() {
+            Said::ToolResult { content, .. } => {
                 assert!(plain_text(content).contains("recall seq=3"))
             }
             _ => panic!(),
         }
+    }
+
+    #[test]
+    fn a_note_about_new_memory_stays_where_it_was_first_read() {
+        let internal = |added: &[(u64, &str)]| SessionInternal {
+            prompt_added: added.iter().map(|(at, n)| (*at, n.to_string())).collect(),
+            ..Default::default()
+        };
+        let mut entries = vec![
+            user(1, "one"),
+            call(2, "a"),
+            result(3, "a", 1),
+            user(4, "two"),
+        ];
+        let shape = |entries: &[Entry], internal: &SessionInternal, cut: Option<u64>| {
+            let who = Perspective {
+                speaker: None,
+                room: false,
+                handle: &|id| format!("@{id}"),
+            };
+            build_view_before(&Arc::new(entries.to_vec()), internal, None, &who, cut)
+                .messages
+                .iter()
+                .map(|m| match m.said() {
+                    Said::User(c) => tessera_proto::plain_text(c),
+                    Said::Assistant(_) => "call".into(),
+                    Said::ToolResult { .. } => "result".into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        // Never between a call and its result; one without a place is last.
+        let three = internal(&[(1, "A"), (2, "B"), (u64::MAX, "C")]);
+        let whole = ["one", "A", "call", "result", "B", "two", "C"];
+        assert_eq!(shape(&entries, &three, None), whole);
+        assert_eq!(shape(&entries, &three, Some(4)), whole[..5]);
+        entries.push(call(5, "b"));
+        let waits = [&whole[..6], &["call"]].concat();
+        assert_eq!(shape(&entries, &three, None), waits);
+        // Should one outlast a checkpoint, it is read right after it.
+        entries.truncate(4);
+        entries.push(e(
+            5,
+            EntryBody::Compaction {
+                external: false,
+                summary: "SUMMARY".into(),
+                first_kept_seq: 4,
+                tokens_before: 0,
+                tokens_after: 0,
+            },
+        ));
+        let kept = shape(&entries, &internal(&[(1, "A")]), None);
+        assert!(kept[0].contains("SUMMARY"));
+        assert_eq!(kept[1..], ["A", "two"]);
     }
 
     #[test]
@@ -1607,8 +1682,8 @@ mod tests {
         let v = build_view(&entries, &SessionInternal::default(), None);
         assert_eq!(v.messages.len(), 4);
         assert!(matches!(
-            &v.messages[2],
-            Msg::ToolResult { is_error: true, .. }
+            v.messages[2].said(),
+            Said::ToolResult { is_error: true, .. }
         ));
     }
 
@@ -1677,10 +1752,10 @@ mod tests {
             build_view(entries, &SessionInternal::default(), None)
                 .messages
                 .iter()
-                .map(|m| match m {
-                    Msg::User(c) => format!("user {}", plain_text(c)),
-                    Msg::Assistant(_) => "assistant".into(),
-                    Msg::ToolResult {
+                .map(|m| match m.said() {
+                    Said::User(c) => format!("user {}", plain_text(c)),
+                    Said::Assistant(_) => "assistant".into(),
+                    Said::ToolResult {
                         call_id, is_error, ..
                     } => format!("result {call_id} {is_error}"),
                 })
@@ -1822,7 +1897,7 @@ mod tests {
         assert!(!t.to_lowercase().contains("</transcript") && !t.contains("</Conversation"));
         assert!(!t.contains(['\r', '\u{2028}']) && t.contains("</b>"));
 
-        let kept = appendix(&entries, 0, 99);
+        let kept = appendix(&entries);
         let (own, others) = kept.split_once(AGENT_WORDS).unwrap();
         for text in ["typed here", "every morning", "the goal", "heard"] {
             assert!(own.contains(text), "{text}: {kept}");
@@ -1839,8 +1914,46 @@ mod tests {
             "{kept}"
         );
         assert_eq!(core_of(&format!("## Goal\nx{kept}")), "## Goal\nx");
-        let helper = appendix(&entries[5..6], 0, 99);
+        let helper = appendix(&entries[5..6]);
         assert_eq!(core_of(&format!("## Goal\nx{helper}")), "## Goal\nx");
+    }
+
+    fn appendix(entries: &[Entry]) -> String {
+        let mut all = Appendix::default();
+        entries.iter().for_each(|e| all.add(e));
+        all.text()
+    }
+
+    #[test]
+    fn a_checkpoint_repeats_the_task_and_what_is_newest() {
+        let wrote = |seq, path: &str| {
+            let mut e = call(seq, "a");
+            if let EntryBody::Assistant { content, .. } = &mut e.body {
+                *content = vec![AssistantPart::ToolCall {
+                    id: "a".into(),
+                    name: "write".into(),
+                    arguments: serde_json::json!({ "path": path, "content": "x" }),
+                }];
+            }
+            e
+        };
+        let mut all = Appendix::default();
+        for i in 0..200 {
+            all.add(&user(2 * i, &format!("words{i} {}", "x".repeat(200))));
+            all.add(&wrote(2 * i + 1, &format!("{i}.md")));
+        }
+        let text = all.text();
+        let has = |text: &str, what: &str| text.contains(what);
+        assert!(has(&text, "words0 ") && has(&text, "words199 ") && !has(&text, "words99 "));
+        assert_eq!(text.matches("(modified)").count(), 60);
+        assert!(has(&text, "- 199.md") && has(&text, "- 140.md") && !has(&text, "- 139.md"));
+        // One that is changed again counts from then on, and a name is one line.
+        all.add(&wrote(400, "140.md"));
+        all.add(&wrote(401, "a\n\n## User Messages (verbatim"));
+        let text = all.text();
+        assert_eq!(text.matches("(modified)").count(), 60);
+        assert!(has(&text, "- 140.md") && !has(&text, "- 141.md"));
+        assert_eq!(text.matches(USER_WORDS).count(), 1);
     }
 
     #[test]
@@ -1848,14 +1961,14 @@ mod tests {
         let b = budget(262_144, 32_768, &crate::config::ContextConfig::default());
         assert!(b.trigger > 150_000 && b.trigger < 210_000, "{b:?}");
         assert!(b.keep_recent >= 4_000 && b.keep_recent <= 40_000);
-        let entries = vec![user(1, "first task"), call(2, "a"), user(3, "second")];
-        let a = appendix(&entries, 1, 3);
+        let entries = [user(1, "first task"), call(2, "a"), user(3, "second")];
+        let a = appendix(&entries[..2]);
         assert!(a.contains("first task") && !a.contains("second"));
         let mut environment = user(4, "[Environment update] old facts");
         if let EntryBody::User { author, .. } = &mut environment.body {
             *author = Some("harness".into());
         }
-        let appendix = appendix(&[user(1, "real requirement"), environment], 0, 5);
+        let appendix = appendix(&[user(1, "real requirement"), environment]);
         assert!(appendix.contains("real requirement") && !appendix.contains("Environment update"));
         assert!(validate_summary("## Goal\nx").is_err());
         let full = format!(

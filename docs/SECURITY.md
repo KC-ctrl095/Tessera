@@ -421,6 +421,12 @@ me**, and under **Only risky ones** in that computer's own settings.
   (`$GITHUB_TOKEN`). The value, also in its base64, hex, URL-encoded and JSON forms, is removed from everything a
   tool returns before a model reads it. Short values are removed only as whole words, so a PIN never cuts up a
   number.
+- **Nor one you replaced.** The old value is often still in use somewhere, so it stays hidden as long as its entry is
+  there: the last 20, kept in `auth.json` with the entry, and never offered or shown. Not hidden any more are letters
+  alone (fewer than sixteen), numbers like `123456`, anything shorter than six characters, and among "Several values"
+  hosts, addresses, dates and other short plain values whose name doesn't say password: they would be missing from
+  all output. Delete the entry, or remove the field, and its values are gone from the file too. (0.3.0 and older forget
+  the earlier ones when they write to the file.)
 - **A login's username is not a secret.** Emails and distinctive names are hidden. Names of letters only (`root`,
   `admin`, a first name) are not, so logs, paths and commit authors stay readable.
 - **What merely looks like a credential is hidden too:** known key formats, private keys, `PASSWORD=…` lines. In the
@@ -636,9 +642,33 @@ account is lost, Tessera doesn't guess which one to return to.
 
 ## Devices, pairing and encryption
 
-The apps connect end-to-end encrypted: the Noise protocol, set up with a pairing code (a PAKE), with the server's
-key remembered from then on. A tunnel or proxy on the way passes on only what it can't read. Without that encryption
-the server takes connections only from itself, unless you set `require_e2ee = false` in `config.toml`.
+The apps connect end-to-end encrypted: the Noise protocol, set up with a pairing code (a PAKE), with the server's key
+remembered from then on. A tunnel or proxy on the way passes on only what it can't read. Without that encryption the
+server takes connections only from itself, unless you set `require_e2ee = false` in `config.toml`.
+
+What a tunnel or proxy can still see is when something is sent and how long it is. It can also see when you begin to
+write in a Claude Code chat that isn't private: a small message leaves then, so that the agent gets ready, with nothing
+of your words in it.
+
+Long messages are made smaller before they are encrypted, so that a phone needs less data. Five rules go with that:
+
+- **Each message is packed by itself**, never together with another one, and beforehand both sides know only the
+  protocol's own words, the same in every copy of Tessera. So nothing you wrote before shows in the length of what
+  comes next.
+- **Within a message every text is packed by itself**, and what stands around the texts without having seen one. A mail
+  that an agent read can stand beside what you wrote yourself, a chat's last line beside the names of all your chats:
+  neither gets shorter because the other says the same.
+- **No answer with a credential in it is packed**: pairing codes, access headers, sign-ins. Packed is only what is
+  named in the program: chats, lists, notes and boards. No terminal, no web view, nothing for a machine.
+- A device unpacks no further than a message may be long. A few bytes that would become gigabytes end the connection.
+- Only the server packs, and only for a device that asked for it over the encrypted connection.
+
+What remains: the length of a packed message says how much each text in it repeats itself. An answer that quotes both a
+mail and you is one text, and so is what a tool brought (a list of several people's mails) or was given to work with.
+
+An app's first step to a server is in the address it opens (`?first=`), where a proxy may write it into a log. It is a
+key made for that one connection and holds no secret. Who reads the log can open it at another address and so learn
+whether that one leads to the same server.
 
 ### Pairing
 
@@ -939,17 +969,17 @@ notification or the start of a chat. No output means nothing happens.
 
 ## Claude Code
 
-Claude chats run your own, unmodified `claude` program, signed in by you. Claude Code keeps its own tools for files,
-commands and the web. Tessera decides about each of their actions before it happens, by the same rules as for its
-own tools. How to set it up, and the technical details: [CLAUDE_CODE.md](CLAUDE_CODE.md).
+Claude chats run your own, unmodified `claude` program, signed in by you. Its plan, its helpers and its questions are
+its own. For files, commands and the web it gets Tessera's tools, and Tessera decides about each action before it
+happens, by the same rules as everywhere. How to set it up, and the technical details: [CLAUDE_CODE.md](CLAUDE_CODE.md).
 
 **What to know**
 
-- **What Claude Code reads itself reaches Claude before Tessera can take anything out.** Tessera refuses plain reads
-  of credential files there: `.env.*`, private keys, the login files of package registries, kubeconfig, cloud tools'
-  credentials. It offers Claude its own `read` and `grep`, whose results are cleaned first. **This can't cover a
-  password in an ordinary file, an indirect script, or an integration.** Tessera can't change results inside the
-  program or erase its history.
+- **What Claude Code's own tools read would reach Claude before Tessera can take anything out.** So those for files,
+  commands and the web are off, and Claude uses Tessera's, whose results are cleaned first. Plain reads of credential
+  files with its own tools are refused in any case: `.env.*`, private keys, the login files of package registries,
+  kubeconfig, cloud tools' credentials. **This can't cover a password Tessera doesn't know**, in an ordinary file or in
+  what a script prints. Tessera can't erase Claude Code's history.
 - **The checks are rules, not a sandbox.** Reading a command's text can't prove what a script or program does. On
   Linux Claude Code and what it starts also run in the sandbox that commands run in. Where there is none, a command
   that hides what it does stays a risk, as with any command. A change to a stricter mode in the middle of a turn
@@ -957,24 +987,21 @@ own tools. How to set it up, and the technical details: [CLAUDE_CODE.md](CLAUDE_
 - **Account files are refused.** Commands and file tools can't open `~/.claude` or a `.credentials.json`, and
   Tessera reads or writes neither. Other Claude accounts sign in through Claude Code itself, each in a folder of its
   own (`CLAUDE_CONFIG_DIR`). Tessera only names the folder.
-- **Your MCP servers and claude.ai connectors stay available** in ordinary Claude chats. In Default and Ask me each
-  call asks once, and a yes for the chat covers exactly that tool. YOLO skips Tessera's cards, not Claude's own
-  refusals. Read-only allows only a tool known to read, from a server that matches the one configured. A tool's
-  name, or its own claim that it only reads, is no proof, and integrations only Claude knows are refused there. Bots
-  and helpers with limited tools, private chats and Tessera's own background runs don't get them unless you allowed
-  one.
+- **MCP servers and claude.ai connectors you set up in Claude Code itself don't start** in Tessera's chats: what they
+  answer would reach Claude uncleaned. Set the same server up in Tessera. There each call follows the chat's mode, and
+  what it answers is cleaned.
 - **Private chats** get no local context, saved passwords, file tools, MCP servers or stored Claude session.
-  Tessera's search tool is the only one bridged there.
+  Tessera's web search and page reader are the only tools bridged there.
 - **Tools Tessera doesn't know, and work in Claude's cloud, stay refused.** Helpers that only report have no tools
   that act.
 
 **A project's own setup** (hooks, MCP servers, `env`, plugins, skills that run commands) starts only after a yes to
-exactly that content, or in YOLO. Its settings are read again right after Claude Code started and before any message
-goes in, and changes to them while it runs are held back until you were asked. Before each turn the files in its
-`.claude` folder and in a skill's own are compared too, so a changed script asks again. Not compared: notes, logs
-and other data there that the setup doesn't name (Markdown, text, JSON), other checkouts in `.claude/worktrees`,
-folders a link leads to, and programs outside `.claude`. **A yes trusts the project's code as running it yourself
-would.** A worktree shares its main checkout's answer only if git made it.
+exactly that content, or in YOLO with your message, never while you still write it. Its settings are read again right
+after Claude Code started and before any message goes in, and changes to them while it runs are held back until you
+were asked. Before each turn the files in its `.claude` folder and in a skill's own are compared too, so a changed
+script asks again. Not compared: notes, logs and other data there that the setup doesn't name (Markdown, text, JSON),
+other checkouts in `.claude/worktrees`, folders a link leads to, and programs outside `.claude`. **A yes trusts the
+project's code as running it yourself would.** A worktree shares its main checkout's answer only if git made it.
 
 **Passwords in Claude chats.** When Claude wants to save a login, its request holds only the name and the fields,
 never a value. The finished card lets you enter the values in Tessera's own password fields, which go to the

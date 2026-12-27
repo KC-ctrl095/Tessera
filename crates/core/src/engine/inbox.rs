@@ -319,6 +319,7 @@ impl Inner {
     /// (`seen`). Kept with the save that follows every turn.
     fn done_until_seen(&self, rt: &Rt, id: &str, began: (std::time::Instant, u64, u64)) {
         if self.has_delegated_work(id)
+            || self.waits_by_itself(id)
             || self.last_words(id, began.2).is_empty() && self.mark_only(id, began.2)
         {
             return;
@@ -368,7 +369,10 @@ impl Inner {
         {
             return;
         }
-        if notify::sent_since(id, began.1) || self.has_delegated_work(id) {
+        if notify::sent_since(id, began.1)
+            || self.has_delegated_work(id)
+            || matches!(outcome, Outcome::Done) && self.waits_by_itself(id)
+        {
             return;
         }
         let took = human_wait(took);
@@ -454,6 +458,15 @@ impl Inner {
                 matches!(&e.body, EntryBody::Notice { level: NoticeLevel::Warning, text, .. }
                     if text.starts_with("Paused after"))
             })
+    }
+
+    /// The chat goes on by itself (`job` `wake`, or a time Claude Code set
+    /// itself): nothing is over yet, and its own line says that it waits.
+    pub(super) fn waits_by_itself(&self, id: &str) -> bool {
+        self.rt(id).is_ok_and(|rt| {
+            let st = rt.st.lock();
+            st.internal.wake.is_some() || st.claude_wakes > 0
+        })
     }
 
     /// Helpers or bots still work for `id`: its work isn't over.
@@ -1170,6 +1183,7 @@ mod tests {
         engine.store().job_run_started(&job.id, &sid, 1).unwrap();
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let capture = Capture(bytes.clone());
+        let _second = super::super::test_support::second_listener();
         let subscriber = tracing_subscriber::fmt()
             .without_time()
             .with_ansi(false)

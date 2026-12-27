@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use serde_json::json;
 use tessera_client::{Client, ClientEvent, ServerConfig};
 use tessera_core::config::Paths;
 use tessera_proto::*;
@@ -1068,4 +1069,57 @@ async fn private_escaped_ten_files_are_refused(encrypted: bool) {
         }
         client.close();
     }).await.unwrap();
+}
+
+/// What an app's alerts need at every connection: not each helper and
+/// scheduled run there ever was, which is megabytes after a year.
+#[tokio::test]
+async fn alerts_ask_for_the_live_chats_alone() {
+    let (engine, url, _dir) = start().await;
+    let (_, token) = engine.store().add_device("phone").unwrap();
+    let client = Client::connect(ServerConfig {
+        endpoints: vec![url],
+        headers: BTreeMap::new(),
+        token,
+        server_key: String::new(),
+    });
+    let create = |title: String, private: bool| Request::CreateSession {
+        cwd: Some(std::env::temp_dir().display().to_string()),
+        model: None,
+        title: Some(title),
+        bot_id: None,
+        private,
+        lean: false,
+    };
+    let secret: SessionInfo = client
+        .call_as(create("Mine alone".into(), true))
+        .await
+        .unwrap();
+    let pinned: SessionInfo = client
+        .call_as(create("On top".into(), false))
+        .await
+        .unwrap();
+    let pin = json!({ "method": "update_session", "params": { "session_id": pinned.id, "pinned": true } });
+    client
+        .call(serde_json::from_value(pin).unwrap())
+        .await
+        .unwrap();
+    for n in 0..60 {
+        client
+            .call(create(format!("Rests {n}"), false))
+            .await
+            .unwrap();
+    }
+    let all: Vec<SessionInfo> = client
+        .call_as(Request::ListSessions { archived: false })
+        .await
+        .unwrap();
+    let live = client.live_chats().await.unwrap();
+    assert_eq!(all.len(), 62);
+    let ids: Vec<_> = live.iter().map(|i| i.id.as_str()).collect();
+    assert!(ids.contains(&secret.id.as_str()) && ids.contains(&pinned.id.as_str()));
+    let bytes = |l: &[SessionInfo]| serde_json::to_string(l).unwrap().len();
+    println!("all={} live={}", bytes(&all), bytes(&live));
+    assert!(live.len() <= 3, "{ids:?}");
+    assert!(bytes(&live) * 10 < bytes(&all));
 }

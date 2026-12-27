@@ -11,7 +11,7 @@ connection is end-to-end encrypted.
 </picture>
 
 **[Install it](#install)** · **[First steps](docs/README.md)** ·
-**[What's new in 0.3.0](CHANGELOG.md)** · **[Documentation](#documentation)**
+**[What's new in 0.3.1](CHANGELOG.md)** · **[Documentation](#documentation)**
 
 ## Why Tessera
 
@@ -78,7 +78,7 @@ it, or save it.
 
 ## Install
 
-This page describes 0.3.0. The links give you the newest version that is on the
+This page describes 0.3.1. The links give you the newest version that is on the
 [releases page](../../releases/latest).
 
 **Windows 10 and 11:** [download the setup](../../releases/latest/download/tessera-desktop-windows-x86_64-setup.exe)

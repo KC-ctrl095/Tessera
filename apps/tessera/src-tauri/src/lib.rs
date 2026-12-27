@@ -7,6 +7,8 @@
 
 #[cfg(target_os = "linux")]
 mod linux_renderer;
+#[cfg(target_os = "linux")]
+mod linux_window;
 mod notify;
 
 use std::collections::BTreeMap;
@@ -63,6 +65,8 @@ mod self_update;
 /// "Start Tessera here" (and an update) as one job that "Stop waiting" doesn't cut short.
 #[cfg_attr(mobile, allow(dead_code))] // Phones only update.
 mod start_job;
+/// What a phone's page is told while nobody looks at it.
+mod unseen;
 #[cfg(windows)]
 mod win;
 #[cfg(desktop)]
@@ -381,12 +385,14 @@ async fn disconnect(app: &AppHandle, state: &AppState) {
 
 #[tauri::command]
 async fn rpc(
+    app: AppHandle,
     state: State<'_, AppState>,
     events: State<'_, page_events::PageEvents>,
     request: Request,
     server_id: String,
     epoch: Option<u64>,
 ) -> Result<Value, ApiError> {
+    let _asking = unseen::asking(&app);
     let client = state.conn.lock().as_ref().and_then(|(id, c)| {
         (id == &server_id && epoch.is_none_or(|epoch| c.connected_epoch() == Some(epoch)))
             .then(|| c.clone())
@@ -1345,7 +1351,7 @@ async fn connect_retiring(
                         ));
                     }
                     notifier.event(generation, &e);
-                    page_events::tell(&app2, page_events::EVENT, e);
+                    page_events::tell_event(&app2, e);
                 }
                 Ok(ClientEvent::Status(s)) => {
                     if !is_current_client(&app2.state::<AppState>(), &sid, &conn) {
@@ -1680,6 +1686,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         window_effects::window_effects,
         window_effects::set_see_through,
+        window_effects::page_ground,
         voice::voice_status,
         voice::voice_listen,
         voice::voice_finish,
@@ -1700,6 +1707,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         signin::sign_in_waits,
         signin::sign_in_stop,
         page_events::page_events,
+        page_events::page_seen,
         app_resumed,
         device_report,
         local_server_detect,
@@ -1782,6 +1790,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         signin::sign_in_waits,
         signin::sign_in_stop,
         page_events::page_events,
+        page_events::page_seen,
         app_resumed,
         device_report,
         self_update::app_update_state,
@@ -1813,6 +1822,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 pub fn run() {
     #[cfg(target_os = "linux")]
     {
+        linux_window::map_pictures_on_their_own();
         self_update::linux::early();
         linux_renderer::prepare();
     }
@@ -1858,6 +1868,7 @@ pub fn run() {
         .manage(files::Views::default())
         .manage(boards::Previews::default())
         .manage(page_events::PageEvents::default())
+        .manage(unseen::Unseen::default())
         .register_asynchronous_uri_scheme_protocol(boards::SCHEME, |ctx, request, responder| {
             boards::protocol(ctx.app_handle().clone(), request, responder)
         })
@@ -1900,6 +1911,7 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             if let Some(w) = app.get_webview_window("main") {
                 enable_voice_input(&w);
+                linux_window::draw_background(&w);
                 linux_renderer::watch_crashes(&w);
                 clipboard::watch_drops(&w);
             }
@@ -1970,9 +1982,15 @@ fn window_event(app: &AppHandle, event: tauri::WindowEvent) {
         #[cfg(desktop)]
         tauri::WindowEvent::Destroyed => files::close_windows(app),
         #[cfg(mobile)]
-        tauri::WindowEvent::Suspended => notifier.foreground(false),
+        tauri::WindowEvent::Suspended => {
+            #[cfg(target_os = "android")]
+            unseen::away(app, true);
+            notifier.foreground(false);
+        }
         #[cfg(mobile)]
         tauri::WindowEvent::Resumed => {
+            #[cfg(target_os = "android")]
+            unseen::away(app, false);
             // On Android this is the activity's onResume; RunEvent::Resumed
             // above doesn't fire there.
             if let Some(state) = app.try_state::<AppState>() {

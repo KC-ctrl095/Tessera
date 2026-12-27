@@ -16,10 +16,13 @@ function page() {
     vm.runInThisContext(`(function(exports, require) { ${js} })`)(exports, (id) => (id.startsWith("solid-js") ? require(id) : load(id.slice(2))));
     return exports;
   };
-  const server = new Map();
-  const request = async ({ method, params: { session_id: id, before_seq: before = Infinity, limit } }) => {
+  const server = new Map(), asked = [];
+  const request = async ({ method, params: { session_id: id, before_seq: before = Infinity, since_seq: since, limit } }) => {
+    asked.push(method);
+    const all = server.get(id);
+    if (method === "get_session") return { info: info(id, all.at(-1)?.seq), entries: all.filter((e) => e.seq > since), history_revision: 0, approvals: [], queued: [], streaming: null };
     assert.equal(method, "get_session_page");
-    const all = server.get(id), older = all.filter((e) => e.seq < before), entries = older.slice(-limit);
+    const older = all.filter((e) => e.seq < before), entries = older.slice(-limit);
     return { info: info(id, all.at(-1)?.seq), entries, history_before: older.length > limit ? entries[0].seq : undefined, history_revision: 0, approvals: [], queued: [], streaming: null };
   };
   const parts = {
@@ -29,7 +32,7 @@ function page() {
   const store = load("store"), tiles = [];
   store.setOpenSessionsProvider(() => tiles);
   const says = (e) => { if (e.type === "entry_added") server.set(e.session_id, [...(server.get(e.session_id) ?? []), e.entry]); store.applyEvent(e); };
-  return { store, tiles, server, says, chat: (id) => store.state.sessions[id] };
+  return { store, tiles, server, asked, says, chat: (id) => store.state.sessions[id] };
 }
 const info = (id, last_seq = 0) => ({ id, title: id, kind: "chat", status: "running", last_seq, revision: 1, members: [], private: false, steps: 0, fast: false });
 globalThis.requestAnimationFrame ??= (f) => setTimeout(f);
@@ -75,4 +78,21 @@ test("a chat that works on in no tile keeps its newest page, and scrolling up br
   for (let i = 0; i < 40 && p.chat("near").hasOlderHistory; i++) await p.store.loadOlderHistory("near");
   assert.deepEqual(p.chat("near").entries.map((e) => e.seq), Array.from({ length: 1800 }, (_, i) => i + 1));
   assert.equal(Object.keys(p.chat("near").results).length, 900);
+});
+
+test("a chat the server only counts for this page: its lists go on, and one that is held here is asked for", async () => {
+  const p = page();
+  p.store.upsertSession(info("far"));
+  p.says({ type: "tool_started", session_id: "far", call_id: "c1", name: "bash" });
+  p.says({ type: "entry_noted", session_id: "far", seq: 7, call_id: "c1" });
+  assert.equal(p.chat("far").info.last_seq, 7);
+  assert.deepEqual(Object.keys(p.chat("far").running), []);
+  assert.deepEqual(p.asked, []);
+  p.store.upsertSession(info("held")); p.server.set("held", []);
+  await p.store.ensureLoaded("held");
+  p.server.set("held", [1, 2].map((seq) => ({ seq, ts: seq, kind: "notice", level: "info", text: "words" })));
+  p.says({ type: "entry_noted", session_id: "held", seq: 2 });
+  await settled();
+  assert.deepEqual(p.chat("held").entries.map((e) => e.seq), [1, 2]);
+  assert.deepEqual(p.asked, ["get_session_page", "get_session"]);
 });

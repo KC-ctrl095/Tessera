@@ -322,10 +322,12 @@ impl Inner {
                 from,
                 to,
                 utc_offsets,
+                days_from,
             } => {
                 check_offsets(&utc_offsets)?;
                 self.refresh_subscription_plans().await;
-                let report = self.usage_report(from, to, &utc_offsets)?;
+                let days_from = days_from.as_deref().unwrap_or_default();
+                let report = self.usage_report(from, to, &utc_offsets, days_from)?;
                 let model_rows = report.by_model_tier.as_ref().unwrap_or(&report.by_model);
                 let missing = !report.unpriced.is_empty()
                     || model_rows.iter().any(|m| {
@@ -347,6 +349,7 @@ impl Inner {
                             Some(report.from),
                             Some(report.to),
                             &utc_offsets,
+                            days_from,
                         )?);
                     }
                 }
@@ -411,12 +414,14 @@ impl Inner {
     }
 
     /// Usage from `from` to `to`, by the asking device's days (`offsets`,
-    /// see `Request::GetUsage`; empty: this computer's).
+    /// see `Request::GetUsage`; empty: this computer's), told one by one
+    /// from `days_from` on (empty: all of them).
     pub(super) fn usage_report(
         &self,
         from: Option<u64>,
         to: Option<u64>,
         offsets: &[UtcOffset],
+        days_from: &str,
     ) -> Result<UsageReport, ApiError> {
         let to = to.unwrap_or_else(now_ms);
         let from = from.unwrap_or(to.saturating_sub(30 * DAY_MS));
@@ -520,7 +525,9 @@ impl Inner {
                     totals: t.clone(),
                 }),
             }
-            add_time(&mut by_day, g, &t, rate.billing);
+            if g.day.as_str() >= days_from {
+                add_time(&mut by_day, g, &t, rate.billing);
+            }
         }
         for g in hours.iter().flatten() {
             let rate = *rates
@@ -561,10 +568,8 @@ impl Inner {
         // A plan's fee counts from the first recorded request: "All" (from 0)
         // or a range reaching back before Tessera was used isn't billed for
         // time nobody used it.
-        let start = match self.store.first_usage().map_err(internal)? {
-            Some(first) => from.max(first.min(to)),
-            None => to,
-        };
+        let first = self.store.first_usage().map_err(internal)?;
+        let start = first.map_or(to, |first| from.max(first.min(to)));
         let subscriptions = self.subscriptions(&configs, &config, &by_model, to - start);
         Ok(UsageReport {
             from,
@@ -577,6 +582,7 @@ impl Inner {
             by_hour,
             unpriced,
             subscriptions,
+            first,
         })
     }
 
@@ -837,7 +843,7 @@ mod tests {
         signed_in(&second.id, "plus");
         // Token refresh saves through the same AuthStore::set observer.
         signed_in(CODEX_PROVIDER, "plus");
-        let report = e.0.usage_report(None, None, &[]).unwrap();
+        let report = e.0.usage_report(None, None, &[], "").unwrap();
         let first = report
             .subscriptions
             .iter()
@@ -881,7 +887,7 @@ mod tests {
             "an explicit fee survives while the plan stays the same"
         );
         e.0.auth.remove(CODEX_PROVIDER).unwrap();
-        let report = e.0.usage_report(None, None, &[]).unwrap();
+        let report = e.0.usage_report(None, None, &[], "").unwrap();
         let first = report
             .subscriptions
             .iter()

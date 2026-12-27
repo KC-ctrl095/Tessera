@@ -10,6 +10,7 @@ import { onDemand } from "../onDemand";
 import { errorMessage, settingsTab, toastError } from "../ui";
 import { connectionGeneration } from "../connectionGeneration";
 import { backend } from "../backend";
+import { voices } from "../transport";
 import type { VoiceSend } from "../voice-host";
 import type { Conversation } from "./conversation";
 import type { View } from "./flow";
@@ -43,6 +44,8 @@ export function createVoiceHost(paneId: string, session: () => SessionState | un
   const [controller, setController] = createSignal<Conversation>();
   const talking = createMemo(() => view().conversation && view().phase !== "idle");
   createEffect(() => { if (talking()) conversation(); });
+  const on = createMemo(() => view().phase !== "idle");
+  createEffect(() => { if (on()) { voices.add(view); onCleanup(() => voices.delete(view)); } });
   createEffect(() => { void controller()?.boardOpen(boardOpen()); });
   const [screen, setScreen] = createSignal(false);
   const [fault, setFault] = createSignal("");

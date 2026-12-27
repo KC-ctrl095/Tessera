@@ -42,6 +42,15 @@ prompt frozen per session; reasoning replay defaults to `all`.
 **Why.** Keeps llama.cpp's KV cache and provider prompt caches hot (large
 latency/cost wins on long sessions) and satisfies providers that bind
 reasoning signatures to the exact prefix.
+**News without a new prompt.** Tessera's own loop tells a chat of new memory
+entries and of another branch in its folder in a note at its end. A note can be
+taken out again: when an entry is changed or gone, the chat gets a new prompt
+and its notes go. Claude Code keeps every word it was told, so there memory
+stands in the instructions only, and a new entry renews them.
+**Tried and taken out.** Leaving completion checks out of later requests once
+they are answered: about a tenth less to read, but it takes back what the
+provider has read. A model that can't go back then reads the whole chat again,
+and Claude refuses the reasoning written behind them.
 
 ## ADR-007 SQLite for everything
 **Decision.** One database: sessions, entries (+FTS5), tool-run markers,

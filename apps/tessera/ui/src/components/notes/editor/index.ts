@@ -111,7 +111,7 @@ const inPage = tooltips({
   tooltipSpace: (view) => {
     const r = view.scrollDOM.getBoundingClientRect();
     const d = view.dom.ownerDocument.documentElement;
-    return { top: Math.max(0, r.top), left: Math.max(0, r.left), bottom: Math.min(d.clientHeight, r.bottom), right: Math.min(d.clientWidth, r.right) };
+    return { top: Math.max(0, r.top), left: Math.max(0, r.left) + 8, bottom: Math.min(d.clientHeight, r.bottom), right: Math.min(d.clientWidth, r.right) - 8 };
   },
 });
 

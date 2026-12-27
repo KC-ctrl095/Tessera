@@ -32,7 +32,7 @@ const closeMenus = (p) => p.eval(`(document.dispatchEvent(new KeyboardEvent('key
 /** What the terminal tile `sel` shows: its rows as text. */
 const screen = (p, sel = ".term-tile") => p.eval(`[...(document.querySelector('${sel} .xterm-rows')?.children ?? [])].map((r) => r.textContent).join('\\n')`);
 const term = (probe) => probe.rpc("mock_terminal").then((r) => r.result);
-const xtermLoaded = (p) => p.eval(`performance.getEntriesByType('resource').some((e) => /xterm/i.test(e.name))`);
+const xtermLoaded = (p) => p.eval(`performance.getEntriesByType('resource').some((e) => /xterm|\\/TermView/i.test(e.name))`);
 const spawn = async (p, label) => {
   await p.click(`.topbar .tb-new-more`);
   await sleep(250);
@@ -334,6 +334,17 @@ run(async () => {
   });
   check(!!back, "after a reload the tile shows the same terminal again, its last output redrawn", (await screen(p)).slice(-160));
   check((await term(probe)).terms.length === 1 && (await term(probe)).terms[0].id === id, "…the same one (nothing new opened)");
+  // The flood above was more than the server keeps: up to the first line of it (Shift+PageUp).
+  const kept = (await term(probe)).terms[0].produced - (256 << 10);
+  await p.click(`[data-pane-id="${T}"] .term-screen`);
+  let rows = [];
+  const atTop = await waitFor(async () => {
+    for (let i = 0; i < 40; i++) for (const type of ["keyDown", "keyUp"]) await p.send("Input.dispatchKeyEvent", { type, key: "PageUp", code: "PageUp", modifiers: 8, windowsVirtualKeyCode: 33 });
+    rows = (await screen(p)).split("\n").map((l) => l.trimEnd());
+    return Number(/^\d{9}/.exec(rows[5])?.[0]) < kept + 175;
+  }, 20000);
+  check(atTop && rows[0] === "Older output isn't kept" && /^\d{9}( y)+$/.test(rows[1]), "its history begins with a whole line, and the line above says that older output isn't kept", { atTop, rows: rows.slice(0, 3) });
+  await p.shot(`${SHOTS}/terminal-older-dark.png`);
   check((await p.eval(`localStorage.getItem('tessera.terminal.theme')`)) === 'match' && (await p.eval(`document.querySelector('.term-body').dataset.termTheme`)) === 'dark', 'terminal colour choice survives a reload');
 
   console.log("— back after the connection dropped");

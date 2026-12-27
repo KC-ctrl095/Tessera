@@ -31,7 +31,8 @@ const booted = [], resets = [];
 const workspaceServer = () => server, serverGeneration = () => epoch;
 const onBootstrapped = (f) => booted.push(f), onServerReset = (f) => resets.push(f);
 const uid = (prefix = '') => prefix + ++sequence;
-const lsGet = (key) => key === 'tessera.unsent' ? disk.rows.size : 0, lsSet = () => {}, focusComposer = () => {}, tileParts = { get: () => ({ syncLayoutNow: async () => {} }) };
+const heardNow = () => Date.now();
+const lsGet = (key) => key === 'tessera.unsent' ? disk.rows.size : 0, lsSet = () => {}, focusComposer = () => {}, tileParts = { get: () => ({ syncLayoutNow: () => (api.left.push('tile'), api.layout()) }) };
 const paneReplacement = () => revision, draftIdentity = (id) => id;
 const setPaneContent = (id, content) => { revision++; setPanes(id, 'content', reconcile(content)); };
 const openPane = () => null, carryDraft = () => {}, quietly = (change) => change();
@@ -40,7 +41,7 @@ const upsertSession = (info) => setState('sessions', info.id, (s) => (s ? { info
 const errorMessage = (e) => e.message, toast = (t) => notes.push(t.message), toastError = (e) => notes.push(e.message);
 const loadSession = async (id) => { const had = await api.getSession(id); setState('sessions', id, 'pending', (l) => l.filter((p) => !had.includes(p.id))); };
 const indexedDB = disk, native = async (_ask, { count }) => void told.push(count);
-${declared('store', 'isBusy', 'newSessionState', 'unsent', 'CHAT_DELETED', 'plainText', 'mergeEntries')}
+${declared('store', 'isBusy', 'newSessionState', 'unsent', 'CHAT_DELETED', 'plainText', 'mergeEntries', 'keepMine')}
 const removeSessionLocal = (id) => setState('sessions', produce((d) => void delete d[id]));
 ${real('send').replace(/^export const outbox = .*$/m, 'const outbox = { get: () => ({ pump, restore, move }), load: async () => outbox.get() };')}
 // Written before the outbox was there: the first message since the app was opened.
@@ -74,15 +75,15 @@ const no = (message, code = 'bad_request') => Object.assign(new Error(message), 
 let count = 0;
 /** The app opened anew: `disk` is what the last one left behind. */
 async function open(disk = storage(), written) {
-  const said = [], made = [], notes = [], told = [];
+  const said = [], made = [], notes = [], told = [], left = [];
   const api = {
-    answer: () => {}, settings: () => {}, said, made,
-    send: async (chat, content, _delivery, files, _voice, id, check) => { check?.(); await api.answer(content[0].text); said.push([chat, content[0].text, files.length, id]); },
+    answer: () => {}, settings: () => {}, layout: async () => {}, said, made, left,
+    send: async (chat, content, _delivery, files, _voice, id, check) => { check?.(); left.push('message'); await api.answer(content[0].text); said.push([chat, content[0].text, files.length, id]); },
     look: () => {},
     // Read whole for what has arrived, and asked for nothing but its state while something may still be on its way.
     getSession: async (chat, after) => (after && await api.look(), Object.assign(said.filter((s) => s[0] === chat).map((s) => s[3]), { info: { last_seq: 0 } })),
-    createSession: async (p) => { made.push(p); return { id: `chat${made.length}`, permission: 'default', private: !!p.private }; },
-    updateSession: async (id, patch) => { await api.settings(patch); return { id, permission: 'default', ...patch }; },
+    createSession: async (p) => { left.push('chat'); made.push(p); return { id: `chat${made.length}`, permission: 'default', private: !!p.private }; },
+    updateSession: async (id, patch) => { left.push('settings'); await api.settings(patch); return { id, permission: 'default', ...patch }; },
   };
   globalThis.stand = { api, disk, notes, told, written };
   const file = join(scratch, `page-${count++}.mjs`);
@@ -179,6 +180,23 @@ test('a chat the server has yet to make is made once, with its settings, before 
   p.page.net(true); await settled();
   assert.deepEqual([p.api.made.length, asked, p.api.said.map((s) => s.slice(0, 2))], [1, ['read_only'], [['chat1', 'plan the garden'], ['chat1', 'and the shed']]]);
   assert.deepEqual([p.page.panes.tile.content.sessionId, starting(p), p.disk.rows.size], ['chat1', undefined, 0]);
+});
+
+// (The server works on what comes in one breath side by side: what has to be there first is waited for.)
+test('a new chat has its settings and its tile on the server before its message leaves', async () => {
+  const p = await open();
+  p.page.tile({ type: 'chat', sessionId: null, draft: { permission: 'read_only' } });
+  let settingsIn, tileIn;
+  p.api.settings = () => new Promise((yes) => { settingsIn = yes; });
+  p.api.layout = () => new Promise((yes) => { tileIn = yes; });
+  await p.startChat('tile', words('plan the garden'));
+  await settled();
+  assert.deepEqual(p.api.left, ['chat', 'settings'], 'until then nobody knows what the chat may do');
+  settingsIn(); await settled();
+  assert.deepEqual(p.api.left, ['chat', 'settings', 'tile'], 'a page the agent shows goes beside it');
+  tileIn(); await settled();
+  assert.deepEqual(p.api.left, ['chat', 'settings', 'tile', 'message']);
+  assert.deepEqual(p.api.said.map((s) => s.slice(0, 2)), [['chat1', 'plan the garden']]);
 });
 
 test('a tile that shows something else by now keeps it, and the message still arrives', async () => {

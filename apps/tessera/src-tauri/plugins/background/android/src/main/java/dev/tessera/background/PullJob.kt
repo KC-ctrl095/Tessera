@@ -29,6 +29,7 @@ class PullJob : JobService() {
     private const val NOW = 7301
     private const val DUE = 7302
     private const val PERIOD_MS = 15 * 60 * 1000L
+    private const val SOON_MS = 30 * 1000L
     private const val PREFS = "dev.tessera.background.pull"
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -43,10 +44,11 @@ class PullJob : JobService() {
     /** The file predates the scheduler preference. Read it even on upgrade,
      *  before an activity has had a chance to call configure. */
     private fun enabled(ctx: Context): Boolean = synchronized(NotificationPrivacy.policyLock) {
-      try {
-        val dir = prefs(ctx).getString("dir", null) ?: return@synchronized false
-        JSONObject(java.io.File(dir, "notifications.json").readText()).optBoolean("enabled", true)
-      } catch (_: Exception) { false }
+      val p = prefs(ctx)
+      val dir = p.getString("dir", null) ?: return@synchronized false
+      BackgroundBudget.alertsOn(java.io.File(dir, "notifications.json"), p.getBoolean("enabled", false)) {
+        JSONObject(it).optBoolean("enabled", true)
+      }
     }
 
     private fun allowed(ctx: Context): Boolean = BackgroundBudget.canPull(
@@ -93,7 +95,15 @@ class PullJob : JobService() {
         return
       }
       prefs(ctx).edit().remove("testAt").remove("testUntil").apply()
-      if (js.allPendingJobs.any { it.id == PERIODIC }) return
+      keepChecking(ctx)
+    }
+
+    /** The quarter-hourly check is on Android's list, if it is wanted. [anew]: a new version of the
+     *  app is in place. The one before may have taken it off, or left it hours from its next turn,
+     *  and nobody may open the app for days. */
+    fun keepChecking(ctx: Context, anew: Boolean = false) {
+      val js = ctx.getSystemService(JobScheduler::class.java) ?: return
+      if (!enabled(ctx) || !anew && js.allPendingJobs.any { it.id == PERIODIC }) return
       val job = JobInfo.Builder(PERIODIC, ComponentName(ctx, PullJob::class.java))
         .setPeriodic(PERIOD_MS)
         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
@@ -103,14 +113,23 @@ class PullJob : JobService() {
     }
 
     /** Check right away, as soon as there is a network. */
-    fun runSoon(ctx: Context) {
-      if (!allowed(ctx)) return
+    fun runSoon(ctx: Context) = runIn(ctx, 0)
+
+    /** Check some time after [delay] ms, whatever becomes of this process until then. There is one
+     *  such check: asking again moves it. */
+    fun runIn(ctx: Context, delay: Long) {
+      if (!allowed(ctx) || !Notifications.canPost(ctx)) return
       val js = ctx.getSystemService(JobScheduler::class.java) ?: return
       val job = JobInfo.Builder(NOW, ComponentName(ctx, PullJob::class.java))
         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+        .setOverrideDeadline(delay + BackgroundBudget.WINDOW_MS)
         .setBackoffCriteria(60_000, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-        .build()
-      js.schedule(job)
+      if (delay > 0) job.setMinimumLatency(delay)
+      js.schedule(job.build())
+    }
+
+    fun callOff(ctx: Context) {
+      ctx.getSystemService(JobScheduler::class.java)?.cancel(NOW)
     }
 
     /** An inexact network job, deferred to a maintenance window in Doze.
@@ -212,7 +231,9 @@ class PullJob : JobService() {
     val dir = p.getString("dir", null)
     if (!enabled(this)) getSystemService(JobScheduler::class.java)?.cancel(PERIODIC)
     if (dir.isNullOrEmpty() || !allowed(this)) return false
-    if (BackgroundPlugin.inFront) {
+    // Without the person's permission nothing could be shown: that is no check that failed. The
+    // quarter-hourly one stays on the list for the day it is given.
+    if (BackgroundPlugin.inFront || !Notifications.canPost(this)) {
       retryTest(this)
       return false
     }
@@ -223,16 +244,22 @@ class PullJob : JobService() {
         Log.w(TAG, "check failed", e)
         false
       }
-      val retry = !success && allowed(ctx)
-      jobFinished(params, retry)
+      jobFinished(params, !success && again(params))
       if (success) retryTest(ctx)
     }.also { it.start() }
     return true
   }
 
   // Stopped early (network gone, time up): try again later.
-  override fun onStopJob(params: JobParameters): Boolean {
-    return allowed(this)
+  override fun onStopJob(params: JobParameters): Boolean = again(params)
+
+  /** Whether Android is to repeat this check. */
+  private fun again(params: JobParameters): Boolean {
+    val ctx = applicationContext
+    val waiting = ctx.getSystemService(JobScheduler::class.java)?.allPendingJobs?.any { it.id == NOW } == true
+    val again = BackgroundBudget.again(params.jobId == PERIODIC, allowed(ctx), waiting)
+    if (again.soon) runIn(ctx, SOON_MS)
+    return again.repeat
   }
 }
 

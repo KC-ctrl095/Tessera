@@ -109,7 +109,7 @@
 .md-answer > h1 { font-size: 1.5em; }
 .md-answer > h2 { font-size: 1.3em; }
 .md-answer > h3 { font-size: 1.13em; }
-.md-answer > :is(h1, h2, h3, h4, h5, h6) + :is(p, ul, ol, .code-block) {
+.md-answer > .md-head + :is(p, ul, ol, :where(.code-block)) {
   margin-top: 0.4rem;
 }
 .md-answer > :is(ul, ol) > li {
@@ -136,7 +136,11 @@
   padding-inline: 0.32em;
 }
 
-/* While a reply streams: one still gold tessera at the end of the text. */
+/* While a reply streams every block of it is painted by itself: a word in the last one doesn't go through all that
+   stands over it. */
+.md.streaming > * { isolation: isolate; }
+/* One still gold tessera at the end of the text. (Not quite opaque, which nobody sees: when an opaque spot moves, Chromium
+   builds the layers of the whole page anew, for every word.) */
 .md.streaming > :last-child::after {
   content: "";
   display: inline-block;
@@ -145,7 +149,7 @@
   margin-left: 5px;
   vertical-align: 0.08em;
   border-radius: 0.5px;
-  background: var(--accent);
+  background: color-mix(in srgb, var(--accent) 99.9%, transparent);
 }
 .md.streaming > .answer-visual:last-child::after,
 .md.streaming > .code-block:last-child::after,
@@ -162,7 +166,8 @@
   border-radius: var(--r);
   touch-action: pan-x pan-y;
 }
-/* One that goes on to the side fades there, until its end is seen. (What fits has nothing to scroll: no timeline, no fade.) */
+/* One that goes on to the side fades there, until its end is seen. (lib/markdown.ts `fadesAside` says which: a timeline costs
+   something in every frame, also for a table that fits or is far out of view.) */
 @property --goes-on {
   syntax: "<length>";
   inherits: false;
@@ -175,7 +180,7 @@
   }
 }
 @supports (animation-timeline: scroll(self inline)) {
-  .table-wrap {
+  .table-wrap.goes-on {
     mask-image: linear-gradient(to left, transparent, #000 var(--goes-on));
     animation: goes-on linear;
     animation-timeline: scroll(self inline);

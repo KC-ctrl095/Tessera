@@ -105,7 +105,7 @@
   margin-bottom: calc(var(--gap) * -0.45);
 }
 /* What a bot says and does starts under its name. */
-.chat:is(.is-bot, .is-channel) .transcript-inner > .item:not(.item-speaker, .item-user, .item-authored) {
+.chat:is(.is-bot, .is-channel) :is(.transcript-inner, .item-page) > .item:not(.item-speaker, .item-user, .item-authored) {
   padding-left: 35px;
 }
 .msg-authored {

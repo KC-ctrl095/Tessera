@@ -1,5 +1,5 @@
 // What the first screen needs of the notification center (the bell and its count). The rest
-// (fetching, reading, clearing, following events) loads after the app starts: notificationInbox.ts.
+// (fetching, reading, clearing, following events) is in notificationInbox.ts.
 // Never saved here: a sign-out or another server clears it.
 import { createMemo, createSignal } from "solid-js";
 import type { SessionInfo } from "../proto/SessionInfo";

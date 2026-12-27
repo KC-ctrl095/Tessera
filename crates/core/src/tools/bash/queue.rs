@@ -28,11 +28,13 @@ use crate::load::Reading;
 
 mod threads;
 mod words;
+
 #[cfg(test)]
 pub(crate) use threads::THREADS;
 #[cfg(not(test))]
 pub(super) use threads::THREADS;
 pub(crate) use threads::{Threads, limit};
+pub(crate) use words::runs_on;
 
 /// So long after its start nobody can say yet what a command takes.
 const NEW: Duration = Duration::from_secs(2);

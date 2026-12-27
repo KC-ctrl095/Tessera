@@ -1,6 +1,6 @@
 // Offline tests of the real onDemand state machine/probe, transpiled without changing it.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
@@ -50,5 +50,11 @@ try {
     const keepAlive = setInterval(() => {}, 100);
     try { assert.equal(await updatedBuild(), 'unknown'); } finally { clearInterval(keepAlive); }
     assert.ok(Date.now() - start >= 2400 && Date.now() - start < 5000);
+  });
+  await test('every part that is asked for anew by its name is one the build knows', () => {
+    const src = new URL('../src/', import.meta.url), known = readFileSync(new URL('../build/recoverable-parts.mjs', import.meta.url), 'utf8');
+    const named = readdirSync(src, { recursive: true }).filter(f => /\.tsx?$/.test(f)).flatMap(f => [...readFileSync(new URL(f, src), 'utf8').matchAll(/onDemand\(\(\) => import\("[^"]+"\), "(\w+)"\)/g)].map(m => m[1]));
+    assert.ok(named.includes('TranscriptHistory') && named.length > 5);
+    assert.deepEqual(named.filter(name => !new RegExp(`\\b${name}: '`).test(known)), [], 'without its file there Retry can only fail');
   });
 } finally { rmSync(scratch, { recursive: true, force: true }); }

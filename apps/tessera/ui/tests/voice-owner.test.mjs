@@ -9,7 +9,7 @@ const source = fs.readFileSync(process.env.VOICE_BASE_HOST || new URL('../src/li
   .replace(/^\/\/ Deferred orchestration/, `const { createEffect, createMemo, createSignal, onCleanup } = globalThis.testSolid;
 ${fs.readFileSync(new URL('../src/lib/agentFrames.ts', import.meta.url), 'utf8').replace(/^import .*$/gm, '')}
 const { workspace, draftIdentity, paneReplacement, voiceRouteTick, backend, state, onDemand, setDraft, getDraft, workspaceServer, connectionGeneration, signInGeneration, flushDrafts, sendMessage } = globalThis.voiceOwner;
-const outputLost = () => false, ROUTE_GRACE_MS = 3000, ROUTE_SETTLE_MS = 1200;
+const outputLost = () => false, voices = new Set(), ROUTE_GRACE_MS = 3000, ROUTE_SETTLE_MS = 1200;
 // Deferred orchestration`);
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
 

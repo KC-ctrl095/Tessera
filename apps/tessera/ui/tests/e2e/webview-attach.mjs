@@ -3,7 +3,7 @@ run(async () => {
   await mock('/__mock/reset');
   const p = await device();
   await signIn(p,'Web attachment races');
-  check(await p.eval(`!performance.getEntriesByType('resource').some(e=>new URL(e.name).pathname==='/src/lib/browserView.ts')`),'frame/input handlers are not loaded by a chat-only first screen');
+  check(await p.eval(`!performance.getEntriesByType('resource').some(e=>new URL(e.name).pathname.includes('/src/lib/browserView.ts'))`),'frame/input handlers are not loaded by a chat-only first screen');
   const r = await p.eval(`Promise.all([__mod('lib/browserView.ts'),__mod('lib/backend.ts')]).then(async ([b,{backend}]) => {
     const call = backend.call.bind(backend);
     let frames = 0, reject, resolve;

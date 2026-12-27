@@ -228,7 +228,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
 }
-.act-list > li + li {
+.act-list > li:not(:first-child) {
   border-top: 1px solid var(--hairline);
 }
 .act-row {

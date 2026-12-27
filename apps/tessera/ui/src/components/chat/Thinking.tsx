@@ -1,5 +1,7 @@
 import { Show, createMemo, createSignal } from "solid-js";
 import { useClock } from "../../lib/clock";
+import type { SessionState } from "../../lib/store";
+import { stepOpen } from "../../lib/ui";
 import { fmtDuration } from "../../lib/util";
 import { Icon, Tessellate } from "../icons";
 import { Markdown } from "./Markdown";
@@ -21,10 +23,10 @@ function lastLine(s: string): string {
  * and a one-line live preview while it streams, "Thought for 12s" after.
  * Click to read all of it. Never animates its height. `brief`: a row of an opened turn, told by its first line,
  * which simply goes on when it is opened. Opened while it is written it stays as it is until it is closed: its
- * first line doesn't leave what is being read for the row above it.
+ * first line doesn't leave what is being read for the row above it. `name`: which one of its chat (`of`) it is.
  */
-export function ThinkingBlock(props: { text: string; live?: boolean; ms?: number; startedAt?: number; brief?: boolean }) {
-  const [open, setOpen] = createSignal(false);
+export function ThinkingBlock(props: { of?: SessionState; name?: string; text: string; live?: boolean; ms?: number; startedAt?: number; brief?: boolean }) {
+  const [open, setOpen] = stepOpen(props.of, () => props.name ?? "");
   const [asWritten, setAsWritten] = createSignal(false);
   const toggle = () => { setAsWritten(!open() && !!props.live); setOpen(!open()); };
   const now = useClock(() => !!props.live);

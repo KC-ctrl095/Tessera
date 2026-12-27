@@ -32,7 +32,7 @@ const waiting = `document.documentElement.classList.contains('others-wait')`;
 const runWaits = async (p, c) => {
   // (One that failed has the square on its section as well: there is none here.)
   for (const j of (await c.rpc("list_jobs")).result.filter((j) => j.last_status === "error")) await c.rpc("delete_job", { id: j.id });
-  const task = (await c.rpc("save_job", { job: { id: "", name: "Water the plants inside", schedule: "0 9 * * 3,6", prompt: "Say when the plants had water.", cwd: "/home/user/projects", enabled: true, permission: "ask" } })).result;
+  const task = (await c.rpc("save_job", { job: { id: "", name: "Water the plants", schedule: "0 9 * * 3,6", prompt: "Say when the plants had water.", cwd: "/home/user/projects", enabled: true, permission: "ask" } })).result;
   const turn = (await c.rpc("run_job", { id: task.id })).result.id;
   await p.waitFor(`__mod('lib/store.ts').then((m) => m.state.sessions['${turn}']?.info.status === 'idle')`, 20000);
   await c.rpc("send", { session_id: turn, content: [{ type: "text", text: "deploy to staging" }], attachments: [] });
@@ -165,7 +165,7 @@ async function phone(w, h, theme) {
   await sleep(400);
   trail.row = await p.eval(`(() => { const r = ${line}, n = r?.querySelector('.srow-title'); return !!r?.querySelector('.state-line[data-state="needs"] .sq-approval') && r.querySelector('.state-words').textContent.length > 3 && /\\d:\\d\\d [AP]M$/.test(r.querySelector('.srow-meta').textContent) && n.scrollWidth <= n.clientWidth + 1; })()`);
   await p.shot(`${SHOTS}/frame-task-${tag}.png`);
-  check(!trail.chats && trail.beside && trail.top === "Water the plants inside" && !trail.more && !trail.section && trail.row, `${tag}: a scheduled task that needs the person stands on top of the chats, whose tab alone has the sign once another list is open; in Scheduled its row has it, beside its whole name`, trail);
+  check(!trail.chats && trail.beside && trail.top === "Water the plants" && !trail.more && !trail.section && trail.row, `${tag}: a scheduled task that needs the person stands on top of the chats, whose tab alone has the sign once another list is open; in Scheduled its row has it, beside its whole name`, trail);
   await p.eval(`(${line}).querySelector('.srow-main').click()`);
   await sleep(900);
   const stands = await p.eval(`__mod('lib/workspace.ts').then((m) => ({ chat: m.workspace.panes[m.workspace.focused()]?.content?.sessionId, drawer: !!document.querySelector('.drawer-layer.open'), sign: ${waiting} }))`);

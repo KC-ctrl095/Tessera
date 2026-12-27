@@ -19,6 +19,8 @@ pub(super) struct Found {
     pub(super) inside: Vec<Vec<String>>,
     /// Text for one of them is written in there (`<<`).
     pub(super) with_text: bool,
+    /// One of them runs on by itself (`&`): nothing after it waits for it or ends it.
+    pub(super) runs_on: bool,
 }
 
 /// `None`: it is too long, too much is inside of each other, or nobody can tell.
@@ -41,6 +43,22 @@ struct Line {
     file: bool,
     /// One of them may be a `case`: it has a `)` of its own after each pattern.
     case: bool,
+    /// One was sent to the background, and nothing after it waits for it or ends it.
+    runs_on: bool,
+    /// The first sign of two was read just now (`&&`, `|&`).
+    two: bool,
+}
+
+/// It waits for what was started before it, or ends it.
+fn waits_or_ends(words: &[String]) -> bool {
+    let has = |what: &str| words.iter().any(|word| word == what);
+    match words[0].as_str() {
+        "wait" | "pkill" | "killall" => true,
+        "kill" => !has("-0"),
+        "while" | "until" => has("kill") || has("pgrep"),
+        "tail" => words.iter().any(|word| word.starts_with("--pid")),
+        _ => false,
+    }
 }
 
 impl Line {
@@ -65,6 +83,7 @@ impl Line {
         self.file = false;
         if !self.words.is_empty() {
             self.case |= self.words.iter().any(|word| word == "case");
+            self.runs_on &= !waits_or_ends(&self.words);
             self.done.push(std::mem::take(&mut self.words));
         }
     }
@@ -152,7 +171,12 @@ impl Found {
                     }
                 }
                 '&' if plain && next.starts_with('>') => line.end_word(),
-                ';' | '&' | '|' if plain => line.end_command(),
+                ';' | '&' | '|' if plain => {
+                    line.end_command();
+                    // (Of `&&` and `|&` the second is no `&` by itself.)
+                    let two = std::mem::replace(&mut line.two, next.starts_with('&'));
+                    line.runs_on |= c == '&' && !two && !line.two && !line.done.is_empty();
+                }
                 '\n' if plain => {
                     line.end_command();
                     for end in texts.drain(..) {
@@ -177,7 +201,10 @@ impl Found {
                     let before = line.done.len();
                     line.end_command();
                     match (closes, line.case) {
-                        (true, false) if texts.is_empty() => return Some(line.done),
+                        (true, false) if texts.is_empty() => {
+                            self.runs_on |= line.runs_on;
+                            return Some(line.done);
+                        }
                         // It closes nothing: before it stands a pattern of `case`.
                         (false, true) => line.done.truncate(before),
                         _ => return None,
@@ -187,6 +214,7 @@ impl Found {
             }
         }
         line.end_command();
+        self.runs_on |= line.runs_on;
         // What never ends was something else than it looked like.
         (!closes && !quoted && braces == 0 && texts.is_empty()).then_some(line.done)
     }

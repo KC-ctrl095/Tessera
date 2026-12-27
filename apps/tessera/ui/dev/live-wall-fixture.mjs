@@ -7,7 +7,8 @@
 //     that many earlier exchanges before it;
 //     `activity: 'recall'` reproduces a one-step chat search, `elapsed` sets its age in ms,
 //     `turn: [{ say?, think?, calls?: [[name, args, error?, details?, text?]] }]` writes the turn out instead (one reply each;
-//     the last call is the one running, unless `between: true`; `output` is what it has printed), `task` is the chat's plan, `title` and `ask` its words,
+//     the last call is the one running, unless `between: true`; `output` is what it has printed), `task` is the chat's plan, `title` and `ask` its words
+//     (`author: 'job:…'`: a scheduled task's),
 //   'step' { n = 1 }: the running step finishes and the next one starts, n times;
 //   'call' { call?: [name, args] }: the running step finishes, and this one starts (none: the agent is between two steps);
 //   'print' { text }: the running step prints this, and it is its result once it finishes;
@@ -83,7 +84,7 @@ export function liveWallFixture(p, { seedSession, addEntry, emitSession, broadca
       items.push(U(`Earlier question ${h + 1}: how many repairs are in part ${h + 1}?`));
       items.push({ ...A(`Part ${h + 1} has ${6 + (h % 3)} repairs. ` + 'Each one has a numbered entry on the list, and the rules count the first five of them towards a full toolbox. '.repeat(3)), ...(bot ? { author: bot.id } : {}) });
     }
-    items.push(U(p.ask ?? 'Check every chapter against the parts list and the repair rules, and tell me what is really missing.'));
+    items.push({ ...U(p.ask ?? 'Check every chapter against the parts list and the repair rules, and tell me what is really missing.'), ...(p.author ? { author: p.author } : {}) });
     let running = null;
     // Pack a long narration fixture into fewer entries than the transport page. Each text
     // part is still a separate UI row. Ordinary fixtures keep one call per reply.

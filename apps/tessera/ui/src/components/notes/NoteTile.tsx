@@ -509,6 +509,11 @@ export function NoteTile(props: { paneId: string }) {
       toastError(e, "Couldn't load the note's history");
     }
   };
+  // Left open, it gets the versions too that come from elsewhere.
+  createEffect(on(() => note()?.version, () => {
+    const id = noteId();
+    if (view().kind === "history" && history()) void api.noteHistory(id).then((list) => id === noteId() && setHistory(list), () => {});
+  }, { defer: true }));
   const showVersion = async (v: NoteVersion) => {
     try {
       setView({ kind: "version", v: await api.getNoteVersion(noteId(), v.version) });

@@ -573,3 +573,62 @@ async fn a_message_to_a_running_subagent_reaches_it_at_its_next_step() {
         "the message never reached the subagent"
     );
 }
+
+/// The profile changes while a checkpoint is written: the note that told the
+/// chat its model is folded away, so its next instructions have to say it.
+#[tokio::test]
+async fn a_change_while_a_checkpoint_is_written_brings_no_old_facts_back() {
+    let mut script = vec![Reply::Text("done".into())];
+    script.extend((0..6).map(|i| step(i, 40_000)));
+    script.push(Reply::Text("done".into()));
+    script.push(Reply::Text("here".into()));
+    let h = text_only_harness(script, 200_000).await;
+    let s = h.session().await;
+    let ask = async |r: Request| h.engine.handle(r, None).await.unwrap();
+    let profile = |content: &str| Request::SetMemory {
+        target: MemoryTarget::User,
+        content: content.into(),
+    };
+    let last = || {
+        h.mock.agent_requests().pop().unwrap()["messages"]
+            .take()
+            .to_string()
+    };
+    ask(profile("Likes short answers")).await;
+    h.send(&s.id, "hello").await;
+    settle_long(&h, &s.id).await;
+    let other: Request = serde_json::from_value(json!({
+        "method": "update_session",
+        "params": {"session_id": s.id, "model": {"provider": "mock", "model": "m-vision"}}
+    }))
+    .unwrap();
+    ask(other).await;
+    h.send(&s.id, "work").await;
+    settle_long(&h, &s.id).await;
+    let told = "- Model: mock/m-vision";
+    assert!(last().contains("- Model: mock/m\\n") && last().contains(told));
+
+    h.mock
+        .state
+        .summary_delay_ms
+        .store(1_000, Ordering::Relaxed);
+    let (session_id, instructions) = (s.id.clone(), None);
+    ask(Request::Compact {
+        session_id,
+        instructions,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(h.info(&s.id).await.status, SessionStatus::Compacting);
+    ask(profile("Likes short answers\n§\nWrites from a phone")).await;
+    settle_long(&h, &s.id).await;
+    assert_eq!(compactions(&h.entries(&s.id).await), 1);
+    h.send(&s.id, "and now?").await;
+    settle_long(&h, &s.id).await;
+    let now = last();
+    assert!(now.contains("Writes from a phone"), "{now}");
+    assert!(
+        now.contains(told) && !now.contains("- Model: mock/m\\n"),
+        "{now}"
+    );
+}

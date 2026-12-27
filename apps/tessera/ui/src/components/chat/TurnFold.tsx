@@ -10,7 +10,7 @@ import { Icon, Tessellate } from "../icons";
 import { toolView } from "./ToolCard";
 import "../../styles/turn-fold.css";
 
-type Mark = "ok" | "changed" | "denied";
+type Mark = "ok" | "changed" | "denied" | "undone" | "other";
 
 /**
  * A finished step's outcome never changes: kept per result, so a long running turn doesn't work out
@@ -27,36 +27,32 @@ function changed(call: ToolCallPart): string | undefined {
   if (kind === "machines" && (action === "edit" || action === "write")) return `${machine}/${path}`;
 }
 
-/** What a folded turn did, counted from the rows it hides (the same steps its groups count), and what came out of it. `over`: only what is done. */
-function foldStats(fold: FoldItem, s: SessionState, over: boolean): Did {
+/** What a folded turn did, counted from the rows it hides, and what came out of it. */
+function foldStats(fold: FoldItem, s: SessionState): Did {
   const shown = new Set<Item>(fold.shown);
   const raw = unwrap(s);
   const files = new Set<string>(), shared = new Set<string>(), notes = new Set<string>(), pictures = new Set<string>(), questions = new Set<string>();
-  const did = { steps: 0, denied: 0, helpers: 0, thoughts: 0, other: 0, changed: files, shared, notes, pictures, questions };
-  const count = (m: Mark | null) => {
-    if (!m) return;
-    did.steps++;
-    if (m === "denied") did.denied++;
-  };
+  const did = { steps: 0, denied: 0, undone: 0, helpers: 0, thoughts: 0, other: 0, changed: files, shared, notes, pictures, questions };
+  const count = (m: Mark | null) => { if (m) did[m === "ok" || m === "changed" ? "steps" : m]++; };
   const tool = (call: ToolCallPart) => {
     const result = raw.results[call.id];
     if (result) {
       let m = outcomes.get(result);
       if (m === undefined) {
-        const { status } = toolView(raw, call.id, call.name, call.arguments);
+        const { status } = toolView(raw, call.id, call.name, call.arguments), why = status === "refused" && notRun(plainText(result.content));
         m = quietTool(call.name, call.arguments, result) ? null
           // (A file that was like that already hasn't changed, and one nobody may touch neither.)
           : status === "ok" && !(result.details as { unchanged?: boolean } | undefined)?.unchanged ? "changed"
-          : status === "refused" && notRun(plainText(result.content)) === "You said no" ? "denied" : "ok";
+          // (That it was stopped the line says already.)
+          : why ? why === "You said no" ? "denied" : why === "Stopped" ? "other" : "undone" : "ok";
         outcomes.set(result, m);
       }
       const file = m === "changed" && changed(call);
       if (file) files.add(file);
       return count(m);
     }
-    // Not done yet: bookkeeping that will be quiet once done isn't counted while it runs either.
-    if (fold.live && (over || toolPresentation(call.name, call.arguments).housekeeping)) return;
-    count("ok");
+    // Not done yet: opened or not, and whether it runs or waits for the person, it counts once it is over.
+    if (!fold.live) count("ok");
   };
   for (const it of fold.body) {
     // What it made for the person stands on the page itself, and its line says that there is some.
@@ -140,9 +136,9 @@ export function TurnFold(props: Omit<WorkProps, "summary" | "out"> & { part: typ
   const words = createMemo(() => {
     const asks = !!props.fold.live && props.activity?.tone === "warn";
     if (props.fold.live && !props.open && !asks) return;
-    const did = foldStats(props.fold, props.session, asks && !props.open);
+    const did = foldStats(props.fold, props.session);
     // Nothing it hides: no line.
-    return props.fold.live || did.steps || did.helpers || did.thoughts || did.other ? turnWords(props.fold, did, asks) : undefined;
+    return props.fold.live || did.steps || did.denied || did.undone || did.helpers || did.thoughts || did.other ? turnWords(props.fold, did, asks) : undefined;
   });
   /** Its helpers or a command of it go on: that is its line until they are done. */
   const on = createMemo(() => props.fold.live ? undefined : props.part?.goesOnAfter(props.fold, props.session));

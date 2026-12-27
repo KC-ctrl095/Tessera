@@ -118,7 +118,7 @@ test('the line says the kind, the step and the time that the list says', () => {
   }
 });
 
-const did = (more = {}) => ({ steps: 0, denied: 0, helpers: 0, thoughts: 0, thinkMs: 0, other: 0, changed: new Set(), shared: new Set(), notes: new Set(), pictures: new Set(), questions: new Set(), ...more });
+const did = (more = {}) => ({ steps: 0, denied: 0, undone: 0, helpers: 0, thoughts: 0, thinkMs: 0, other: 0, changed: new Set(), shared: new Set(), notes: new Set(), pictures: new Set(), questions: new Set(), ...more });
 const words = (fold, more) => at.turnWords({ ms: 121000, ...fold }, did(more));
 
 test('a finished turn says for how long it worked and what came out of it', () => {
@@ -157,6 +157,15 @@ test('what the person said no to is told, by its number', () => {
   assert.equal(words({}, { steps: 1, denied: 1 }).line, 'Worked for 2m 1s · 1 action · 1 denied');
   assert.equal(words({}, { steps: 13, denied: 2, changed: new Set(['a.ts']) }).line, 'Worked for 2m 1s · a.ts changed · 2 denied');
   assert.equal(words({}, { steps: 13 }).line, 'Worked for 2m 1s · 13 actions');
+});
+
+test('what never ran is no action: it is told by its number too', () => {
+  assert.equal(words({}, { undone: 1 }).line, 'Worked for 2m 1s · 1 not done');
+  assert.equal(words({}, { steps: 3, denied: 1, undone: 2 }).line, 'Worked for 2m 1s · 3 actions · 1 denied · 2 not done');
+  assert.equal(words({}, { steps: 3, undone: 1, changed: new Set(['a.ts']) }).line, 'Worked for 2m 1s · a.ts changed · 1 not done');
+  // It wanted to do something: that is more than a thought.
+  assert.equal(words({}, { thoughts: 1, undone: 1 }).line, 'Worked for 2m 1s · 1 not done');
+  assert.equal(words({}, { thoughts: 1, denied: 1 }).line, 'Worked for 2m 1s · 1 denied');
 });
 
 test('with its plan inside, the line says how that ended', () => {

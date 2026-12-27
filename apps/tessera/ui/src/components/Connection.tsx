@@ -1,10 +1,10 @@
-import { Show, createEffect, createMemo, createSignal } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { activeServer, connMark, retryNow, security, statusText } from "../lib/app";
 import { backend } from "../lib/backend";
 import { state } from "../lib/store";
 import { offlineLate, openSettings } from "../lib/ui";
 import { awayFor } from "../lib/updateState";
-import { onDemand } from "../lib/onDemand";
+import { onDemand, updatedBuild } from "../lib/onDemand";
 import type { Conn } from "./ConnectionDetails";
 import { Icon, Logo, Spinner } from "./icons";
 
@@ -13,6 +13,13 @@ import { Icon, Logo, Spinner } from "./icons";
  * there may be nothing to fetch it over: until it is here, the short line and the way to try again stand alone.
  */
 export const connectionParts = onDemand(() => import("./ConnectionDetails"));
+/** The same for the page that connects, once the server answers at all. Many browsers never ask again for a file they once
+ * couldn't get, and other parts need some of this one too (sending does). What an earlier start left here needs no server. */
+async function fetchDetails() {
+  if (connectionParts.get() || connectionParts.error()) return; // asked for already
+  const own = performance.getEntriesByName(import.meta.url)[0] as PerformanceResourceTiming | undefined;
+  if (own?.transferSize === 0 || (await updatedBuild()) !== "unknown") void connectionParts.load();
+}
 
 const hostOf = (url: string | null | undefined) => {
   if (!url) return "";
@@ -121,16 +128,20 @@ export function ConnectScreen() {
     return { id, failed: !awayFor() && (state.conn.state === "offline" || (was.id === id && was.failed)) };
   }, { failed: false });
   const failed = () => offline().failed;
-  // In the apps the files are on the device. In a browser it is asked for again only when waiting won't help.
-  const wanted = createMemo(() => (stuck() ? 2 : failed() || backend.kind === "tauri"));
-  createEffect(() => { if (wanted()) void connectionParts.load(); });
-  setTimeout(connectionParts.load, 1500);
+  // In the apps the files are on the device. In a browser it is asked for again only when waiting won't help (then the
+  // server has answered). Until it was asked for once, each attempt that fails is a reason to look for the server.
+  const wanted = createMemo(() => (stuck() || backend.kind === "tauri" ? 2 : failed()));
+  createEffect(() => { if (wanted() === 2) void connectionParts.load(); else if (wanted() && state.conn.state === "offline") void fetchDetails(); });
+  const late = setTimeout(fetchDetails, 1500);
+  // The mark stands where the page's own one stood (index.html), so it seems to be one all the way. What is said comes
+  // under it once connecting takes longer than a moment: who is through by then never sees a connecting page flash by.
+  const [slow, setSlow] = createSignal(false);
+  const moment = setTimeout(setSlow, 400, true);
+  onCleanup(() => [moment, late].forEach(clearTimeout));
   return (
-    <div class="connect-screen">
-      <div class="connect-card">
-        <div class="connect-mark">
-          <Logo size={56} />
-        </div>
+    <div class="connect-screen opening">
+      <div class="connect-mark"><Logo size={48} /></div>
+      <div class="connect-card" classList={{ later: !slow() && !failed() && !awayFor() }}>
         <h1 class="serif">{awayFor() ? "Tessera is updating" : failed() ? connectionParts.get()?.trouble(failure())[0] ?? (stuck() ? "Can't connect" : "Can't reach your server") : `Connecting to ${activeServer()?.name ?? "Tessera"}`}</h1>
         <Show when={awayFor()}><p class="muted">Starting again as {awayFor()}…</p></Show>
         <Show when={connectionParts.get()} fallback={

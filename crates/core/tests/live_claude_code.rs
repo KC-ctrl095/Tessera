@@ -182,6 +182,7 @@ async fn a_real_claude_code_turn_with_an_approval() {
                 from: None,
                 to: None,
                 utc_offsets: Vec::new(),
+                days_from: None,
             },
             None,
         )
@@ -363,6 +364,7 @@ async fn tessera_tools_in_a_real_claude_code_turn() {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         })
         .await,
     )
@@ -2436,4 +2438,283 @@ async fn a_folders_own_setup_waits_for_a_yes_in_the_real_claude_code() {
     assert!(said.contains("teal"), "{said}");
     assert!(mark("hook-2").exists() && mark("server").exists());
     assert!(!mark("hook-1").exists());
+}
+
+/// Claude Code starts while a message is written, in a new chat and in one
+/// that rested, and the message goes to that one: nothing else is started for
+/// it. Says how long the first word took, with and without. Cheapest model,
+/// three tiny turns:
+///   TESSERA_LIVE_CLAUDE=$(which claude) cargo test -p tessera-core \
+///     --test live_claude_code -- --ignored --nocapture starts_while
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore]
+async fn the_real_claude_code_starts_while_the_message_is_written() {
+    let Ok(claude) = std::env::var("TESSERA_LIVE_CLAUDE") else {
+        return;
+    };
+    let tmp = std::env::var("TESSERA_LIVE_TMP")
+        .unwrap_or_else(|_| std::env::temp_dir().display().to_string());
+    let home = tempfile::tempdir_in(&tmp).unwrap();
+    let work = tempfile::tempdir_in(&tmp).unwrap();
+    let folder = work.path().canonicalize().unwrap();
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!("[agent]\nreview_interval = 0\ncompletion_check = false\n[security]\nsandbox = \"off\"\n[[provider]]\nid = \"claude-code\"\nname = \"Claude (your subscription)\"\nkind = \"claude_code\"\nbase_url = \"{claude}\"\n[[provider.models]]\nid = \"haiku\"\n"),
+    )
+    .unwrap();
+    // The programs that run in this folder.
+    let there = || {
+        let here =
+            |p: &std::path::PathBuf| std::fs::read_link(p.join("cwd")).is_ok_and(|d| d == folder);
+        let all = std::fs::read_dir("/proc").unwrap().flatten();
+        all.map(|p| p.path()).filter(here).collect::<Vec<_>>()
+    };
+    let ready = async |e: &Engine, hint: Request| {
+        e.handle(hint, None).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let found = there();
+        assert!(!found.is_empty(), "none started ahead");
+        found
+    };
+    // The one the message went to is the one that was there.
+    let stayed = |before: Vec<std::path::PathBuf>| {
+        let now = there();
+        assert!(
+            before.iter().all(|p| now.contains(p)),
+            "another one: {before:?} {now:?}"
+        );
+    };
+    let ask = async |e: &Engine, id: &str, text: &str| {
+        let mut events = e.subscribe();
+        let sent = std::time::Instant::now();
+        let send = Request::Send {
+            client_id: None,
+            voice: None,
+            session_id: id.into(),
+            content: vec![ContentPart::text(text)],
+            delivery: Delivery::Auto,
+            attachments: Vec::new(),
+        };
+        e.handle(send, None).await.unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                if let Ok(Event::StreamDelta {
+                    delta: StreamDelta::Text { .. },
+                    ..
+                }) = events.recv().await
+                {
+                    return sent.elapsed();
+                }
+            }
+        });
+        let first = first.await.expect("no word came");
+        tokio::time::timeout(Duration::from_secs(60), e.wait_idle(id))
+            .await
+            .expect("the turn did not finish");
+        let get = Request::GetSession {
+            session_id: id.into(),
+            since_seq: None,
+        };
+        let snap: SessionSnapshot =
+            serde_json::from_value(e.handle(get, None).await.unwrap()).unwrap();
+        let said = snap.entries.iter().rev().find_map(|en| match &en.body {
+            EntryBody::Assistant { content, .. } => Some(serde_json::to_string(content).unwrap()),
+            _ => None,
+        });
+        let said = said.expect("no answer");
+        println!("> {text}\n{said}\nfirst word after {first:?}");
+        said.to_lowercase()
+    };
+
+    let open = async || {
+        let e = Engine::open(Paths::at(home.path()), EngineOptions::default())
+            .await
+            .unwrap();
+        e.free_memory_for_test(true);
+        e
+    };
+    // As when the server stops: what it kept ends.
+    let stop = async |e: Engine, id: &str| {
+        let session_id = id.to_string();
+        e.handle(Request::Abort { session_id }, None).await.unwrap();
+        e.shutdown().await;
+        for _ in 0..100 {
+            if there().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("still there: {:?}", there());
+    };
+    let first = open().await;
+    let cwd = Some(work.path().display().to_string());
+    let model: Option<ModelRef> = Some("claude-code/haiku".parse().unwrap());
+    let hint = Request::GetNewChatReady {
+        cwd: cwd.clone(),
+        model: model.clone(),
+        bot_id: None,
+        thinking: None,
+        permission: None,
+        fast: None,
+        subagents: None,
+    };
+    let before = ready(&first, hint).await;
+    let create = Request::CreateSession {
+        cwd,
+        model,
+        title: Some("Live start".into()),
+        bot_id: None,
+        private: false,
+        lean: false,
+    };
+    let s: SessionInfo = serde_json::from_value(first.handle(create, None).await.unwrap()).unwrap();
+    println!("A new chat, started ahead");
+    ask(
+        &first,
+        &s.id,
+        "The word is plum. No tools. Reply with just: noted",
+    )
+    .await;
+    stayed(before);
+    stop(first, &s.id).await;
+    for ahead in [true, false] {
+        let next = open().await;
+        let hint = Request::GetReady {
+            session_id: s.id.clone(),
+        };
+        println!("A chat that rested, started ahead: {ahead}");
+        let before = match ahead {
+            true => ready(&next, hint).await,
+            false => Vec::new(),
+        };
+        let said = ask(&next, &s.id, "Which word was it? One word, no tools.").await;
+        assert!(said.contains("plum"), "{said}");
+        stayed(before);
+        stop(next, &s.id).await;
+    }
+}
+
+/// Work that runs on after the turn: the real Claude Code starts it, the chat
+/// says that it waits, and goes on by itself as soon as it is over. Once with
+/// Tessera's commands (a password is saved) and once with its own. Cheapest
+/// model, a few tiny turns:
+///   TESSERA_LIVE_CLAUDE=$(which claude) cargo test -p tessera-core \
+///     --test live_claude_code -- --ignored --nocapture goes_on_when_its_work
+#[tokio::test]
+#[ignore]
+async fn the_real_claude_code_goes_on_when_its_work_is_over() {
+    let Ok(claude) = std::env::var("TESSERA_LIVE_CLAUDE") else {
+        return;
+    };
+    let tmp = std::env::var("TESSERA_LIVE_TMP")
+        .unwrap_or_else(|_| std::env::temp_dir().display().to_string());
+    for with_secret in [true, false] {
+        let home = tempfile::tempdir_in(&tmp).unwrap();
+        let work = tempfile::tempdir_in(&tmp).unwrap();
+        std::fs::write(
+            home.path().join("config.toml"),
+            format!("[agent]\nreview_interval = 0\n[security]\nsandbox = \"off\"\n[[provider]]\nid = \"claude-code\"\nname = \"Claude (your subscription)\"\nkind = \"claude_code\"\nbase_url = \"{claude}\"\n[[provider.models]]\nid = \"haiku\"\n"),
+        )
+        .unwrap();
+        // It ends when this test says so, never before the turn is over.
+        std::fs::write(
+            work.path().join("train.sh"),
+            "until [ -e go ]; do sleep 0.2; done; echo final loss 0.37\n",
+        )
+        .unwrap();
+        // (A serving one: that is who wakes a chat.)
+        let e = Engine::open(Paths::at(home.path()), EngineOptions { scheduler: true })
+            .await
+            .unwrap();
+        if with_secret {
+            let secret = Request::SetSecret {
+                name: "LIVE_TOKEN".into(),
+                value: "lc5521907733q".into(),
+            };
+            e.handle(secret, None).await.unwrap();
+        }
+        let create = Request::CreateSession {
+            cwd: Some(work.path().display().to_string()),
+            model: Some("claude-code/haiku".parse().unwrap()),
+            title: Some("Live work".into()),
+            bot_id: None,
+            private: false,
+            lean: false,
+        };
+        let s: SessionInfo = serde_json::from_value(e.handle(create, None).await.unwrap()).unwrap();
+        let allows = somebody_allows(&e);
+        let send = Request::Send {
+            client_id: None,
+            voice: None,
+            session_id: s.id.clone(),
+            content: vec![ContentPart::text(
+                "Start `sh train.sh` in the background. It is a training that takes long, so don't wait for it in this turn. When it is over, tell me the final loss.",
+            )],
+            delivery: Delivery::Auto,
+            attachments: Vec::new(),
+        };
+        e.handle(send, None).await.unwrap();
+        let look = async || -> SessionSnapshot {
+            let get = Request::GetSession {
+                session_id: s.id.clone(),
+                since_seq: None,
+            };
+            serde_json::from_value(e.handle(get, None).await.unwrap()).unwrap()
+        };
+        let show = |snap: &SessionSnapshot, from: usize| {
+            for en in &snap.entries[from..] {
+                let line = serde_json::to_string(&en.body).unwrap();
+                println!("  {}", line.chars().take(900).collect::<String>());
+            }
+        };
+        println!("== with a password saved: {with_secret}");
+        let rested = async |least: usize| {
+            for _ in 0..900 {
+                let snap = look().await;
+                let now = &snap.info.now;
+                if snap.entries.len() > least
+                    && snap.info.status == SessionStatus::Idle
+                    // (A command of its own that goes on has its own line.)
+                    && (!now.waits.is_empty()
+                        || !snap.info.commands.is_empty()
+                        || now.done.is_some())
+                {
+                    return snap;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            panic!("it did not come to rest: {:?}", look().await.info);
+        };
+        let first = rested(1).await;
+        show(&first, 0);
+        println!("  now: {:?}", first.info.now);
+        assert!(
+            first.info.now.done.is_none(),
+            "nothing is finished while its work runs"
+        );
+        assert!(!work.path().join("go").exists());
+        let (before, asked) = (first.entries.len(), std::time::Instant::now());
+        std::fs::write(work.path().join("go"), "").unwrap();
+        let told = async {
+            loop {
+                let snap = look().await;
+                let said = snap.entries[before..].iter().any(|en| {
+                    matches!(&en.body, EntryBody::Assistant { content, .. }
+                        if serde_json::to_string(content).unwrap().contains("0.37"))
+                });
+                if said && snap.info.status == SessionStatus::Idle {
+                    return snap;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let last = tokio::time::timeout(Duration::from_secs(120), told).await;
+        let last = last.expect("the chat didn't go on when its work was over");
+        println!("  answered {:?} after the work was over", asked.elapsed());
+        show(&last, before);
+        println!("  now: {:?}", last.info.now);
+        allows.abort();
+        e.shutdown().await;
+    }
 }

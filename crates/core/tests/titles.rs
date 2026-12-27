@@ -315,6 +315,8 @@ async fn names_with_a_password_from_before_get_dots() {
     let db = rusqlite::Connection::open(dir.path().join("tessera.db")).unwrap();
     let gone = db.execute("DELETE FROM meta WHERE key = 'names_veiled'", []);
     assert_eq!(gone.unwrap(), 1);
+    // (Nor does an older version say whether a chat rests.)
+    db.execute("UPDATE sessions SET awake = NULL", []).unwrap();
     drop(db);
     let engine = tessera_core::Engine::open(
         tessera_core::config::Paths::at(dir.path()),

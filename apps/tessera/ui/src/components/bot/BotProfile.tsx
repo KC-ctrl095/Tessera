@@ -114,17 +114,16 @@ export function BotProfile(props: { id: string; onEdit: (target?: string) => voi
                   <Icon name="brain" size={16} /> What {bot().name} knows
                 </h3>
                 <div class="bp-facts">
-                  <button type="button" class="bot-fold-toggle bp-access-link" onClick={() => props.onEdit("bot-chat-access")}>
-                    <Icon name="search" size={16} />
-                    <span class="bot-fold-text">
-                      <span class="setting-title">{CHAT_ACCESS_TITLE}</span>
+                  <button type="button" class="bp-row bp-access-link" onClick={() => props.onEdit("bot-chat-access")}>
+                    <Icon name="search" size={14} />
+                    <span class="bp-row-title">
+                      {CHAT_ACCESS_TITLE}
                       <span class="setting-help">
                         {CHAT_ACCESS_CHOICES.find((c) => c.value === chatAccessChoice(bot()))!.label}.
                         {recallConfigured(bot()) ? " Never private or internal chats." : " Looking back is off in Available tools."}
                         <Show when={!supportsChatAccess(state.server, bot())}> Tied to Separate memory on this server.</Show>
                       </span>
                     </span>
-                    <span class="muted small">Edit</span>
                     <Icon name="chevronRight" size={14} />
                   </button>
                   <p class="muted small">{bot().own_memory ? "Keeps its own work memory." : "Can read and update shared work memory."}</p>

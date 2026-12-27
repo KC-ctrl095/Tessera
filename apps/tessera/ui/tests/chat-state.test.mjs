@@ -107,7 +107,13 @@ test('it waits for something of its own: until when, else since when', () => {
   // (As a server from before said it.)
   const helpers = line({ now: { waits: 'Waiting for 2 helpers' } });
   assert.deepEqual([helpers.kind, helpers.words, helpers.more, helpers.since], ['waiting', 'Waiting for 2 helpers', undefined, T - 5 * MIN], 'also after its turn');
-  assert.match(line({ now: { waits: 'Waiting', until: T + 30 * HOUR } }).more, /^until \p{L}{2,}.*\d/u, 'another day has its name');
+  // It rests and goes on by itself: when it looks again, else that it does.
+  const training = { now: { waits: 'Waiting for the training', until: T + HOUR } };
+  assert.match(line(training).more, /^looks again at \D*3/);
+  assert.deepEqual([line(training).kind, line(training).since], ['waiting', undefined], 'never two times on one line');
+  assert.match(stateWords(line(training)), /^Waiting for the training, looks again at /);
+  assert.match(line({ now: { waits: 'Waiting', until: T + 30 * HOUR } }).more, /^looks again \p{L}{2,}.*\d/u, 'another day has its name');
+  assert.deepEqual(line({ now: { waits: 'Waiting for the training', since: T - HOUR } }), { kind: 'waiting', words: 'Waiting for the training', more: 'goes on by itself', since: T - HOUR });
   // Its helpers work on after its answer: since that, whatever else its chat was changed by.
   assert.equal(line({ now: { waits: 'Waiting for 2 helpers', since: T - 9 * MIN } }).since, T - 9 * MIN);
   // Its model doesn't answer: how long it has worked is not how long it waits, and how often it was asked says nothing.

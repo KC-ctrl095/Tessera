@@ -226,9 +226,8 @@ run(async () => {
       const count = await p.eval(`(async () => {
         const { LiveRows } = await __mod('lib/transcript.ts');
         const { flushDeltas } = await __mod('lib/store.ts');
-        const solid = performance.getEntriesByType('resource').find(r => new URL(r.name).pathname.endsWith('/solid-js.js'));
-        const { DEV } = await import(solid.name);
-        const hooks = DEV.hooks, owner = hooks.afterCreateOwner;
+        // (Solid tells of its computations on the page from src/ only.)
+        const hooks = (await __lib('solid-js')).DEV?.hooks ?? {}, owner = hooks.afterCreateOwner;
         const merge = LiveRows.prototype.merge;
         const count = { read: 0, merges: 0, clock: 0, streaming: 0 };
         // Judging whether words are the answer begins with a look for a blank line in all of them.
@@ -262,8 +261,7 @@ run(async () => {
     // count sanitizer passes on the new suffix, before the final full render.
     const table = await p.eval(`(async () => {
       const { StreamRenderer } = await __mod('lib/mdstream.ts');
-      const module = performance.getEntriesByType('resource').find(r => new URL(r.name).pathname.endsWith('/dompurify.js'));
-      const { default: purify } = await import(module.name);
+      const { default: purify } = await __lib('dompurify');
       const box = document.createElement('div'), renderer = new StreamRenderer(box);
       const start = '| Name | Number |\\n|---|---:|\\n| first | 1 |\\n| second | 2 |';
       const more = start + Array.from({length:10}, (_, i) => '\\n| row | ' + (i + 3) + ' |').join('');

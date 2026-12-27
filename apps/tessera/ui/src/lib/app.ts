@@ -5,6 +5,7 @@ import { applyEvent, bootstrap, resetServerState, setState, state } from "./stor
 import { appResumed } from "./native";
 import { resetAlerts, watchAlerts } from "./alerts";
 import { resetInbox } from "./inboxState";
+import { watchInbox } from "./notificationInbox";
 import { watchFiles } from "./files";
 // Answer snapshot requests even when this device has no board tile open.
 import "./snapshot";
@@ -12,6 +13,7 @@ import { looked, type ClientConfig, type ConnectionStatus, type PairParams, type
 import { setOfflineLate, toastError } from "./ui";
 import { sayHello } from "./devices";
 import { restoreUnsent } from "./send";
+import { watchPresence } from "./startupPresence";
 import { awayFor } from "./updateState";
 import { lsGet } from "./util";
 import { loadWorkspace, retireSignIn } from "./workspace";
@@ -27,6 +29,8 @@ export let currentServer: string | null = null;
 /** Without a server, until one is chosen. */
 export const noServer = () => { currentServer = null; };
 let started = false;
+/** Whether the connection takes questions. */
+let up = false;
 
 function selectServerLocal(id: string) {
   if (currentServer === id) return;
@@ -57,12 +61,17 @@ function onStatus(s: ConnectionStatus) {
   if (phase() === "out") return;
   const prev = state.conn.state;
   setState("conn", s);
+  // (The browser's can carry questions a round trip before it is `connected`.)
+  const was = up;
+  up = s.state === "connected" || !!s.epoch;
   // At once nothing of it is on the screen, and then nothing on the device.
   if (s.signedOut) return setPhase("out");
   sayOffline(s.state === "connecting" || s.state === "offline");
   if (s.serverId && s.serverId !== currentServer) selectServerLocal(s.serverId);
+  // That the line is gone, or that we weren't let in, the connection's own words say.
+  // (No answer in two minutes, and the line stands: a new one.)
+  if (up && !was) bootstrap().catch((e) => /^request timed out$/i.test(e?.message) ? void retryNow() : ["transport", "not_sent"].includes(e?.code) || e?.reason === "connection" || toastError(e, "Could not sync with the server"));
   if (s.state === "connected" && prev !== "connected") {
-    bootstrap().catch((e) => toastError(e, "Could not sync with the server"));
     // What this device is (Settings → Devices), and its name as the server has it.
     void sayHello().then((d) => d && rememberDeviceName(d.name)).catch((e) => toastError(e, "Could not save this device's name"));
   }
@@ -99,14 +108,14 @@ export async function startApp() {
     document.addEventListener("keydown", again, true);
   }
   requestAnimationFrame(() => setTimeout(() => {
-    void import("./startupPresence").then((m) => m.watchPresence()).catch((e) => toastError(e, "Couldn't set up notifications on this device"));
+    try { watchPresence(); }
+    catch (e) { toastError(e, "Couldn't set up notifications on this device"); }
   }, 0));
   watchAlerts();
-  // The notification center follows events once loaded, a moment after start (not on the first screen).
-  void import("./notificationInbox").then((m) => m.watchInbox());
   watchFiles();
   backend.onEvent(applyEvent);
   backend.onStatus(onStatus);
+  watchInbox();
   // The shell kept a server's addresses up with what it said (remote access set up or changed).
   backend.onConfigChanged?.(() => void reloadConfig());
   const cfg = await reloadConfig();

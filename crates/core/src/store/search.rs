@@ -3,11 +3,13 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Weak;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use parking_lot::MutexGuard;
 use rusqlite::{ErrorCode, OpenFlags};
 use tessera_proto::{FileHit, NoteHit, SharedFile};
 
@@ -19,6 +21,57 @@ pub(super) fn indexed_through(conn: &Connection) -> rusqlite::Result<i64> {
         [],
         |r| r.get(0),
     )
+}
+
+/// The index goes that far now. (What stands behind the number stays: `to_list`.)
+pub(super) fn indexed_now(conn: &Connection, id: i64) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE meta SET value = ?1 || ltrim(value, '0123456789') WHERE key = 'fts_upto'",
+        [id.to_string()],
+    )
+}
+
+/// Whether `said` and `old_pictures` hold all that is in the index (`to_list`).
+fn listed(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.prepare_cached("SELECT value LIKE '% listed' FROM meta WHERE key = 'fts_upto'")?
+        .query_row([], |r| r.get(0))
+}
+
+/// Behind which message `list_older` goes on (`None`: all are listed). That
+/// stands behind the number of the index's mark: "1000 to 512", and in the end
+/// "1000 listed". An older Tessera reads over it, and writes the number alone
+/// when it changed anything. Then all is looked at again, and the index is
+/// written anew (`clean_step`): the older one gives a number a second time when
+/// the newest message was taken back, and the first copy, which the index only
+/// marked as gone, would be found again when a password is taken out of the second.
+fn to_list(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    let mark: String =
+        conn.query_row("SELECT value FROM meta WHERE key = 'fts_upto'", [], |r| {
+            r.get(0)
+        })?;
+    if let Some((_, place)) = mark.split_once(' ') {
+        return Ok(place.strip_prefix("to ").and_then(|id| id.parse().ok()));
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "UPDATE meta SET value = value || ' to 0' WHERE key = 'fts_upto' AND value NOT LIKE '% %';
+         DELETE FROM meta WHERE key IN ('fts_clean', 'fts_cleaning');",
+    )?;
+    tx.commit()?;
+    Ok(Some(0))
+}
+
+/// The two lists, and which messages (`e`) belong there: what people and agents
+/// said, and the person's with a picture the index has no word for. (A picture
+/// stands in front of its words. So these are asked first, and it is read once:
+/// `AND` would read it for both.)
+fn lists() -> [(&'static str, String); 2] {
+    let old_picture =
+        format!("iif(e.kind = 'user', iif(instr(e.text, '[Attached image') = 0, {PICTURE}, 0), 0)");
+    [
+        ("said", "e.kind IN ('user','assistant')".into()),
+        ("old_pictures", old_picture),
+    ]
 }
 
 fn pending(conn: &Connection) -> rusqlite::Result<bool> {
@@ -45,12 +98,12 @@ fn index_batch(conn: &Connection) -> rusqlite::Result<bool> {
     let mut bytes = 0;
     {
         let mut stmt = tx.prepare_cached(
-            "SELECT id, octet_length(text) FROM entries WHERE id > ?1 ORDER BY id LIMIT 32",
+            "SELECT id, octet_length(text) FROM entries WHERE id > ?1 ORDER BY id LIMIT 64",
         )?;
         let mut rows = stmt.query([first])?;
         while let Some(row) = rows.next()? {
             bytes += row.get::<_, usize>(1)?;
-            if bytes > 32 * 1024 && last != first {
+            if bytes > 64 * 1024 && last != first {
                 break;
             }
             last = row.get(0)?;
@@ -63,18 +116,25 @@ fn index_batch(conn: &Connection) -> rusqlite::Result<bool> {
     // FTS5's automatic merge can do hundreds of pages at commit even
     // for a tiny insert. During catch-up spread that work across batches
     // and restore SQLite's default before committing the transaction.
-    if more {
+    let backlog = more && remaining(&tx, last + 1000)?;
+    if backlog {
         tx.execute_batch("INSERT INTO entries_fts(entries_fts,rank) VALUES ('automerge',0)")?;
     }
     tx.execute(
         "INSERT INTO entries_fts(rowid, text) SELECT id, text FROM entries WHERE id > ?1 AND id <= ?2",
         params![first, last],
     )?;
-    tx.execute(
-        "UPDATE meta SET value = ?1 WHERE key = 'fts_upto'",
-        [last.to_string()],
-    )?;
-    if more {
+    for (table, which) in lists() {
+        tx.execute(
+            &format!(
+                "INSERT OR IGNORE INTO {table}(id)
+                 SELECT e.id FROM entries e WHERE e.id > ?1 AND e.id <= ?2 AND {which}"
+            ),
+            params![first, last],
+        )?;
+    }
+    indexed_now(&tx, last)?;
+    if backlog {
         tx.execute_batch(
             "INSERT INTO entries_fts(entries_fts,rank) VALUES ('merge',12);
              INSERT INTO entries_fts(entries_fts,rank) VALUES ('automerge',4);",
@@ -84,6 +144,11 @@ fn index_batch(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(more)
 }
 
+/// New messages go into the index together, after this time or as soon as there
+/// is this much text of them: one alone costs as much as twenty. Nobody notices:
+/// whoever searches has those that wait taken in first (`take_in`).
+const TOGETHER: Duration = Duration::from_secs(10);
+const ENOUGH: usize = 128 * 1024;
 /// Between two batches of new messages.
 const NEXT_BATCH: Duration = Duration::from_millis(2);
 /// Between two steps of cleaning.
@@ -98,63 +163,175 @@ const LOOKS: Duration = Duration::from_millis(1250);
 /// How long it waits for its turn: a step of cleaning an old index, or one of
 /// emptying the log, may take that long on a slow disk.
 const WAITS: Duration = Duration::from_secs(4);
+/// How long of that for the chats, to have their newest messages taken in.
+pub(super) const WRITER: Duration = Duration::from_secs(1);
+/// How long the worker reads on after an answer that was cut off.
+const READS_ON: Duration = Duration::from_secs(3);
+/// How long a step of listing older messages reads.
+const LISTS: Duration = Duration::from_millis(250);
 
-/// Whether every word taken out of the index before `replace_entry` removed
-/// them for good is gone from its pages (`meta` "fts_clean").
-fn clean(conn: &Connection) -> rusqlite::Result<bool> {
+/// Whether this stands in `meta`: "fts_clean", every word taken out of the index
+/// before `replace_entry` removed them for good is gone from its pages, or
+/// "fts_cleaning", that has begun (`clean_step`).
+pub(super) fn is_set(conn: &Connection, key: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'fts_clean')",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE key = ?1)",
+        [key],
         |r| r.get(0),
     )
 }
 
 /// One step of writing the whole index anew, which leaves such words behind
-/// (once for each database, a few pages at a time). `begun`: not the first
-/// step. True while there is more to do.
-fn clean_step(conn: &Connection, begun: &mut bool) -> rusqlite::Result<bool> {
-    if clean(conn)? {
+/// (once for each database, a few pages at a time). The next start goes on with
+/// it: begun anew each time, it would never be through on a computer that is
+/// switched off often. True while there is more to do.
+fn clean_step(conn: &Connection) -> rusqlite::Result<bool> {
+    if is_set(conn, "fts_clean")? {
         return Ok(false);
     }
+    let begun = is_set(conn, "fts_cleaning")?;
+    let tx = conn.unchecked_transaction()?;
     // FTS5's own way: a number below zero starts it, others go on with it,
-    // until a step changes next to nothing.
-    let before = conn.total_changes();
-    conn.execute(
+    // until a step changes next to nothing. (It wants four parts to put
+    // together. Where new messages lie in two or three while as many old ones
+    // are not through, a step would change nothing either: two are enough here.)
+    tx.execute_batch("INSERT INTO entries_fts(entries_fts,rank) VALUES ('usermerge',2)")?;
+    let before = tx.total_changes();
+    tx.execute(
         "INSERT INTO entries_fts(entries_fts,rank) VALUES ('merge',?1)",
-        [if *begun { CLEAN_PAGES } else { -CLEAN_PAGES }],
+        [if begun { CLEAN_PAGES } else { -CLEAN_PAGES }],
     )?;
-    *begun = true;
-    let more = conn.total_changes() - before >= 2;
-    if !more {
-        conn.execute(
-            "INSERT OR IGNORE INTO meta(key, value) VALUES ('fts_clean', '1')",
-            [],
-        )?;
-    }
+    let more = tx.total_changes() - before >= 2;
+    tx.execute_batch("INSERT INTO entries_fts(entries_fts,rank) VALUES ('usermerge',4)")?;
+    tx.execute(
+        "INSERT OR IGNORE INTO meta(key, value) VALUES (?1, '1')",
+        [if more { "fts_cleaning" } else { "fts_clean" }],
+    )?;
+    tx.commit()?;
     Ok(more)
 }
 
-/// The next piece of work on the index: when the one after it is due (`None`:
-/// that was all). New messages don't wait for `due`, the cleaning does.
-/// Merging copies words to new pages: the old ones are overwritten, or a
-/// password taken out later would still stand on them.
-fn work(conn: &Connection, begun: &mut bool, due: Instant) -> rusqlite::Result<Option<Instant>> {
+/// The next piece of work on the index: whether all new messages are in it, and
+/// when the piece after it is due (`None`: that was all). New messages don't
+/// wait for `due`, the cleaning does. Merging copies words to new pages: the old
+/// ones are overwritten, or a password taken out later would still stand on them.
+fn work(conn: &Connection, due: Instant) -> rusqlite::Result<(bool, Option<Instant>)> {
     let start = Instant::now();
     conn.execute_batch("PRAGMA secure_delete = ON")?;
     let next = index_batch(conn).and_then(|more| {
         if more {
-            return Ok(Some(Instant::now() + NEXT_BATCH));
+            return Ok((false, Some(Instant::now() + NEXT_BATCH)));
         }
         if start < due {
-            return Ok(Some(due));
+            return Ok((true, Some(due)));
         }
         // Nobody waits for the cleaning: a slow disk is left alone longer.
-        let more = clean_step(conn, begun)?;
+        let more = clean_step(conn)?;
         let rest = (start.elapsed() * 20).clamp(CLEAN_REST, MOST_REST);
-        Ok(more.then(|| Instant::now() + rest))
+        Ok((true, more.then(|| Instant::now() + rest)))
     });
     conn.execute_batch("PRAGMA secure_delete = FAST")?;
     next
+}
+
+/// Takes in the messages that wait, for somebody who searches: a moment's
+/// work, and what is left of a long backlog goes on behind them.
+fn take_in(writer: &Mutex<Connection>, waiting: &AtomicUsize) {
+    let taken = waiting.load(Ordering::Acquire);
+    // (Chats may be writing, which takes its time on a slow disk.)
+    let mut until = Instant::now() + WRITER;
+    let mut begun = false;
+    while taken > 0 && Instant::now() < until {
+        let Some(conn) = writer.try_lock_until(until) else {
+            return;
+        };
+        if !std::mem::replace(&mut begun, true) {
+            until = Instant::now() + Duration::from_millis(100);
+        }
+        match work(&conn, until) {
+            Ok((false, _)) => continue,
+            Ok((true, _)) => {
+                waiting.fetch_sub(taken, Ordering::AcqRel);
+            }
+            Err(e) => tracing::warn!("could not update the search index: {e}"),
+        }
+        return;
+    }
+}
+
+/// Lists what is in the index from an older Tessera (`to_list`): what people and
+/// agents said, and messages whose picture has no word there, as it was before
+/// 0.3.0 for one without a note. The messages stay as they are: a password in
+/// words the index was told a second time would stay there when it is taken out.
+/// Looked for on a connection of its own (`old`) so that no chat waits, a few at
+/// a time or as many as it gets to within `step`: who takes a password out waits
+/// for whoever reads (`log_emptied`).
+fn list_older(
+    old: &Connection,
+    writer: &Weak<Mutex<Connection>>,
+    step: Duration,
+) -> rusqlite::Result<()> {
+    const AT_ONCE: usize = 256;
+    old.busy_timeout(BUSY)?;
+    old.pragma_update(None, "cache_size", -256)?;
+    let which = lists().map(|(_, which)| which).join(", ");
+    let mut look = old.prepare(&format!(
+        "SELECT e.id, {which} FROM entries e WHERE e.id > ?1 ORDER BY e.id"
+    ))?;
+    // (None: the store is closed.)
+    while let Some(conn) = writer.upgrade() {
+        let Some(from) = to_list(&conn.lock())? else {
+            break;
+        };
+        drop(conn);
+        let start = Instant::now();
+        let (mut seen, mut listed) = (0, [Vec::new(), Vec::new()]);
+        let mut place = String::from("listed");
+        let mut rows = look.query([from])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            for (i, ids) in listed.iter_mut().enumerate() {
+                if row.get(i + 1)? {
+                    ids.push(id);
+                }
+            }
+            seen += 1;
+            if seen == AT_ONCE || start.elapsed() >= step {
+                place = format!("to {id}");
+                break;
+            }
+        }
+        drop(rows);
+        if let Some(conn) = writer.upgrade() {
+            let conn = conn.lock();
+            let tx = conn.unchecked_transaction()?;
+            // (An older Tessera that wrote meanwhile took the place away: then
+            // what was read may be something else by now.)
+            let stands = tx.execute(
+                "UPDATE meta SET value = CAST(value AS INTEGER) || ' ' || ?1
+                 WHERE key = 'fts_upto' AND value LIKE '% to ' || ?2",
+                params![place, from],
+            )?;
+            for ((table, _), ids) in lists().iter().zip(listed) {
+                if stands > 0 {
+                    // (One may be gone since.)
+                    tx.execute(
+                        &format!(
+                            "INSERT OR IGNORE INTO {table}(id)
+                             SELECT id FROM entries WHERE id IN (SELECT value FROM json_each(?1))"
+                        ),
+                        [format!("{ids:?}")],
+                    )?;
+                }
+            }
+            tx.commit()?;
+        }
+        if place != "listed" {
+            // Nobody waits for it: a slow disk is left alone longer.
+            thread::sleep((start.elapsed() * 20).clamp(CLEAN_REST / 4, MOST_REST));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -162,6 +339,9 @@ pub(crate) struct Results {
     pub hits: Vec<(SearchHit, u64)>,
     pub catching_up: bool,
     pub cut_short: bool,
+    /// What it took, in steps of SQLite's machine.
+    #[cfg(test)]
+    steps: i32,
 }
 
 impl Results {
@@ -184,7 +364,10 @@ struct Query {
 }
 
 enum Request {
+    /// There is a first new message, enough of them, or a log to be emptied.
     Index,
+    /// All new messages now, for somebody who looks into the index themselves.
+    TakeIn(SyncSender<()>),
     /// It is told when it is its turn (`None`), then what was found.
     Search(Query, SyncSender<Option<Result<Results>>>),
 }
@@ -198,16 +381,35 @@ pub(super) fn log_emptied(conn: &Connection) -> bool {
 
 pub(super) struct Reader {
     requests: SyncSender<Request>,
+    /// How many wait for the worker or its connection: it reads on only while
+    /// nobody does (`Query::read_on`).
+    pub(super) wanted: Arc<AtomicUsize>,
     index_queued: Arc<AtomicBool>,
+    /// How much text of new messages waits for the index.
+    waiting: Arc<AtomicUsize>,
     /// The log is still to be emptied (`empty_log_later`).
     log_waits: Arc<AtomicBool>,
-    pub(super) snapshot: Option<Arc<Mutex<Connection>>>,
+    snapshot: Option<Arc<Mutex<Connection>>>,
+    /// What looking for files took, in steps of SQLite's machine.
+    #[cfg(test)]
+    pub(super) looked: std::sync::atomic::AtomicI32,
+    /// How many messages were read on.
+    #[cfg(test)]
+    pub(super) read_on: Arc<AtomicUsize>,
+}
+
+/// The store closes: nobody waits for what is still read.
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.wanted.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 impl Reader {
     pub(super) fn open(writer: &Arc<Mutex<Connection>>) -> Result<Self> {
         let db = writer.lock();
-        let mut more = pending(&db)? || !clean(&db)?;
+        let to_list = to_list(&db)?;
+        let mut more = pending(&db)? || !is_set(&db, "fts_clean")?;
         // Only the in-memory test store has no file to open a second time.
         let path = db.path().filter(|s| !s.is_empty());
         let snapshot = if let Some(path) = path {
@@ -230,6 +432,17 @@ impl Reader {
         } else {
             None
         };
+        if let Some(path) = path.filter(|_| to_list.is_some()) {
+            let old = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let writer = Arc::downgrade(writer);
+            thread::Builder::new()
+                .name("history-older".into())
+                .spawn(move || {
+                    if let Err(e) = list_older(&old, &writer, LISTS) {
+                        tracing::warn!("could not list the older messages: {e}");
+                    }
+                })?;
+        }
         drop(db);
         let reader = Arc::downgrade(snapshot.as_ref().unwrap_or(writer));
         let writer = Arc::downgrade(writer);
@@ -239,22 +452,49 @@ impl Reader {
         let (requests, queue) = mpsc::sync_channel(2);
         let index_queued = Arc::new(AtomicBool::new(false));
         let queued = index_queued.clone();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let waits = waiting.clone();
         let log_waits = Arc::new(AtomicBool::new(false));
         let log = log_waits.clone();
+        let wanted = Arc::new(AtomicUsize::new(0));
+        let others = wanted.clone();
+        let beside = snapshot.is_some();
+        #[cfg(test)]
+        let read_on = Arc::new(AtomicUsize::new(0));
+        #[cfg(test)]
+        let messages = read_on.clone();
         thread::Builder::new()
             .name("history-search".into())
             .spawn(move || {
-                let (mut batches, mut begun, mut due) = (0u32, false, Instant::now());
+                let (mut batches, mut due) = (0u32, Instant::now());
                 // Somebody else was writing: the messages are tried again at once.
                 let mut behind = false;
+                // When the new messages that wait are taken in.
+                let mut together: Option<Instant> = None;
+                // What was asked last, if its answer was cut off.
+                let mut cut_off: Option<Query> = None;
                 loop {
-                    let request = if more {
-                        let wait = if behind {
-                            NEXT_BATCH
-                        } else {
-                            due.saturating_duration_since(Instant::now())
-                        };
-                        match queue.recv_timeout(wait) {
+                    // Whatever waits has its time, also what a search didn't get
+                    // to and what woke nobody.
+                    together = (waits.load(Ordering::Acquire) > 0)
+                        .then(|| together.unwrap_or_else(|| Instant::now() + TOGETHER));
+                    let next = match (more, together) {
+                        (true, _) if behind => Some(Instant::now() + NEXT_BATCH),
+                        (true, new) => Some(new.map_or(due, |new| new.min(due))),
+                        (false, new) => new,
+                    };
+                    if let Some(query) = cut_off.take()
+                        && others.load(Ordering::Acquire) == 0
+                        && let Some(reader) = reader.upgrade()
+                    {
+                        let conn = reader.lock();
+                        let _read = query.read_on(&conn, &others);
+                        let _ = conn.progress_handler(0, None::<fn() -> bool>);
+                        #[cfg(test)]
+                        messages.fetch_add(_read, Ordering::AcqRel);
+                    }
+                    let request = if let Some(at) = next {
+                        match queue.recv_timeout(at.saturating_duration_since(Instant::now())) {
                             Ok(req) => Some(req),
                             Err(mpsc::RecvTimeoutError::Timeout) => None,
                             Err(_) => break,
@@ -263,6 +503,13 @@ impl Reader {
                         let Ok(req) = queue.recv() else { break };
                         Some(req)
                     };
+                    if let Some(Request::Search(..) | Request::TakeIn(_)) = &request {
+                        others.fetch_sub(1, Ordering::AcqRel);
+                        let Some(writer) = writer.upgrade() else {
+                            break;
+                        };
+                        take_in(&writer, &waits);
+                    }
                     match request {
                         Some(Request::Search(mut query, reply)) => {
                             let Some(reader) = reader.upgrade() else {
@@ -272,15 +519,31 @@ impl Reader {
                             let _ = reply.send(None);
                             query.deadline = Instant::now() + LOOKS;
                             let result = query.run(&conn);
-                            conn.progress_handler(0, None::<fn() -> bool>);
+                            let _ = conn.progress_handler(0, None::<fn() -> bool>);
                             more |= log.load(Ordering::Acquire)
                                 || result.as_ref().is_ok_and(|r| r.catching_up);
+                            let cut_short = result.as_ref().is_ok_and(|r| r.cut_short);
                             let _ = reply.send(Some(result));
+                            cut_off = Some(query).filter(|q| q.chats && cut_short && beside);
                             continue;
                         }
-                        Some(Request::Index) => queued.store(false, Ordering::Release),
+                        Some(Request::TakeIn(reply)) => {
+                            more |= log.load(Ordering::Acquire);
+                            let _ = reply.send(());
+                            continue;
+                        }
+                        Some(Request::Index) => {
+                            queued.store(false, Ordering::Release);
+                            if !log.load(Ordering::Acquire)
+                                && waits.load(Ordering::Acquire) < ENOUGH
+                            {
+                                continue;
+                            }
+                        }
                         None => (),
                     }
+                    together = None;
+                    let taken = waits.load(Ordering::Acquire);
                     let Some(writer) = writer.upgrade() else {
                         break;
                     };
@@ -291,8 +554,16 @@ impl Reader {
                         continue;
                     };
                     behind = false;
-                    more = match work(backfill.as_ref().unwrap_or(&conn), &mut begun, due) {
-                        Ok(next) => {
+                    more = match work(backfill.as_ref().unwrap_or(&conn), due) {
+                        Ok((all_in, next)) => {
+                            if all_in {
+                                waits.fetch_sub(taken, Ordering::AcqRel);
+                            }
+                            // The index is written anew: what only the old one
+                            // had leaves the disk before anybody is told so.
+                            if next.is_none() && backfill.is_some() {
+                                log.store(true, Ordering::Release);
+                            }
                             due = next.unwrap_or(due);
                             next.is_some()
                         }
@@ -331,43 +602,89 @@ impl Reader {
             })?;
         Ok(Self {
             requests,
+            wanted,
             index_queued,
+            waiting,
             log_waits,
             snapshot,
+            #[cfg(test)]
+            looked: Default::default(),
+            #[cfg(test)]
+            read_on,
         })
+    }
+
+    /// The connection that reads beside the chats. (None: the test store in
+    /// memory has no other.)
+    pub(super) fn snapshot(&self) -> Option<MutexGuard<'_, Connection>> {
+        let reader = self.snapshot.as_ref()?;
+        self.wanted.fetch_add(1, Ordering::AcqRel);
+        let conn = reader.lock();
+        self.wanted.fetch_sub(1, Ordering::AcqRel);
+        Some(conn)
     }
 
     /// Somebody was in the way of `log_emptied`: again as soon as they are done.
     pub(super) fn empty_log_later(&self) {
         self.log_waits.store(true, Ordering::Release);
-        self.index_later();
+        self.wake();
     }
 
-    pub(super) fn index_later(&self) {
+    /// A message with this much text is new.
+    pub(super) fn index_later(&self, text: usize) {
+        let text = text.max(1);
+        let waiting = self.waiting.fetch_add(text, Ordering::AcqRel);
+        // The worker sleeps through those in between.
+        if waiting == 0 || (waiting < ENOUGH && waiting + text >= ENOUGH) {
+            self.wake();
+        }
+    }
+
+    fn wake(&self) {
         if !self.index_queued.swap(true, Ordering::AcqRel)
             && self.requests.try_send(Request::Index).is_err()
         {
-            // A full queue includes a search which also checks the mark.
+            // A full queue includes a search, which takes the messages in.
             self.index_queued.store(false, Ordering::Release);
         }
+    }
+
+    /// The new messages are in the index now, for whoever asks it without the
+    /// worker. (Or that took too long. It goes on with them.)
+    pub(super) fn take_in(&self) -> Result<()> {
+        if self.waiting.load(Ordering::Acquire) > 0 {
+            let (reply, done) = mpsc::sync_channel(1);
+            if self.send(Request::TakeIn(reply), Instant::now() + WAITS)? {
+                let _ = done.recv_timeout(LOOKS);
+            }
+        }
+        Ok(())
+    }
+
+    /// False: too many others wait already.
+    fn send(&self, mut request: Request, until: Instant) -> Result<bool> {
+        self.wanted.fetch_add(1, Ordering::AcqRel);
+        let sent = loop {
+            match self.requests.try_send(request) {
+                // (The worker takes it off again.)
+                Ok(()) => return Ok(true),
+                Err(TrySendError::Full(back)) if Instant::now() < until => {
+                    request = back;
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(TrySendError::Full(_)) => break Ok(false),
+                Err(TrySendError::Disconnected(_)) => break Err(anyhow!("History search stopped")),
+            }
+        };
+        self.wanted.fetch_sub(1, Ordering::AcqRel);
+        sent
     }
 
     fn search(&self, query: Query) -> Result<Results> {
         let turn = Instant::now() + WAITS;
         let (reply, result) = mpsc::sync_channel(2);
-        let mut request = Request::Search(query, reply);
-        loop {
-            match self.requests.try_send(request) {
-                Ok(()) => break,
-                Err(TrySendError::Full(back)) if Instant::now() < turn => {
-                    request = back;
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(TrySendError::Full(_)) => return Ok(Results::timeout()),
-                Err(TrySendError::Disconnected(_)) => {
-                    return Err(anyhow!("History search stopped"));
-                }
-            }
+        if !self.send(Request::Search(query, reply), turn)? {
+            return Ok(Results::timeout());
         }
         // Bound the caller too, even inside a single slow FTS operation
         // or disk read where SQLite cannot yet run its progress handler.
@@ -439,11 +756,11 @@ impl Store {
             return Ok(Vec::new());
         }
         let is_kind = |mime: &str| kind.unwrap_or_default().iter().any(|k| mime.starts_with(k));
+        // A picture sent with a message stands in it, not in a file.
+        let pictures = kind.is_none() || is_kind("image/png");
+        let brought = self.brought_with(&words, pictures, limit)?;
         // What was written with files, by where these are.
-        let with_words = match words.is_empty() {
-            true => HashMap::new(),
-            false => self.said_with_files(&words)?,
-        };
+        let with_words = said_with_files(&words, &brought);
         let named = words.iter().take(MOST_WORDS);
         let named: Vec<Word> = named.filter_map(|w| Word::new(w, false)).collect();
         let mut out = Vec::new();
@@ -473,24 +790,21 @@ impl Store {
                 file,
             });
         }
-        // A picture sent with a message stands in it, not in a file.
-        if kind.is_none() || is_kind("image/png") {
-            out.extend(self.sent_pictures(&words, limit)?);
+        if pictures {
+            out.extend(self.sent_pictures(&words, &brought)?);
             out.sort_by_key(|hit| std::cmp::Reverse(hit.file.created_at));
             out.truncate(limit);
         }
         Ok(out)
     }
 
-    /// The pictures in the person's messages that have the words, the newest first.
-    fn sent_pictures(&self, words: &[&str], limit: usize) -> Result<Vec<FileHit>> {
-        let most = if words.is_empty() { limit } else { 200 };
+    /// The pictures in these messages that have the words.
+    fn sent_pictures(&self, words: &[&str], brought: &[Brought]) -> Result<Vec<FileHit>> {
         let asked = self::words(&words.join(" "));
-        let holds = r#"instr(e.body, '"type":"image"') > 0"#;
         let mut out = Vec::new();
-        for (chat, entry, said) in self.messages_with(words, holds, most)? {
-            let hits = pictures_in(&chat, &entry).into_iter();
-            out.extend(hits.filter(|hit| said | held(&asked, &hit.file.name) == all(&asked)));
+        for it in brought.iter().filter(|it| it.picture) {
+            let hits = pictures_in(&it.chat, &it.entry).into_iter();
+            out.extend(hits.filter(|hit| it.said | held(&asked, &hit.file.name) == all(&asked)));
         }
         for hit in &mut out {
             let chat = hit.file.session_id.as_deref().unwrap_or_default();
@@ -499,44 +813,31 @@ impl Store {
         Ok(out)
     }
 
-    /// The person's messages that brought files, where these and their names
-    /// hold the words: each file's place, the message and what it says.
-    fn said_with_files(&self, words: &[&str]) -> Result<HashMap<String, (u64, String)>> {
+    /// The person's newest messages with the words that brought files and,
+    /// with `pictures`, those that brought these. No words: `limit` of the
+    /// newest with pictures. The index knows which messages brought
+    /// something: one in hundreds of those that have a word.
+    fn brought_with(&self, words: &[&str], pictures: bool, limit: usize) -> Result<Vec<Brought>> {
         let asked = self::words(&words.join(" "));
-        let mut out = HashMap::new();
-        for (_, entry, said) in
-            self.messages_with(words, "instr(e.text, ' · saved at ') > 0", 200)?
-        {
-            let Some((words, files)) = with_files(&entry) else {
-                continue;
-            };
-            for (name, path) in files {
-                if said | held(&asked, &name) == all(&asked) && said != 0 {
-                    out.entry(path).or_insert((entry.seq, words.clone()));
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    /// The person's newest messages with the words (none: with a picture)
-    /// and with what `holds` asks for: the chat, the message, and which of
-    /// the words are theirs and not only in the note about a file.
-    fn messages_with(
-        &self,
-        words: &[&str],
-        holds: &str,
-        most: usize,
-    ) -> Result<Vec<(String, Entry, Held)>> {
-        let asked = self::words(&words.join(" "));
-        let asks = match words {
-            [] => vec![Ask::plain("\"attached image\"".into())],
-            _ if asked.is_empty() => Vec::new(),
-            _ => every(&asked),
+        let (asks, files, pictures) = match words {
+            [] => (
+                vec![Ask::plain(String::new())],
+                0,
+                if pictures { limit } else { 0 },
+            ),
+            _ if asked.is_empty() => return Ok(Vec::new()),
+            _ => (every(&asked), 200, if pictures { 200 } else { 0 }),
         };
         let mut out = Vec::new();
+        if files + pictures == 0 {
+            return Ok(out);
+        }
+        self.search.take_in()?;
         // Not on the connection that serves the chats, and never for long.
-        let conn = self.search.snapshot.as_ref().unwrap_or(&self.conn).lock();
+        let conn = self.search.snapshot().unwrap_or_else(|| self.conn.lock());
+        let known = listed(&conn)?;
+        let older = "SELECT EXISTS(SELECT 1 FROM old_pictures)";
+        let older: bool = conn.query_row(older, [], |r| r.get(0))?;
         for Ask { fts, told } in asks {
             let most_time = if told.is_empty() {
                 Duration::from_millis(500)
@@ -544,31 +845,73 @@ impl Store {
                 OTHER_SPELLING
             };
             let until = Instant::now() + most_time;
-            conn.progress_handler(1000, Some(move || Instant::now() >= until));
+            conn.progress_handler(1000, Some(move || Instant::now() >= until))?;
+            // Only what brought something is read. (All that has the words
+            // while older pictures are still looked for.)
+            let (fts, only) = match known {
+                true if older => (fts, format!(" AND +entries_fts.rowid IN ({BROUGHT_IDS})")),
+                true => (format!("({fts}) AND {BROUGHT}"), String::new()),
+                false => (fts, String::new()),
+            };
+            let (found, id) = match words {
+                [] => (
+                    format!("'' FROM entries e WHERE e.id IN ({BROUGHT_IDS})"),
+                    "e.id",
+                ),
+                _ => (
+                    format!(
+                        "highlight(entries_fts, 0, char(1), char(2))
+                         FROM entries_fts JOIN entries e ON e.id = entries_fts.rowid
+                         WHERE entries_fts MATCH ?1{only}"
+                    ),
+                    "entries_fts.rowid",
+                ),
+            };
             let mut stmt = conn.prepare_cached(&format!(
-                "SELECT e.session_id, e.seq, e.ts, e.body, highlight(entries_fts, 0, char(1), char(2))
-                 FROM entries_fts JOIN entries e ON e.id = entries_fts.rowid
-                 WHERE entries_fts MATCH ?1 AND e.kind = 'user' AND {holds}{told}
-                 ORDER BY entries_fts.rowid DESC LIMIT ?2"
+                "SELECT e.session_id, e.seq, e.ts, e.body, {FILE}, {PICTURE}, {found}
+                 AND e.kind = 'user' AND (?2 AND {FILE} OR ?3 AND {PICTURE}){told} ORDER BY {id} DESC"
             ))?;
-            let mut rows = stmt.query(params![fts, most as i64])?;
-            while let Ok(Some(row)) = rows.next() {
+            let (mut files, mut pictures) = (files, pictures);
+            let mut rows = stmt.query(params![fts, files > 0, pictures > 0])?;
+            while files + pictures > 0
+                && let Ok(Some(row)) = rows.next()
+            {
+                let file = files > 0 && row.get(4)?;
+                let picture = pictures > 0 && row.get(5)?;
+                if !file && !picture {
+                    continue;
+                }
+                files -= usize::from(file);
+                pictures -= usize::from(picture);
                 let body = row.get_ref(3)?.as_str()?;
                 let Ok(entry) = decode_entry(row.get(1)?, row.get(2)?, body) else {
                     continue;
                 };
-                let (text, marks) = unmark(row.get_ref(4)?.as_str()?);
+                let (text, marks) = unmark(row.get_ref(6)?.as_str()?);
                 let said = sentence(&text, &marks, &entry.body, &asked).map_or(0, |(_, held)| held);
-                out.push((row.get(0)?, entry, said));
+                out.push(Brought {
+                    chat: row.get(0)?,
+                    entry,
+                    said,
+                    file,
+                    picture,
+                });
+            }
+            #[cfg(test)]
+            {
+                drop(rows);
+                let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
+                self.search.looked.fetch_add(steps, Ordering::Relaxed);
             }
         }
-        conn.progress_handler(0, None::<fn() -> bool>);
+        conn.progress_handler(0, None::<fn() -> bool>)?;
         Ok(out)
     }
 
     /// The message a file came with, and what that says.
     fn came_with(&self, chat: &str, path: &str) -> Result<Option<(u64, String)>> {
-        let conn = self.conn.lock();
+        // (All of a long chat may have to be read: not where the chats wait.)
+        let conn = self.search.snapshot().unwrap_or_else(|| self.conn.lock());
         let mut stmt = conn.prepare_cached(
             "SELECT seq, ts, body FROM entries WHERE session_id = ?1 AND kind = 'user' AND instr(text, ?2) > 0
              ORDER BY seq LIMIT 1",
@@ -611,6 +954,46 @@ impl Store {
             })
             .collect())
     }
+}
+
+/// The word the index has of every message that brought something: the
+/// server's note about a file or a picture begins with it, and a picture
+/// without one has it too (`searchable_text`), but for the oldest
+/// (`old_pictures`). (One word: two would be marked as one, and hide the second
+/// where a person says them.)
+const BROUGHT: &str = "\"attached\"";
+/// The same messages with the oldest, by their ids.
+const BROUGHT_IDS: &str = "SELECT rowid FROM entries_fts WHERE entries_fts MATCH '\"attached\"' UNION ALL SELECT id FROM old_pictures";
+/// How the message itself tells.
+const FILE: &str = "instr(e.text, ' · saved at ') > 0";
+const PICTURE: &str = r#"instr(e.body, '"type":"image"') > 0"#;
+
+/// A message that brought files or pictures.
+struct Brought {
+    chat: String,
+    entry: Entry,
+    /// Which of the words are the person's and not only in the note about a file.
+    said: Held,
+    file: bool,
+    picture: bool,
+}
+
+/// What came with files that hold the words, they or their names: each file's
+/// place, the message and what it says.
+fn said_with_files(words: &[&str], brought: &[Brought]) -> HashMap<String, (u64, String)> {
+    let asked = self::words(&words.join(" "));
+    let mut out = HashMap::new();
+    for it in brought.iter().filter(|it| it.file && it.said != 0) {
+        let Some((words, files)) = with_files(&it.entry) else {
+            continue;
+        };
+        for (name, path) in files {
+            if it.said | held(&asked, &name) == all(&asked) {
+                out.entry(path).or_insert((it.entry.seq, words.clone()));
+            }
+        }
+    }
+    out
 }
 
 /// The kinds of files a word stands for, as their types begin. None: it is
@@ -662,18 +1045,22 @@ fn pictures_in(chat: &str, entry: &Entry) -> Vec<FileHit> {
             let ContentPart::Image { mime, data } = part else {
                 return None;
             };
-            // Its note stands behind it. With a place there, it is a file too.
-            let note = content.get(nth + 1..nth + 2).unwrap_or_default();
+            // Its note stands behind it, or that of a file which came along.
+            // With a place there, it is a file too.
+            let note = content.get(nth + 1..nth + 2).filter(|note| {
+                matches!(&note[0], ContentPart::Text { text } if text.starts_with("[Attached image: "))
+            });
+            let note = note.unwrap_or_default();
             if crate::engine::files_of(note).any(|(_, path)| std::path::Path::new(path).is_file()) {
                 return None;
             }
             let name = note.first().and_then(crate::engine::name_of);
             Some(FileHit {
                 file: SharedFile {
-                    id: format!("sent:{chat}:{}:{nth}", entry.seq),
+                    id: sent_id(chat, entry.seq, None, nth),
                     name: name.unwrap_or("Photo").to_string(),
                     mime: mime.clone(),
-                    size: (data.len() / 4 * 3) as u64,
+                    size: data.bytes() as u64,
                     created_at: entry.ts,
                     session_id: Some(chat.to_string()),
                     source: "upload".into(),
@@ -687,12 +1074,26 @@ fn pictures_in(chat: &str, entry: &Entry) -> Vec<FileHit> {
         .collect()
 }
 
-/// Which picture of which message an id from `pictures_in` stands for.
+/// The id of a picture in a message, for `read_shared_file`. With the time of
+/// the message it is good for that one only: after a rewind another one can
+/// have its number.
+pub(super) fn sent_id(chat: &str, seq: u64, ts: Option<u64>, nth: usize) -> String {
+    let at = ts.map(|ts| format!(".{ts}")).unwrap_or_default();
+    format!("sent:{chat}:{seq}{at}:{nth}")
+}
+
+/// Which picture of which message an id from `sent_id` stands for.
 pub(crate) fn sent_picture(id: &str) -> Option<(&str, u64, usize)> {
     let mut parts = id.strip_prefix("sent:")?.split(':');
     let (chat, seq, nth) = (parts.next()?, parts.next()?, parts.next()?);
+    let seq = seq.split_once('.').map_or(seq, |(seq, _)| seq);
     let place = (chat, seq.parse().ok()?, nth.parse().ok()?);
     parts.next().is_none().then_some(place)
+}
+
+/// The time of that message, where the id has it.
+pub(crate) fn sent_at(id: &str) -> Option<&str> {
+    Some(id.split(':').nth(2)?.split_once('.')?.1)
 }
 
 /// What German writes in two ways.
@@ -1008,6 +1409,8 @@ impl Chats {
 const MESSAGES: usize = 2000;
 /// And takes no longer than this over a spelling the index can't tell.
 const OTHER_SPELLING: Duration = Duration::from_millis(150);
+/// Only what people and agents said: the rest isn't read to be left out (`listed`).
+const SAID: &str = " AND +entries_fts.rowid IN said";
 
 /// What a person's search looks for in one go.
 struct Look<'a> {
@@ -1016,6 +1419,8 @@ struct Look<'a> {
     every: bool,
     /// Only what people and agents wrote. Otherwise only commands' output and helpers.
     said: bool,
+    /// Of an output also the lines with more signs than words.
+    signs: bool,
     /// Not more messages than this.
     most: usize,
     /// Only this message and older ones.
@@ -1038,25 +1443,63 @@ impl Query {
             self.chats(&tx, &mut out)?;
             return Ok(out);
         }
+        // One chat was written in one time, and the index goes by that: what
+        // others said before and after it isn't looked at at all. (Asked by
+        // `seq`, which grows with the ids, and before there is a time limit:
+        // an answer that is cut off here would be an error.)
+        let ids = match &self.session {
+            Some(id) => tx.query_row(
+                "SELECT coalesce((SELECT id FROM entries WHERE session_id = ?1 ORDER BY seq LIMIT 1), 0),
+                        coalesce((SELECT id FROM entries WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1), -1)",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?,
+            None => (0, i64::MAX),
+        };
         let mut ask = every(&self.words).swap_remove(0);
         let rank_until = self.deadline - Duration::from_millis(250);
-        self.collect(&tx, &ask, rank_until, true, &mut out)?;
+        self.collect(&tx, &ask, ids, rank_until, true, &mut out)?;
         if out.hits.is_empty() && !out.cut_short && self.words.len() > 1 {
             ask = any_of(&self.words);
-            self.collect(&tx, &ask, rank_until, true, &mut out)?;
+            self.collect(&tx, &ask, ids, rank_until, true, &mut out)?;
         }
         // ORDER BY may not have yielded even one row. Spend the last
         // fraction of the same budget on recent matches without ranking.
         if out.cut_short && out.hits.is_empty() {
-            self.collect(&tx, &ask, self.deadline, false, &mut out)?;
+            self.collect(&tx, &ask, ids, self.deadline, false, &mut out)?;
         }
         Ok(out)
+    }
+
+    /// Reads the messages an answer that was cut off didn't come to, so that
+    /// the next letter that is typed finds them in memory: it asks for some of
+    /// the same. Only while nobody waits. How many there were.
+    fn read_on(&self, conn: &Connection, wanted: &Arc<AtomicUsize>) -> usize {
+        let (until, wanted) = (Instant::now() + READS_ON, wanted.clone());
+        // (Asked every few messages: each may be a place of its own on a slow disk.)
+        let stop = move || wanted.load(Ordering::Acquire) > 0 || Instant::now() >= until;
+        let read = || -> rusqlite::Result<usize> {
+            conn.progress_handler(100, Some(stop))?;
+            let only = if listed(conn)? { SAID } else { "" };
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT length(e.body) + length(e.text) FROM entries_fts JOIN entries e ON e.id = entries_fts.rowid
+                 WHERE entries_fts MATCH ?1{only} AND e.kind IN ('user','assistant') ORDER BY entries_fts.rowid DESC"
+            ))?;
+            let mut rows = stmt.query([&every(&self.words)[0].fts])?;
+            let mut messages = 0;
+            while let Ok(Some(_)) = rows.next() {
+                messages += 1;
+            }
+            Ok(messages)
+        };
+        read().unwrap_or_default()
     }
 
     fn collect(
         &self,
         conn: &Connection,
         ask: &Ask,
+        (first, last): (i64, i64),
         until: Instant,
         rank: bool,
         out: &mut Results,
@@ -1065,7 +1508,7 @@ impl Query {
             out.cut_short = true;
             return Ok(());
         }
-        conn.progress_handler(1000, Some(move || Instant::now() >= until));
+        conn.progress_handler(1000, Some(move || Instant::now() >= until))?;
         let order = if rank {
             "bm25(entries_fts)"
         } else {
@@ -1074,11 +1517,13 @@ impl Query {
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT e.session_id, e.seq, snippet(entries_fts, 0, '«', '»', '…', 24), s.info, e.ts
              FROM entries_fts JOIN entries e ON e.id = entries_fts.rowid JOIN sessions s ON s.id = e.session_id
-             WHERE entries_fts MATCH ?1 AND (?2 IS NULL OR e.session_id = ?2) AND e.ts >= ?4
+             WHERE entries_fts MATCH ?1 AND entries_fts.rowid BETWEEN ?5 AND ?6
+               AND (?2 IS NULL OR e.session_id = ?2) AND e.ts >= ?4
                AND coalesce(json_extract(s.info, '$.internal'), 0) = 0
              ORDER BY {order} LIMIT ?3"
         ))?;
-        let mut rows = stmt.query(params![ask.fts, self.session, self.limit, self.since])?;
+        let limits = params![ask.fts, self.session, self.limit, self.since, first, last];
+        let mut rows = stmt.query(limits)?;
         loop {
             let row = match rows.next() {
                 Ok(Some(row)) => row,
@@ -1103,6 +1548,11 @@ impl Query {
                 row.get(4)?,
             ));
         }
+        #[cfg(test)]
+        {
+            drop(rows);
+            out.steps += stmt.get_status(rusqlite::StatementStatus::VmStep);
+        }
         Ok(())
     }
 
@@ -1110,14 +1560,18 @@ impl Query {
     /// command printed them or a helper wrote them. Where nothing has them all: what has some, which each says.
     fn chats(&self, conn: &Connection, out: &mut Results) -> Result<()> {
         let told = Cell::new(OTHER_SPELLING);
-        let mut found = self.with_all(conn, true, &told)?;
+        let mut found = self.with_all(conn, (true, false), &told, &mut out.cut_short)?;
         if found.is_empty() {
             let mut some = self.with_some(conn, &told)?;
             if some.iter().any(|c| c.held == all(&self.words)) {
                 some.retain(|c| c.held == all(&self.words));
                 found = some;
             } else {
-                found = self.with_all(conn, false, &told)?;
+                found = self.with_all(conn, (false, false), &told, &mut false)?;
+                if found.is_empty() {
+                    // "AssertionError [ERR_ASSERTION]: '3/9' == '3/8'": nothing to read, but there it stands.
+                    found = self.with_all(conn, (false, true), &told, &mut false)?;
+                }
                 if found.is_empty() {
                     some.iter_mut().for_each(|c| c.hit.partial = true);
                     found = some;
@@ -1129,11 +1583,18 @@ impl Query {
         Ok(())
     }
 
-    fn with_all(&self, conn: &Connection, said: bool, told: &Cell<Duration>) -> Result<Vec<Chat>> {
+    fn with_all(
+        &self,
+        conn: &Connection,
+        (said, signs): (bool, bool),
+        told: &Cell<Duration>,
+        cut_short: &mut bool,
+    ) -> Result<Vec<Chat>> {
         let look = Look {
             words: &self.words,
             every: true,
             said,
+            signs,
             most: MESSAGES,
             from: i64::MAX,
             told,
@@ -1142,6 +1603,7 @@ impl Query {
         for ask in every(&self.words) {
             self.look(conn, &ask, &look, &mut found)?;
         }
+        *cut_short = found.cut_short;
         Ok(found.sorted())
     }
 
@@ -1163,6 +1625,7 @@ impl Query {
             words: &words,
             every: false,
             said: true,
+            signs: false,
             most: MESSAGES / 2,
             from: i64::MAX,
             told,
@@ -1198,7 +1661,7 @@ impl Query {
     /// other: "did" may be rarer than the compost somebody asks about.
     fn weigh(&self, conn: &Connection, words: &mut [Word]) -> Result<()> {
         let until = self.deadline;
-        conn.progress_handler(1000, Some(move || Instant::now() >= until));
+        conn.progress_handler(1000, Some(move || Instant::now() >= until))?;
         let mut stmt = conn.prepare_cached(
             "SELECT count(*), min(id) FROM (SELECT rowid AS id FROM entries_fts WHERE entries_fts MATCH ?1
              ORDER BY rowid DESC LIMIT 1000)",
@@ -1235,16 +1698,17 @@ impl Query {
             found.cut_short |= typed;
             return Ok(());
         }
-        conn.progress_handler(1000, Some(move || Instant::now() >= until));
+        conn.progress_handler(1000, Some(move || Instant::now() >= until))?;
         let what = if look.said {
             "e.kind IN ('user','assistant') AND s.list_kind != 'subagent'"
         } else {
             "(e.kind = 'tool_result' OR s.list_kind = 'subagent' AND e.kind = 'assistant')"
         };
+        let only = if look.said && listed(conn)? { SAID } else { "" };
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT e.session_id, e.seq, e.ts, e.body, highlight(entries_fts, 0, char(1), char(2)), s.info, e.id
              FROM entries_fts JOIN entries e ON e.id = entries_fts.rowid JOIN sessions s ON s.id = e.session_id
-             WHERE entries_fts MATCH ?1 AND entries_fts.rowid <= ?2 AND {what}{}
+             WHERE entries_fts MATCH ?1 AND entries_fts.rowid <= ?2{only} AND {what}{}
              ORDER BY entries_fts.rowid DESC",
             ask.told
         ))?;
@@ -1301,7 +1765,9 @@ impl Query {
             };
             // One of the words may be only in what a tool was called with. And data a tool gave the agent is nothing to
             // read.
-            if look.every && here != all(look.words) || !look.said && !readable(&snippet) {
+            if look.every && here != all(look.words)
+                || !look.said && (snippet.contains("\":") || !look.signs && !readable(&snippet))
+            {
                 continue;
             }
             let here = lone_digits_away(look.words, here);
@@ -1439,11 +1905,11 @@ fn without_drawings(text: &str) -> Vec<&str> {
     out
 }
 
-/// More words than signs, and no field of an object.
+/// More words than signs.
 fn readable(line: &str) -> bool {
     let line = line.replace(['«', '»'], "");
     let signs = line.chars().filter(|c| !c.is_alphanumeric() && *c != ' ');
-    !line.contains("\":") && signs.count() * 4 < line.chars().count()
+    signs.count() * 4 < line.chars().count()
 }
 
 /// The line of `text[part]` with mark `first`, cut to about two lines of a
@@ -1498,6 +1964,58 @@ fn cut(
 }
 
 #[test]
+fn a_chat_looked_through_alone_costs_the_same_among_many() {
+    let look = |others: i64| {
+        let store = Store::in_memory().unwrap();
+        let db = store.conn.lock();
+        // Its messages in two pieces: others wrote before, between and after them.
+        let write = |chat: &str, from: i64, count: i64| {
+            db.execute(
+                "WITH n(i) AS (SELECT ?2 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?2 + ?3)
+                 INSERT INTO entries(session_id,seq,ts,kind,body,text)
+                 SELECT ?1, i, i, 'user', '{}', 'apple ' || (i % 7) FROM n",
+                params![chat, from, count],
+            )
+            .unwrap();
+        };
+        db.execute_batch(
+            "INSERT INTO sessions(id,info,internal,updated_at) VALUES
+                 ('mine','{}','',0), ('other','{}','',0), ('empty','{}','',0);",
+        )
+        .unwrap();
+        write("other", 1, others);
+        write("mine", 1, 6);
+        write("other", others + 1, 3);
+        write("mine", 7, 6);
+        write("other", others + 4, others);
+        while index_batch(&db).unwrap() {}
+        let query = |session: Option<&str>, limit| Query {
+            words: words("apple"),
+            session: session.map(Into::into),
+            since: 2,
+            limit,
+            chats: false,
+            deadline: Instant::now() + LOOKS,
+        };
+        let mine = query(Some("mine"), 50).run(&db).unwrap();
+        // The same, in the same order, as among all.
+        let all = query(None, 5_000).run(&db).unwrap().hits.into_iter();
+        let among = all.filter(|(hit, _)| hit.session_id == "mine");
+        let seqs =
+            |hits: Vec<(SearchHit, u64)>| hits.iter().map(|(h, _)| h.seq).collect::<Vec<_>>();
+        let (found, among) = (seqs(mine.hits), seqs(among.collect()));
+        assert_eq!((found.len(), &found), (11, &among));
+        assert!(query(Some("empty"), 50).run(&db).unwrap().hits.is_empty());
+        mine.steps
+    };
+    let (few, many) = (look(20), look(900));
+    assert!(
+        many < few + 50,
+        "{few} steps, among 45 times as many {many}"
+    );
+}
+
+#[test]
 fn late_search_returns_recent_matches_without_widening_the_scope() {
     let store = Store::in_memory().unwrap();
     let db = store.conn.lock();
@@ -1523,4 +2041,282 @@ fn late_search_returns_recent_matches_without_widening_the_scope() {
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].0.session_id, "mine");
     assert_eq!(result.hits[0].0.seq, 2);
+}
+
+#[test]
+fn a_lookup_that_takes_too_long_in_one_long_chat_is_cut_short() {
+    let store = Store::in_memory().unwrap();
+    let db = store.conn.lock();
+    db.execute_batch(
+        "INSERT INTO sessions(id,info,internal,updated_at) VALUES ('mine','{}','',0);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400000)
+         INSERT INTO entries(session_id,seq,ts,kind,body,text)
+             SELECT 'mine', i, i, 'user', '{}', iif(i = 7, 'apple', '') FROM n;
+         INSERT INTO entries_fts(entries_fts) VALUES ('rebuild');
+         UPDATE meta SET value = '400000' WHERE key = 'fts_upto';",
+    )
+    .unwrap();
+    // 250 ms are kept for the second try without an order: the first has 5.
+    let query = Query {
+        words: words("apple"),
+        session: Some("mine".into()),
+        since: 0,
+        limit: 5,
+        chats: false,
+        deadline: Instant::now() + Duration::from_millis(255),
+    };
+    // An error here is what the agent gets to read instead of its matches.
+    let result = query.run(&db).unwrap();
+    assert!(result.cut_short || result.hits.len() == 1);
+}
+
+/// 2,000 messages in one part of the index, as a cleaning leaves them.
+#[cfg(test)]
+fn cleaned_before() -> Store {
+    let store = Store::in_memory().unwrap();
+    let db = store.conn.lock();
+    db.execute_batch(
+        "INSERT INTO sessions(id,info,internal,updated_at) VALUES ('beds','{}','',0);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+         INSERT INTO entries(session_id,seq,ts,kind,body,text)
+             SELECT 'beds', i, 1, 'user', '{}', lower(hex(randomblob(500))) FROM n;
+         CREATE TEMP TABLE gone(id, text);",
+    )
+    .unwrap();
+    while index_batch(&db).unwrap() {}
+    db.execute_batch("INSERT INTO entries_fts(entries_fts) VALUES ('optimize')")
+        .unwrap();
+    drop(db);
+    store
+}
+
+/// An older Tessera marks the words of 50 messages as gone, no more, and writes
+/// the number alone that says how far the index goes. Then this one starts.
+#[cfg(test)]
+fn an_older_one_ran(db: &Connection, first: i64) {
+    let left_before = left(db);
+    db.execute_batch(&format!(
+        "INSERT INTO gone SELECT id, text FROM entries WHERE id % 40 = {first} AND id <= 2000;
+         INSERT INTO entries_fts(entries_fts, rowid, text)
+             SELECT 'delete', id, text FROM entries WHERE id % 40 = {first} AND id <= 2000;
+         UPDATE entries SET text = '' WHERE id % 40 = {first} AND id <= 2000;
+         UPDATE meta SET value = CAST(value AS INTEGER) WHERE key = 'fts_upto';"
+    ))
+    .unwrap();
+    assert_eq!(left(db), left_before + 50, "or the test proves nothing");
+    assert_eq!(to_list(db).unwrap(), Some(0));
+}
+
+/// How many of those the pages of the index still have.
+#[cfg(test)]
+fn left(db: &Connection) -> i64 {
+    let left = "SELECT count(*) FROM gone WHERE EXISTS (SELECT 1 FROM entries_fts_data
+         WHERE instr(block, CAST(substr(gone.text, -40) AS BLOB)) > 0)";
+    db.query_row(left, [], |r| r.get(0)).unwrap()
+}
+
+/// Each of the steps may be the last one before the computer is switched off.
+/// New messages come in between, each as a part of its own.
+#[test]
+fn an_index_is_cleaned_in_the_end_however_often_that_is_interrupted() {
+    let store = cleaned_before();
+    let db = store.conn.lock();
+    an_older_one_ran(&db, 0);
+    let mut steps = 1;
+    while clean_step(&db).unwrap() {
+        steps += 1;
+        assert!(steps < 40, "it begins again and again");
+        if steps % 2 == 0 {
+            db.execute_batch(
+                "INSERT INTO entries(session_id,seq,ts,kind,body,text)
+                 SELECT 'beds', count(*) + 1, 1, 'user', '{}', 'Water the beds' FROM entries",
+            )
+            .unwrap();
+            while index_batch(&db).unwrap() {}
+        }
+    }
+    assert_eq!(left(&db), 0, "after {steps} steps");
+}
+
+/// This Tessera, an older one, this one again: what was marked as gone meanwhile
+/// is in a part of its own, which a cleaning that went on would leave alone.
+#[test]
+fn a_cleaning_begins_anew_where_an_older_tessera_wrote_meanwhile() {
+    let store = cleaned_before();
+    let db = store.conn.lock();
+    an_older_one_ran(&db, 0);
+    assert!(clean_step(&db).unwrap());
+    for (first, before) in [(1, "in the middle of one"), (2, "after one")] {
+        an_older_one_ran(&db, first);
+        while clean_step(&db).unwrap() {}
+        assert_eq!(left(&db), 0, "{before}");
+    }
+}
+
+/// A step ends when its time is over, and the next one goes on behind the last
+/// message it came to. A picture is read once, also where its word is there.
+#[test]
+fn listing_older_messages_reads_for_a_moment_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let store = Store::open(&path).unwrap();
+    let body = format!(r#"{{"type":"image","data":"{}"}}"#, "A".repeat(1_000_000));
+    // (Out of the log each page goes through the cache, where it is counted. Out
+    // of the database SQLite reads the most of such a body past it.)
+    store
+        .conn
+        .lock()
+        .execute_batch(&format!(
+            "PRAGMA wal_autocheckpoint = 0;
+             INSERT INTO sessions(id,info,internal,updated_at) VALUES ('beds','{{}}','',0);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4)
+             INSERT INTO entries(session_id,seq,ts,kind,body,text)
+                 SELECT 'beds', i, 1, 'user', '{body}', iif(i = 3, 'a fence', 'a gate [Attached image]') FROM n;
+             UPDATE meta SET value = '4 to 0' WHERE key = 'fts_upto';
+             CREATE TEMP TABLE places(place);
+             CREATE TEMP TRIGGER went_on AFTER UPDATE ON meta WHEN NEW.key = 'fts_upto'
+              BEGIN INSERT INTO places VALUES (NEW.value); END;"
+        ))
+        .unwrap();
+    let old = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    list_older(&old, &Arc::downgrade(&store.conn), Duration::ZERO).unwrap();
+    let db = store.conn.lock();
+    let ask = |sql: &str| -> String { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let places = ask("SELECT group_concat(place) FROM places");
+    assert_eq!(places, "4 to 1,4 to 2,4 to 3,4 to 4,4 listed");
+    let listed =
+        ask("SELECT count(*) || ' and ' || (SELECT group_concat(id) FROM old_pictures) FROM said");
+    assert_eq!(listed, "4 and 3");
+    let looked_at = |from| {
+        let (mut pages, mut most) = (0, 0);
+        // SAFETY: the connection is open.
+        unsafe { rusqlite::ffi::sqlite3_db_status(old.handle(), from, &mut pages, &mut most, 0) };
+        pages
+    };
+    use rusqlite::ffi::{SQLITE_DBSTATUS_CACHE_HIT, SQLITE_DBSTATUS_CACHE_MISS};
+    let pages = looked_at(SQLITE_DBSTATUS_CACHE_HIT) + looked_at(SQLITE_DBSTATUS_CACHE_MISS);
+    // (250 for each. The one without the word is asked for its picture too.)
+    assert!(pages < 1_500, "{pages} pages");
+}
+
+#[test]
+fn a_log_that_waits_is_emptied_after_whoever_had_messages_taken_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("test.db")).unwrap();
+    let search = &store.search;
+    // Two requests filled the queue, so that nobody could be woken for it.
+    search.log_waits.store(true, Ordering::Release);
+    search.waiting.fetch_add(1, Ordering::AcqRel);
+    search.take_in().unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while search.log_waits.load(Ordering::Acquire) {
+        assert!(Instant::now() < until, "nobody emptied it");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_message_that_woke_nobody_and_that_a_search_missed_is_taken_in_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("test.db")).unwrap();
+    let conn = store.conn.lock();
+    conn.execute_batch(
+        "INSERT INTO sessions(id,info,internal,updated_at) VALUES ('beds','{}','',0);
+         INSERT INTO entries(session_id,seq,ts,kind,body,text) VALUES ('beds',1,1,'user','{}','fence');",
+    )
+    .unwrap();
+    // Two requests filled the queue, so that nobody could be woken for it.
+    store.search.waiting.fetch_add(1, Ordering::AcqRel);
+    // A chat goes on writing until the search for files has given up.
+    let (reply, gave_up) = mpsc::sync_channel(1);
+    let until = Instant::now() + WAITS;
+    assert!(store.search.send(Request::TakeIn(reply), until).unwrap());
+    gave_up.recv().unwrap();
+    assert!(pending(&conn).unwrap());
+    drop(conn);
+    let until = Instant::now() + Duration::from_secs(60);
+    while pending(&store.conn.lock()).unwrap() {
+        assert!(Instant::now() < until, "nobody took it in");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A message with a password was edited and sent again with an older Tessera. Both
+/// copies have one number, and the index only marked the first as gone. Then this
+/// one starts, and the password is taken out before the index is written anew.
+#[test]
+fn a_password_taken_out_while_the_index_is_written_anew_is_not_found() {
+    let store = cleaned_before();
+    let db = store.conn.lock();
+    db.execute_batch(
+        "INSERT INTO entries(session_id,seq,ts,kind,body,text)
+             VALUES ('beds', 2001, 1, 'user', '{}', 'the gate opens with quillfeather77');",
+    )
+    .unwrap();
+    while index_batch(&db).unwrap() {}
+    // All of it in one part, as an older one's cleaning leaves it. Taken back and
+    // sent again, and small parts put together, as its index does by itself.
+    db.execute_batch(
+        "INSERT INTO entries_fts(entries_fts) VALUES ('optimize');
+         INSERT INTO entries_fts(entries_fts, rowid, text)
+             SELECT 'delete', id, text FROM entries WHERE seq = 2001;
+         INSERT INTO entries_fts(rowid, text) SELECT id, text FROM entries WHERE seq = 2001;
+         INSERT INTO entries_fts(entries_fts, rank) VALUES ('usermerge', 2);
+         INSERT INTO entries_fts(entries_fts, rank) VALUES ('merge', 1);
+         INSERT INTO entries_fts(entries_fts, rank) VALUES ('usermerge', 4);
+         UPDATE meta SET value = CAST(value AS INTEGER) WHERE key = 'fts_upto';",
+    )
+    .unwrap();
+    assert_eq!(to_list(&db).unwrap(), Some(0), "an older one was here");
+    drop(db);
+    let told = Entry {
+        client_id: None,
+        seq: 2001,
+        ts: 1,
+        body: EntryBody::User {
+            content: vec![ContentPart::text("the gate opens with $GATE")],
+            author: None,
+        },
+    };
+    store.replace_entry("beds", &told).unwrap();
+    let db = store.conn.lock();
+    let found = || -> i64 {
+        let sql = "SELECT count(*) FROM entries_fts WHERE entries_fts MATCH 'quillfeather77'";
+        db.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(found(), 0, "right after it was taken out");
+    while clean_step(&db).unwrap() {}
+    assert_eq!(found(), 0, "when the index was written anew");
+    db.execute_batch("INSERT INTO entries_fts(entries_fts, rank) VALUES ('integrity-check', 1)")
+        .unwrap();
+}
+
+/// The end of a reply that was cut short comes in while the index is written anew:
+/// no word went away, so that goes on where it was.
+#[test]
+fn a_message_that_only_grew_does_not_begin_the_index_again() {
+    let store = cleaned_before();
+    let db = store.conn.lock();
+    an_older_one_ran(&db, 7);
+    let begun = |db: &Connection| is_set(db, "fts_cleaning").unwrap();
+    assert!(clean_step(&db).unwrap() && begun(&db));
+    let old: String = db
+        .query_row("SELECT text FROM entries WHERE seq = 5", [], |r| r.get(0))
+        .unwrap();
+    drop(db);
+    let says = |text: String| Entry {
+        client_id: None,
+        seq: 5,
+        ts: 1,
+        body: EntryBody::User {
+            content: vec![ContentPart::text(text)],
+            author: None,
+        },
+    };
+    let grown = says(format!("{old} and so on"));
+    store.replace_entry("beds", &grown).unwrap();
+    assert!(begun(&store.conn.lock()), "it began again");
+    // Words that went away: once more.
+    store.replace_entry("beds", &says("$GATE".into())).unwrap();
+    assert!(!begun(&store.conn.lock()));
 }

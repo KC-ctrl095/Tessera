@@ -5,6 +5,7 @@ import type { UserNotification } from "../../proto/UserNotification";
 import { newsLines } from "../../lib/alerts";
 import { isCheckAck } from "../../lib/completion";
 import { inboxItems, inboxStatus } from "../../lib/inboxState";
+import { cancelReminder } from "../../lib/notificationInbox";
 import { ROLE, clientOf } from "../../lib/deviceCatalog";
 import { describeSchedule } from "../../lib/schedule";
 import { call, state } from "../../lib/store";
@@ -66,7 +67,6 @@ export function ScheduledCard() {
     if (busy() !== undefined) return;
     setBusy(n.id);
     try {
-      const { cancelReminder } = await import("../../lib/notificationInbox");
       await cancelReminder(n.id);
       mutate((l) => l?.filter((x) => x.id !== n.id));
     } catch (e) { toastError(e, "Couldn't cancel the reminder"); }

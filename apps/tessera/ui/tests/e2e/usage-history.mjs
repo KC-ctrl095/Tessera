@@ -171,7 +171,7 @@ const words = (p) =>
 const cutShort = (p) => p.eval(`['.usage-when-text', '.usage-read-value'].map((s) => document.querySelector(s)).filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent)`);
 /** Where everything of the page is that should hold still. */
 const places = (p, selectors) => p.eval(`${JSON.stringify(selectors)}.map((s) => { const r = document.querySelector(s)?.getBoundingClientRect(); return r ? s + ' ' + r.top.toFixed(1) + ' ' + r.height.toFixed(1) : s + ' none'; }).join(', ')`);
-const colours = (p) => p.eval(`[...document.querySelectorAll('.usage-models li')].map((li) => [li.querySelector('.usage-models-name').textContent, li.querySelector('.usage-swatch').style.background])`);
+const colours = (p) => p.eval(`[...document.querySelectorAll('.usage-models li')].map((li) => [li.querySelector('.usage-models-name').textContent, getComputedStyle(li.querySelector('.usage-swatch')).backgroundColor])`);
 
 run(async () => {
   const noErrors = (p, name) => check(p.errors.length === 0, `${name}: no errors in the page`, p.errors);
@@ -497,6 +497,19 @@ run(async () => {
     await done(p, "the hours of a day");
   }
 
+  // ── an hour of today that is over (between midnight and two there is none with one after it) ──
+  if (new Date().getHours() >= 2) {
+    const at = new Date().getHours() - 2, rows = [row(ago(0, at + 0.5), 0, 777), row(ago(0, at + 1.5), 1, 777)];
+    await serve(rows);
+    const p = await dev("phone", "today's hours");
+    await open(p);
+    await measure(p, "Requests");
+    await range(p, "1D");
+    await tap(p, (await inView(p))[at]);
+    await agrees(p, rows, "a picked hour of today: its own model under it, not those since");
+    await done(p, "an hour of today");
+  }
+
   // ── the keyboard alone ──
   {
     const rows = await serve(rowsOf(400));
@@ -591,15 +604,49 @@ run(async () => {
     await done(p, "unfolding");
   }
 
+  // ── a slow line: what is pressed comes before the rest of the history ──
+  {
+    const rows = await serve(rowsOf(400));
+    const p = await dev("desk", "slow line");
+    // What the line brings, one answer after the other.
+    const asked = new Map(), came = [];
+    await p.send("Network.enable");
+    p.on("Network.webSocketFrameSent", (e) => { const m = JSON.parse(e.response.payloadData); asked.set(m.id, m); });
+    p.on("Network.webSocketFrameReceived", (e) => { const { id } = JSON.parse(e.response.payloadData); if (id) came.push({ of: asked.get(id)?.method, bytes: e.response.payloadData.length }); });
+    const usage = (from = 0) => came.slice(from).filter((a) => a.of === "get_usage");
+    await mock("/__mock/slow?back=40000");
+    await openSettings(p);
+    await p.waitFor(`document.querySelector('.usage .kpi')`, 15000);
+    check((await look(p)).strip, "a slow line: with the first numbers there is a place for the whole history");
+    await key(p, "Escape");
+    const at = came.length;
+    await p.clickText(".sidebar .srow", "Why is CI slow?");
+    await p.waitFor(`document.querySelector('.pane.focused .transcript')?.textContent.includes('it used to be 5')`, 20000);
+    const before = usage(at).reduce((n, a) => n + a.bytes, 0);
+    check(before < 30_000, "…a chat opened now waits for a month of it at most", { before, all: usage().map((a) => a.bytes) });
+    const closed = came.length;
+    await sleep(1500);
+    check(usage(closed).length === 0, "…and with Usage closed the rest isn't asked for", usage(closed));
+    const known = usage().length;
+    await open(p);
+    await range(p, "All");
+    await agrees(p, rows, "…opened again it is all there");
+    check(Math.max(...usage().map((a) => a.bytes)) < 30_000 && usage().length > known, "…and never more than a month of it on the line", usage().map((a) => a.bytes));
+    await mock("/__mock/slow");
+    await done(p, "a slow line");
+  }
+
   // ── a server from before it told the hours of a day ──
   {
-    const rows = await serve(rowsOf(30), "&legacy_usage=1");
+    const rows = await serve(rowsOf(100), "&legacy_usage=1");
     const p = await dev("cover", "old server");
     await open(p);
     await range(p, "1D");
     let s = await look(p), cols = await inView(p);
     check(s.unit === "day" && cols.length === 1, "an older server: 1D is one column", { unit: s.unit, columns: cols.length });
     await agrees(p, rows, "…with today's numbers");
+    await range(p, "All");
+    await agrees(p, rows, "…and All has every day there was");
     await range(p, "1W");
     cols = await inView(p);
     await tap(p, cols[3]);
@@ -735,24 +782,34 @@ run(async () => {
     await done(p, `${size} holding still`);
   }
 
-  // ── a model has one colour in every view, also after a restart ──
+  // ── a model has one colour in every view, from the first picture on and after a restart ──
   {
+    // Three models of every day, seventeen that were big for a few days long ago, two small ones of late.
     const rows = rowsOf(400);
-    for (let n = 0; n < 7; n++) rows.push(row(ago(n, 15), 0, 5_000_000));
-    await serve(rows);
+    const used = (model, from, days, input) => { for (let n = from; n < from + days; n++) rows.push(row(ago(n, 15), 0, input, Date.now(), { model })); };
+    used(MODELS[0], 0, 7, 5_000_000);
+    for (let m = 1; m <= 17; m++) used(`long-ago-${m}`, 20 + 20 * m, 5, 4_000_000 + 100_000 * m);
+    used("small-one", 0, 3, 40_000);
+    used("small-two", 1, 12, 30_000);
+    // (Each month before the last comes that much later, and there are thirteen.)
+    await serve(rows, "&late=400");
     const p = await dev("desk", "colours");
-    await open(p);
-    const seen = new Map(), clash = [], order = [];
+    const seen = new Map(), clash = [], order = {};
     const note = async (where) => {
       const list = await colours(p);
       for (const [name, colour] of list) {
         if (seen.has(name) && seen.get(name) !== colour) clash.push([where, name, seen.get(name), colour]);
         seen.set(name, colour);
       }
-      order.push(list.map(([name]) => name).join());
+      order[where] = list.map(([name]) => name).join();
     };
-    await note("the first look");
-    for (const r of ["All", "1W", "1M", "1Y"]) {
+    await openSettings(p);
+    await p.waitFor(`document.querySelector('.usage-models li')`, 15000);
+    await note("the first picture");
+    await settle(p);
+    await note("all of it is here");
+    check(!clash.length && order["the first picture"].split(",").length > 3, "the rest of the history comes: every model keeps the colour it has", clash.slice(0, 3));
+    for (const r of ["All", "1W", "1M", "3M", "1Y"]) {
       await range(p, r);
       await note(r);
     }
@@ -762,9 +819,23 @@ run(async () => {
     await open(p);
     await range(p, "1W");
     await note("after a restart");
-    check(order[1] !== order[2] && seen.size >= 3, "the biggest model is another one in the last week than over all", order.slice(1, 3));
-    check(clash.length === 0 && new Set(seen.values()).size === seen.size, "…yet every model keeps its own colour, from the first look on and after a restart", { clash: clash.slice(0, 3), colours: [...seen] });
+    check(order.All.split(",")[0] !== order["1W"].split(",")[0] && seen.size > 12, "the biggest model is another one in the last week than over all", order);
+    check(clash.length === 0 && new Set(seen.values()).size === seen.size, "…yet every model keeps its own colour, a small one too, and after a restart", { clash: clash.slice(0, 3), colours: [...seen] });
     await done(p, "colours");
+  }
+  {
+    // Seven others every week: more models than there are colours.
+    await serve(Array.from({ length: 35 }, (_, n) => row(ago(n), 0, 100_000 * (1 + (n % 7)), Date.now(), { model: `week-${Math.floor(n / 7)}-${n % 7}` })));
+    const p = await dev("desk", "many colours");
+    await open(p);
+    await range(p, "1W");
+    const weeks = [await colours(p)];
+    while (weeks.length < 5) {
+      await press(p, ".usage-read .icon-btn");
+      weeks.push(await colours(p));
+    }
+    check(new Set(weeks.flat().map(([name]) => name)).size === 35 && weeks.every((w) => new Set(w.map(([, colour]) => colour)).size === 7), "with more models than colours no two in one picture have the same", weeks.map((w) => w.map(([, colour]) => colour)));
+    await done(p, "many colours");
   }
 
   // ── “Numbers per day” (week): the same numbers as a table ──

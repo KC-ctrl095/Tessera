@@ -1,5 +1,7 @@
 //! grep / glob — built in (no ripgrep dependency), gitignore-aware, parallel.
 
+mod lines;
+
 use std::sync::Arc;
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -7,7 +9,9 @@ use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::files::file_tag;
+use self::lines::Lines;
+use super::file_object::Opened;
+use super::files::{file_tag, text_of};
 use super::{Tool, ToolCtx, ToolKind, ToolOutput, arg_str, opt_bool, opt_str, opt_u64};
 
 /// `root` must be canonical: the protected-location checks compare paths, and
@@ -17,7 +21,7 @@ fn walker(
     glob: Option<&str>,
     protected: super::Protected,
 ) -> Result<ignore::WalkParallel, String> {
-    let protected = protected.canonical();
+    let protected = protected.canonical().within(root);
     let mut b = ignore::WalkBuilder::new(root);
     b.hidden(false)
         .git_ignore(true)
@@ -152,8 +156,166 @@ pub(crate) fn find_files(
     hits.into_iter().map(|h| h.3.clone()).collect()
 }
 
+/// Larger files are not searched, and not even opened: a virus scanner would
+/// look through all of it first.
+const MOST_BYTES: u64 = 8 * 1024 * 1024;
+
+/// What a search looks for, and what it has found.
+struct Search {
+    ctx: ToolCtx,
+    lines: Lines,
+    context: usize,
+    files_only: bool,
+    max: usize,
+    hits: Mutex<SearchHits>,
+}
+
+impl Search {
+    /// What is to be told about a file.
+    fn look(&self, lines: &Lines, path: &std::path::Path, bytes: &[u8]) -> FileHits {
+        if !super::file_object::is_text(bytes) {
+            return FileHits::default();
+        }
+        let text = text_of(bytes);
+        let (count, matched) = matching(lines, &text, self.max);
+        let mut hit = FileHits {
+            count,
+            ..Default::default()
+        };
+        if count > 0 && !self.files_only && self.hits.lock().wants(path, self.max) {
+            hit.tag = file_tag(&text);
+            let values = std::cell::OnceCell::new();
+            hit.lines = snippets(&text, &matched, self.context, |line| {
+                if line.len() <= 400 {
+                    return line.into();
+                }
+                let values = values.get_or_init(|| self.ctx.host.secrets());
+                format!("{}…", &line[..cut_at(line, 400, values)])
+            });
+        }
+        hit
+    }
+}
+
+/// What one thread of a search reads: each file is opened, judged and read at
+/// once. What must not be read is looked up for sixteen files at a time, before
+/// them and again after them, and only then does count what is in them: no
+/// answer rests on rules that are older than the opening of the file.
+struct Reading<'a> {
+    search: &'a Search,
+    lines: Lines,
+    rules: Option<super::OpenedRules>,
+    /// Where the file before this one lies: most lie beside it.
+    #[cfg(target_os = "linux")]
+    folder: Option<Opened>,
+    /// Where each file was opened, where the walk met it, what is in it.
+    held: Vec<(PathBuf, PathBuf, FileHits)>,
+}
+
+impl<'a> Reading<'a> {
+    const TOGETHER: usize = 16;
+
+    fn new(search: &'a Search) -> Self {
+        Self {
+            search,
+            lines: search.lines.clone(),
+            rules: None,
+            #[cfg(target_os = "linux")]
+            folder: None,
+            held: Vec::new(),
+        }
+    }
+
+    fn file(&mut self, path: PathBuf) {
+        let Some(file) = self.open(&path) else {
+            return;
+        };
+        if !self.allows(&file.path) {
+            self.settle(); // The rules of now: perhaps it may be read by them.
+            if !self.allows(&file.path) {
+                return;
+            }
+        }
+        let ctx = &self.search.ctx;
+        let Ok(bytes) = super::files::allowed_bytes(&file, ctx, MOST_BYTES, true) else {
+            return;
+        };
+        let Opened { file, path: at } = file;
+        drop(file);
+        let hit = self.search.look(&self.lines, &path, &bytes);
+        // (Long lists don't wait for each other in memory.)
+        let long = hit.lines.len() > 64;
+        self.held.push((at, path, hit));
+        if long || self.held.len() == Self::TOGETHER {
+            self.settle();
+        }
+    }
+
+    fn allows(&mut self, path: &std::path::Path) -> bool {
+        let ctx = &self.search.ctx;
+        let rules = self
+            .rules
+            .get_or_insert_with(|| super::OpenedRules::now(ctx));
+        rules.risk(path, ctx) == super::Risk::None
+    }
+
+    fn open(&mut self, path: &std::path::Path) -> Option<Opened> {
+        #[cfg(target_os = "linux")]
+        if let Some(parent) = path.parent() {
+            if self.folder.as_ref().is_none_or(|f| f.path != parent) {
+                self.folder = Opened::open(parent).ok().filter(|f| f.path == parent);
+            }
+            let beside = |f: &Opened| f.beside(path.to_path_buf());
+            if let Some(file) = self.folder.as_ref().and_then(beside) {
+                return Some(file);
+            }
+        }
+        Opened::open(path).ok()
+    }
+
+    /// Looks up the rules again. If they are others by now, the files read
+    /// since the last time are judged once more; what stays is counted.
+    fn settle(&mut self) {
+        let Search {
+            ctx,
+            max,
+            files_only,
+            hits,
+            ..
+        } = self.search;
+        let now = super::OpenedRules::now(ctx);
+        if self.rules.as_ref() != Some(&now) {
+            self.held
+                .retain(|(at, ..)| now.risk(at, ctx) == super::Risk::None);
+        }
+        self.rules = Some(now);
+        let mut hits = hits.lock();
+        for (_, path, hit) in self.held.drain(..) {
+            hits.read += 1;
+            if hit.count == 0 {
+                continue;
+            }
+            if hits.wants(&path, *max) {
+                hits.add(path, hit, *max, *files_only);
+            } else {
+                hits.count(hit.count);
+            }
+        }
+    }
+}
+
+/// The walk is over.
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        if !self.held.is_empty() {
+            self.settle();
+        }
+    }
+}
+
 pub struct Grep;
 
+#[derive(Default)]
 struct FileHits {
     tag: String,
     lines: Vec<(usize, bool, String)>,
@@ -162,6 +324,8 @@ struct FileHits {
 
 #[derive(Default)]
 struct SearchHits {
+    /// How many files were looked through.
+    read: usize,
     files: usize,
     total: usize,
     retained: usize,
@@ -169,10 +333,21 @@ struct SearchHits {
 }
 
 impl SearchHits {
+    /// A file with hits that would still be shown: it is before the last one
+    /// of those, or there is room for more.
+    fn wants(&self, path: &std::path::Path, max: usize) -> bool {
+        self.retained < max || self.first.last_key_value().is_none_or(|(p, _)| path < p)
+    }
+
+    /// A file of which only the number of hits is told.
+    fn count(&mut self, count: usize) {
+        self.files += 1;
+        self.total += count;
+    }
+
     fn add(&mut self, path: PathBuf, hit: FileHits, max: usize, files_only: bool) {
         let weight = |h: &FileHits| if files_only { 1 } else { h.count.min(max) };
-        self.files += 1;
-        self.total += hit.count;
+        self.count(hit.count);
         self.retained += weight(&hit);
         self.first.insert(path, hit);
         // Keep only the files needed to show the first `max` hits in path
@@ -188,27 +363,48 @@ impl SearchHits {
     }
 }
 
-fn match_snippets(
-    re: &regex::Regex,
-    text: &str,
-    context: usize,
-    max: usize,
-    files_only: bool,
-) -> (usize, Vec<(usize, bool, String)>) {
-    let mut matched = Vec::new();
-    let mut count = 0;
-    for (i, line) in text.lines().enumerate() {
-        if re.is_match(line) {
-            count += 1;
-            if !files_only && matched.len() < max {
-                matched.push(i);
-            }
+/// How many lines match, and the first `max` of them.
+fn matching(lines: &Lines, text: &str, max: usize) -> (usize, Vec<usize>) {
+    let (mut count, mut matched) = (0, Vec::new());
+    lines.each(text, |i| {
+        count += 1;
+        if matched.len() < max {
+            matched.push(i);
         }
+    });
+    (count, matched)
+}
+
+/// Where a line that is too long to be shown is cut: after `most` bytes, but
+/// before a stored value that stands there. A whole one is hidden later, its
+/// beginning would be told.
+fn cut_at(line: &str, most: usize, values: &[String]) -> usize {
+    let mut cut = crate::util::floor_char(line, most);
+    let over_it = |value: &String, cut: usize| {
+        let from = (cut + 1).saturating_sub(value.len());
+        let to = line.len().min(cut + value.len() - 1);
+        let value = value.as_bytes();
+        let mut near = line.as_bytes()[from..to].windows(value.len());
+        Some(from + near.position(|part| part[0] == value[0] && part == value)?)
+    };
+    let values = || values.iter().filter(|v| !v.is_empty());
+    while let Some(before) = values().filter_map(|v| over_it(v, cut)).min() {
+        cut = before;
     }
+    cut
+}
+
+/// These lines with the ones around them: number, whether it matched, text.
+fn snippets(
+    text: &str,
+    matched: &[usize],
+    context: usize,
+    show: impl Fn(&str) -> String,
+) -> Vec<(usize, bool, String)> {
     let mut shown = Vec::new();
     let mut lines = text.lines().enumerate();
     let mut last_end = 0;
-    for &m in &matched {
+    for &m in matched {
         let from = m.saturating_sub(context).max(last_end);
         let to = m + context + 1;
         for (i, line) in lines
@@ -216,15 +412,11 @@ fn match_snippets(
             .skip(from - last_end)
             .take(to.saturating_sub(from))
         {
-            shown.push((
-                i + 1,
-                matched.binary_search(&i).is_ok(),
-                crate::util::truncate(line, 400),
-            ));
+            shown.push((i + 1, matched.binary_search(&i).is_ok(), show(line)));
         }
         last_end = last_end.max(to);
     }
-    (count, shown)
+    shown
 }
 
 impl Tool for Grep {
@@ -274,12 +466,9 @@ impl Tool for Grep {
                 Ok(p) => p.to_string(),
                 Err(e) => return e,
             };
-            let re = match regex::RegexBuilder::new(&pattern)
-                .case_insensitive(opt_bool(&args, "ignore_case").unwrap_or(false))
-                .size_limit(1 << 24)
-                .build()
-            {
-                Ok(r) => r,
+            let ignore_case = opt_bool(&args, "ignore_case").unwrap_or(false);
+            let lines = match Lines::new(&pattern, ignore_case) {
+                Ok(lines) => lines,
                 Err(e) => return ToolOutput::error(format!("Invalid regex: {e}")),
             };
             let root = super::canonical(
@@ -291,80 +480,46 @@ impl Tool for Grep {
             let context = opt_u64(&args, "context").unwrap_or(0).min(10) as usize;
             let files_only = opt_bool(&args, "files_only").unwrap_or(false);
             let max = opt_u64(&args, "max").unwrap_or(200).clamp(1, 2000) as usize;
-            let cancel = ctx.cancel.clone();
             let protected = ctx.host.protected_paths();
-            let read_ctx = ctx.clone();
+            let search = Search {
+                ctx: ctx.clone(),
+                lines,
+                context,
+                files_only,
+                max,
+                hits: Mutex::default(),
+            };
 
             let result = tokio::task::spawn_blocking(move || {
-                let hits: Arc<Mutex<SearchHits>> = Arc::default();
-                let scanned = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 let walk = walker(&root, glob.as_deref(), protected)?;
                 walk.run(|| {
-                    let hits = hits.clone();
-                    let re = re.clone();
-                    let cancel = cancel.clone();
-                    let read_ctx = read_ctx.clone();
-                    let scanned = scanned.clone();
+                    let mut reading = Reading::new(&search);
                     Box::new(move |entry| {
-                        if cancel.is_cancelled() {
+                        if reading.search.ctx.cancel.is_cancelled() {
                             return ignore::WalkState::Quit;
                         }
-                        let Ok(entry) = entry else {
-                            return ignore::WalkState::Continue;
-                        };
-                        if !entry.file_type().is_some_and(|t| t.is_file()) {
-                            return ignore::WalkState::Continue;
-                        }
-                        if entry
-                            .metadata()
-                            .map(|m| m.len() > 8 * 1024 * 1024)
-                            .unwrap_or(true)
+                        if let Ok(entry) = entry
+                            && entry.file_type().is_some_and(|t| t.is_file())
+                            && entry.metadata().is_ok_and(|m| m.len() <= MOST_BYTES)
                         {
-                            return ignore::WalkState::Continue;
+                            reading.file(entry.into_path());
                         }
-                        let Ok(bytes) = super::files::authorized_bytes_sync(
-                            entry.path(),
-                            &read_ctx,
-                            8 * 1024 * 1024,
-                        ) else {
-                            return ignore::WalkState::Continue;
-                        };
-                        scanned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if bytes.iter().take(8192).any(|b| *b == 0) {
-                            return ignore::WalkState::Continue;
-                        }
-                        let text = String::from_utf8_lossy(&bytes);
-                        let (count, shown) = match_snippets(&re, &text, context, max, files_only);
-                        if count == 0 {
-                            return ignore::WalkState::Continue;
-                        }
-                        let hit = FileHits {
-                            tag: if files_only {
-                                String::new()
-                            } else {
-                                file_tag(&text)
-                            },
-                            count,
-                            lines: shown,
-                        };
-                        hits.lock()
-                            .add(entry.path().to_path_buf(), hit, max, files_only);
                         ignore::WalkState::Continue
                     })
                 });
-                let hits = std::mem::take(&mut *hits.lock());
-                Ok::<_, String>((hits, scanned.load(std::sync::atomic::Ordering::Relaxed)))
+                Ok::<_, String>(search.hits.into_inner())
             })
             .await;
 
-            let (hits, scanned) = match result {
-                Ok(Ok(r)) => r,
+            let hits = match result {
+                Ok(Ok(hits)) => hits,
                 Ok(Err(e)) => return ToolOutput::error(e),
                 Err(e) => return ToolOutput::error(format!("search failed: {e}")),
             };
             if hits.files == 0 {
                 return ToolOutput::text(format!(
-                    "No matches for /{pattern}/ ({scanned} files searched)."
+                    "No matches for /{pattern}/ ({} files searched).",
+                    hits.read
                 ));
             }
             let SearchHits {
@@ -553,18 +708,244 @@ mod tests {
 
     #[test]
     fn grep_counts_all_hits_but_bounds_retained_snippets() {
-        let re = regex::Regex::new("match").unwrap();
         let text = "match\nnearby\nmore nearby\n".repeat(100);
-        let (count, lines) = match_snippets(&re, &text, 1, 2, true);
-        assert_eq!(count, 100);
-        assert!(lines.is_empty());
-        let (count, lines) = match_snippets(&re, &text, 1, 2, false);
-        assert_eq!(count, 100);
+        let (count, matched) = matching(&Lines::new("match", false).unwrap(), &text, 2);
+        assert_eq!((count, &matched[..]), (100, &[0, 3][..]));
+        let lines = snippets(&text, &matched, 1, str::to_string);
         assert_eq!(lines.iter().filter(|(_, m, _)| *m).count(), 2);
         assert_eq!(
             lines.iter().map(|(i, _, _)| *i).collect::<Vec<_>>(),
             [1, 2, 3, 4, 5]
         );
+    }
+
+    /// Stored values are hidden in what a search tells, but only whole ones:
+    /// where a long line was cut, the beginning of one could be read.
+    #[tokio::test]
+    async fn a_long_line_is_not_cut_within_a_stored_value() {
+        let value = "violet-marble-anchor-42";
+        let (mut ctx, _data) = crate::engine::test_support::read_ctx(Some(value), true).await;
+        let dir = tempfile::tempdir().unwrap();
+        ctx.cwd = super::super::canonical(dir.path());
+        let line = |n: usize| format!("{}{value} and more, at {n}\n", "é".repeat(n / 2));
+        let text: String = (360..420).map(line).collect();
+        std::fs::write(ctx.cwd.join("a.txt"), text).unwrap();
+        let out = Grep.run(json!({"pattern": "and more"}), &ctx).await;
+        let out = tessera_proto::plain_text(&out.content);
+        assert!(out.starts_with("60 matches in 1 files"), "{out}");
+        assert!(!out.contains("vio"), "{out}");
+    }
+
+    #[test]
+    fn a_line_is_cut_before_every_value_that_stands_there() {
+        let values = ["", "bcd", "defgh", "gh", "xyz"].map(String::from);
+        let line = "abcdefghij";
+        let cuts: Vec<_> = (0..=10).map(|n| cut_at(line, n, &values)).collect();
+        assert_eq!(cuts, [0, 1, 1, 1, 1, 1, 1, 1, 8, 9, 10]);
+        assert_eq!(cut_at("ééxyz", 3, &values), 2);
+        assert_eq!(cut_at("ééxyz", 5, &values), 4);
+    }
+
+    /// Files come in any order; one that will not be shown is only counted.
+    #[test]
+    fn a_file_that_would_not_be_shown_changes_nothing_but_the_count() {
+        let mut x = 11u64;
+        let mut dice = |n: u64| {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (x >> 33) % n
+        };
+        let mut left_out = 0;
+        for _ in 0..200 {
+            let max = 1 + dice(30) as usize;
+            let mut files: Vec<_> = (0..dice(60))
+                .map(|n| (PathBuf::from(format!("f{n:02}")), 1 + dice(9) as usize))
+                .collect();
+            for i in (1..files.len()).rev() {
+                files.swap(i, dice(i as u64 + 1) as usize);
+            }
+            let (mut all, mut some) = (SearchHits::default(), SearchHits::default());
+            for (path, count) in files {
+                let hit = || FileHits {
+                    count,
+                    ..Default::default()
+                };
+                all.add(path.clone(), hit(), max, false);
+                if some.wants(&path, max) {
+                    some.add(path, hit(), max, false);
+                } else {
+                    some.count(count);
+                    left_out += 1;
+                }
+            }
+            let what = |h: &SearchHits| {
+                let shown: Vec<_> = h.first.iter().map(|(p, h)| (p.clone(), h.count)).collect();
+                (h.files, h.total, h.retained, shown)
+            };
+            assert_eq!(what(&all), what(&some));
+        }
+        assert!(left_out > 1000, "{left_out}");
+    }
+
+    #[cfg(unix)]
+    async fn searching(words: &str) -> (Search, tempfile::TempDir, tempfile::TempDir) {
+        let (mut ctx, data) = crate::engine::test_support::read_ctx(None, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        ctx.cwd = std::fs::canonicalize(dir.path()).unwrap();
+        let search = Search {
+            ctx,
+            lines: Lines::new(words, false).unwrap(),
+            context: 0,
+            files_only: false,
+            max: 200,
+            hits: Mutex::default(),
+        };
+        (search, dir, data)
+    }
+
+    /// `edit`, `write`, git and many editors save by putting a new file in the
+    /// place of the old one. A search held files open until it had sixteen or
+    /// the walk was over, and left out such a one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_that_is_saved_during_a_search_is_found() {
+        let (search, _dir, _data) = searching("words").await;
+        let (path, new) = (search.ctx.cwd.join("a.txt"), search.ctx.cwd.join("a.new"));
+        std::fs::write(&path, "its words").unwrap();
+        std::fs::write(&new, "its words, and more").unwrap();
+        let mut reading = Reading::new(&search);
+        reading.file(path.clone());
+        std::fs::rename(&new, &path).unwrap();
+        drop(reading);
+        let hits = search.hits.into_inner();
+        assert_eq!((hits.read, hits.total), (1, 1));
+    }
+
+    /// What a file holds is told of only by rules that were looked up after it
+    /// was opened. Here the folder with the files attached to chats becomes a
+    /// link to the project: its files are other chats' then.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_is_told_by_rules_older_than_the_opening_of_the_file() {
+        let (search, _dir, _data) = searching("words").await;
+        let path = search.ctx.cwd.join("a");
+        std::fs::write(&path, "words").unwrap();
+        let mut reading = Reading::new(&search);
+        reading.file(path);
+        std::os::unix::fs::symlink(&search.ctx.cwd, search.ctx.host.uploads_dir()).unwrap();
+        assert_eq!(reading.held.len(), 1);
+        drop(reading);
+        assert_eq!(search.hits.into_inner().read, 0);
+    }
+
+    /// And only by such it is refused: here that link is gone again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_is_refused_by_rules_older_than_the_opening_of_the_file() {
+        let (search, _dir, _data) = searching("words").await;
+        let (cwd, link) = (&search.ctx.cwd, search.ctx.host.uploads_dir());
+        let (a, b) = (cwd.join("a"), cwd.join("b"));
+        std::fs::write(&a, "words").unwrap();
+        std::fs::write(&b, "words").unwrap();
+        std::os::unix::fs::symlink(cwd, &link).unwrap();
+        let mut reading = Reading::new(&search);
+        reading.file(a);
+        assert_eq!(reading.held.len(), 0);
+        std::fs::remove_file(&link).unwrap();
+        reading.file(b.clone());
+        drop(reading);
+        let hits = search.hits.into_inner();
+        assert_eq!(hits.first.into_keys().collect::<Vec<_>>(), [b]);
+    }
+
+    #[tokio::test]
+    async fn a_file_too_large_to_be_searched_is_not_opened() {
+        let (mut ctx, _data) = crate::engine::test_support::read_ctx(None, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        ctx.cwd = super::super::canonical(dir.path());
+        let (large, small) = (ctx.cwd.join("large"), ctx.cwd.join("small"));
+        let file = std::fs::File::create(&large).unwrap();
+        file.set_len(MOST_BYTES + 1).unwrap();
+        std::fs::write(&small, "words").unwrap();
+        let opened = |path: &PathBuf| crate::platform::counted::since("opened", path);
+        assert_eq!((opened(&large), opened(&small)), (0, 0));
+        let out = Grep.run(json!({"pattern": "words"}), &ctx).await;
+        let out = tessera_proto::plain_text(&out.content);
+        assert!(out.starts_with("1 matches in 1 files"), "{out}");
+        assert_eq!((opened(&large), opened(&small)), (0, 1));
+    }
+
+    /// Many lines aren't held back sixteen times.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_with_many_hits_does_not_wait_for_others() {
+        let (search, _dir, _data) = searching("words").await;
+        let (few, many) = (search.ctx.cwd.join("few"), search.ctx.cwd.join("many"));
+        std::fs::write(&few, "words\n").unwrap();
+        std::fs::write(&many, "words\n".repeat(65)).unwrap();
+        let mut reading = Reading::new(&search);
+        reading.file(few);
+        assert_eq!(reading.held.len(), 1);
+        reading.file(many);
+        assert_eq!(reading.held.len(), 0);
+        assert_eq!(search.hits.lock().total, 66);
+    }
+
+    /// `settings.toml` holds the word at every moment, and is written anew
+    /// every 20 ms while searches with a `glob` go through 10,000 folders.
+    #[ignore = "by hand: it takes a while, and counts on time"]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_written_anew_during_a_search_is_found() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        // As other programs do it: Rust's own `rename` asks Windows for a
+        // gentler way that many don't use.
+        let put = |new: &std::path::Path, place: &std::path::Path| {
+            if cfg!(windows) {
+                let mut moving = std::process::Command::new("cmd");
+                moving.args(["/d", "/c", "move", "/y"]).args([new, place]);
+                return moving.output().is_ok_and(|out| out.status.success());
+            }
+            std::fs::rename(new, place).is_ok()
+        };
+        let (mut ctx, _data) = crate::engine::test_support::read_ctx(None, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = super::super::canonical(dir.path());
+        ctx.cwd = root.clone();
+        for n in 0..10_000 {
+            let folder = root.join(format!("{}/part {}/folder {n}", n % 2, n % 80));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("other.txt"), "text\n").unwrap();
+        }
+        let (place, new) = (root.join("settings.toml"), root.join("settings.new"));
+        std::fs::write(&place, "needle\n").unwrap();
+        let done = AtomicBool::new(false);
+        let (moved, refused) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let (mut found, began) = (0, Instant::now());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    if std::fs::write(&new, "needle\n").is_ok() {
+                        let count = if put(&new, &place) { &moved } else { &refused };
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            });
+            for _ in 0..50 {
+                let args = json!({"pattern": "needle", "glob": "*.toml"});
+                let out = tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(Grep.run(args, &ctx))
+                });
+                let out = tessera_proto::plain_text(&out.content);
+                found += usize::from(!out.starts_with("No matches"));
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        let (moved, refused) = (moved.into_inner(), refused.into_inner());
+        let each = began.elapsed() / 50;
+        println!("found in {found} of 50, {each:?} each; {moved} moves, {refused} refused");
+        // (It can be met in the moment it is read.)
+        assert!(found >= 40 && refused <= 2);
     }
 
     fn walk(root: &std::path::Path, protected: super::super::Protected) -> Vec<PathBuf> {

@@ -103,5 +103,43 @@ run(async () => {
     check(await q.eval(`/Pair again/.test(document.querySelector('.signed-out')?.innerText ?? '')`), `${label}: then it says so and offers to pair again`);
     await q.close();
   }
+
+  // ── the server doesn't answer at all ────────────────────────────────────────────────────────────
+  // Many browsers never ask again for a file they once couldn't get: the rest waits until something answers.
+  await mock('/__mock/reset');
+  const p = await device();
+  await p.viewport(1440, 900);
+  await signIn(p, 'Part later');
+  await p.send('Network.setCacheDisabled', { cacheDisabled: true });
+  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__line = false; window.__looks = 0; { const get = fetch; window.fetch = (...a) => { __looks += a[0] === location.href; return __line ? get(...a) : Promise.reject(new TypeError('Failed to fetch')); }; }` });
+  const part = await hold(p, 'ConnectionDetails.tsx');
+  await away(90000);
+  await p.eval('window.__closed = true');
+  await p.reload(300);
+  await p.waitFor(`!window.__closed && document.querySelector('${screen} .btn-primary')`, 15000);
+  await p.waitFor('__looks > 2', 20000).catch(() => {});
+  let now = await reads(p);
+  const looks = await p.eval('__looks');
+  check(looks > 2 && part.held.length === 0 && now?.title === "Can't reach your server" && now.buttons.join() === 'Retry now', "nothing answers: it is looked for with each attempt, the rest isn't asked for, and the short line stands", { now, looks, held: part.held.length });
+  await p.eval('window.__line = true');
+  for (let i = 0; i < 80 && !part.held.length; i++) await sleep(250);
+  await sleep(1500);
+  check(part.held.length === 1, 'once something does it is, a single time', part.held.length);
+  await part.go();
+  await p.waitFor(`document.querySelector('${screen}').innerText.includes('Check that the server is running')`, 8000).catch(() => {});
+  now = await reads(p);
+  check(now?.title === "Can't reach your server" && now.buttons.join() === 'Retry now' && await p.eval(`document.querySelector('${screen}').innerText.includes('Check that the server is running')`), 'then it says what to look for', now);
+  // A refusal is an answer: there is a line to the server.
+  await p.send('Fetch.disable');
+  await p.eval('window.__closed = true');
+  await p.reload(300);
+  await p.waitFor(`!window.__closed && document.querySelector('${screen} .btn-primary')`, 15000);
+  await wrong(p, 'This device was removed. Pair again.');
+  await p.waitFor(`document.querySelector('${screen} h1')?.textContent === 'This device needs to pair again'`, 8000).catch(() => {});
+  now = await reads(p);
+  check(now?.buttons.join() === 'Pair again', 'a server that refuses this device: what to do is there without a look', now);
+  await back();
+  check(!p.errors.length, 'no page errors', p.errors);
+  await p.close();
   finish();
 });

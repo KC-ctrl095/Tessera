@@ -213,6 +213,8 @@ impl ServerDef {
     /// typescript-language-server without TypeScript (global `tsserver`, or
     /// `node_modules/typescript` in `dir` or above).
     pub fn binary_for(&self, dir: &Path) -> Option<PathBuf> {
+        #[cfg(test)]
+        crate::platform::counted::note_here("a program");
         let bin = which(self.command.first()?)?;
         if self.name == "rust-analyzer" && !rustup_component_ok(&bin) {
             return None;
@@ -228,9 +230,24 @@ impl ServerDef {
         Some(bin)
     }
 
+    /// Installed, and `cwd` looks like a project for it. What takes fewer looks
+    /// comes first: most servers aren't installed. But Windows looks for a
+    /// program under some eleven names in each folder of `PATH`, and in WSL
+    /// Windows' folders stand there, where each look is slow.
+    pub fn is_for(&self, cwd: &Path) -> bool {
+        if cfg!(windows) || std::env::var_os("WSL_DISTRO_NAME").is_some() {
+            return self.matches_project(cwd) && self.binary_for(cwd).is_some();
+        }
+        !is_too_broad(cwd, dirs::home_dir().as_deref())
+            && self.binary_for(cwd).is_some()
+            && self.matches_project(cwd)
+    }
+
     /// Whether `cwd` looks like a project for this server: a marker in it or
     /// above it, a marker one level below, or a matching file in it.
     pub fn matches_project(&self, cwd: &Path) -> bool {
+        #[cfg(test)]
+        crate::platform::counted::note("a project", cwd);
         let home = dirs::home_dir();
         // The home directory (or `/`) isn't a project, whatever is below it.
         if is_too_broad(cwd, home.as_deref()) {

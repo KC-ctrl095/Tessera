@@ -84,6 +84,8 @@ fn apply(window: &WebviewWindow, on: bool) -> Result<(), String> {
     } else {
         tauri::window::Color(11, 11, 12, 255)
     };
+    #[cfg(target_os = "linux")]
+    crate::linux_window::see_through(on);
     window
         .set_background_color(Some(color))
         .map_err(|e| e.to_string())
@@ -131,6 +133,16 @@ pub fn window_effects(
 ) -> Result<WindowEffects, String> {
     from_the_app(&webview)?;
     Ok(info(&state))
+}
+
+/// The page's theme, for what shows where the page isn't yet while the window grows. (Elsewhere the system draws that.)
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+#[tauri::command]
+pub fn page_ground(webview: Webview, light: bool) -> Result<(), String> {
+    from_the_app(&webview)?;
+    #[cfg(target_os = "linux")]
+    crate::linux_window::set_ground(light);
+    Ok(())
 }
 
 #[tauri::command]

@@ -11,8 +11,23 @@ run(async () => {
     q.input('again');await wait();const once=errors===1;
     reject=false;q.input('abc');q.input('def');await wait();const ordered=sent.slice(-2).join('')==='abcdef';
     reject=true;q.input('after recovery');await wait();const reset=errors===2;
+    // Twelve letters while the first is on its way to a server far away: two messages, not twelve one after the other.
+    const far=[],answers=[];const slow=new m.TerminalInputQueue(data=>{far.push(data);return new Promise(r=>answers.push(r));},()=>errors++,()=>true);
+    const answer=async()=>{answers.shift()();await wait();};
+    for(const k of 'abcdefghijkl')slow.input(k);await wait();await answer();const together=far.join('|')==='a|bcdefghijkl';await answer();
+    // What leaves for these keys, all pressed before the first is answered.
+    const leaves=async keys=>{far.length=0;for(const k of keys)slow.input(k);await wait();while(answers.length)await answer();return JSON.stringify(far);};
+    // Any key but letters is one of its own. Escape with the next one would be Alt and that letter…
+    const escape=await leaves(['i','x','\\x1b','\\x1b','j','\\x1b[A','k'])===JSON.stringify(['i','x','\\x1b','\\x1b','j','\\x1b[A','k']);
+    // …a password would arrive before the program Enter started hides it, and tmux takes what comes at once for a paste.
+    const password=await leaves([...'su\\rabc\\r\\r'])===JSON.stringify(['s','u','\\r','abc','\\r','\\r']);
+    const tmux=await leaves([...'ls \\x02c'])===JSON.stringify(['l','s ','\\x02','c']);
+    // Held down, a key goes with itself, so it doesn't pile up either.
+    const held=await leaves(['a',...Array(9).fill('\\x7f'),...Array(9).fill('\\x1b[B'),'\\x1b[A'])===JSON.stringify(['a','\\x7f'.repeat(9),'\\x1b[B'.repeat(9),'\\x1b[A']);
+    // A long paste and what is typed behind it: pieces as large as before.
+    far.length=0;slow.input('z'.repeat(20000));slow.input('!');await wait();while(answers.length)await answer();const long=far.map(x=>x.length).join()==='16384,3617'&&far[1].endsWith('z!');
     alive=false;const before=sent.length;q.input('disposed');await wait();
-    return {stopped,once,ordered,reset,disposed:sent.length===before};
+    return {stopped,once,ordered,reset,together,escape,password,tmux,held,long,disposed:sent.length===before};
   })`);
   for(const key of Object.keys(unit))check(unit[key],`input queue: ${key}`);
   await probe.rpc('set_terminal_settings',{settings:{access:'sandboxed',idle_minutes:60}});

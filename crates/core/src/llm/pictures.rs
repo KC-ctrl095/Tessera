@@ -1,7 +1,7 @@
 use sha2::{Digest, Sha256};
 use tessera_proto::{ContentPart, FactSource, ModelInfo, Picture};
 
-use super::Msg;
+use super::{Msg, Said};
 
 pub(crate) const REJECTED: &str = "[Picture omitted after the model provider rejected it.]";
 
@@ -31,16 +31,21 @@ pub(crate) fn replace(parts: &mut [ContentPart], text: &str) -> bool {
 }
 
 pub(crate) fn parts(message: &Msg) -> Option<&[ContentPart]> {
-    match message {
-        Msg::User(parts) | Msg::ToolResult { content: parts, .. } => Some(parts),
-        Msg::Assistant(_) => None,
+    match message.said() {
+        Said::User(parts) | Said::ToolResult { content: parts, .. } => Some(parts),
+        Said::Assistant(_) => None,
     }
 }
 
+/// For changing the pictures of a message. `None`: it has none.
 pub(crate) fn parts_mut(message: &mut Msg) -> Option<&mut [ContentPart]> {
-    match message {
+    let picture = |p: &ContentPart| matches!(p, ContentPart::Image { .. });
+    if !parts(message)?.iter().any(picture) {
+        return None;
+    }
+    match message.own() {
         Msg::User(parts) | Msg::ToolResult { content: parts, .. } => Some(parts),
-        Msg::Assistant(_) => None,
+        _ => None,
     }
 }
 
@@ -51,7 +56,7 @@ pub(crate) fn id(part: &ContentPart) -> Option<String> {
     }
 }
 
-pub(crate) fn digest(data: &Picture) -> Option<[u8; 32]> {
+fn digest(data: &Picture) -> Option<[u8; 32]> {
     data.digest(|text| Sha256::digest(text).into()).ok()
 }
 

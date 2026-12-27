@@ -88,7 +88,9 @@ async fn old_chats_helpers_and_duties_keep_the_profile_until_the_owner_says_othe
             .clone()
     }
     assert_eq!(notice(&engine).await, true);
-    let new = engine.0.save_bot(bot("wren", false, true)).unwrap();
+    let mut wren = bot("wren", false, true);
+    wren.id.clear();
+    let new = engine.0.save_bot(wren).unwrap();
     assert_eq!(new.knows_personal, Some(false));
     let check = |me: &Inner, sorted: bool, finch: bool| {
         assert_eq!(me.memory.state().pending_sort, Some(u32::from(!sorted)));
@@ -335,7 +337,8 @@ async fn native_tools_and_context_measurement() {
             t.parameters = json!({"type":"object", "properties": {
                 "action": {"type":"string", "enum":["list", "output", "wait", "kill"]},
                 "id": {"type":"string"}, "timeout": {"type":"integer"}
-            }, "required":["action"]});
+            }, "required":["action"]})
+            .into();
         } else if t.name == "task" {
             t.description =
                 "Ledger. Lists replace; add_* appends; remove archives decisions/artifacts/notes. \
@@ -397,7 +400,7 @@ async fn native_tools_and_context_measurement() {
                 "prompt":{"type":"string", "description":"Self-contained instructions for each run."},
                 "enabled":{"type":"boolean"},
                 "unattended":{"type":"boolean", "description":"Run without approval prompts (auto permission, if this session has it). Default true."}
-            }, "required":["action"]});
+            }, "required":["action"]}).into();
         } else if t.name == "settings" {
             t.description = "Tessera's own settings: `get`, or `set` a `key` (e.g. memory.enabled, models.fast) to a JSON `value` (null resets), after the user approves. Security, providers and credentials are the user's.".into();
         } else if t.name == "browser" {
@@ -615,7 +618,6 @@ async fn native_non_main_direct_mcp_never_creates_helpers() {
             };
             assert!(tools.iter().any(|t| t.name == name));
             turn.bridge = Some(Bridge {
-                tools,
                 done: Default::default(),
                 cancel: CancellationToken::new(),
                 pending: Default::default(),
@@ -680,7 +682,7 @@ fn kept_actor(t: &mut Turn) -> &mut Value {
     &mut Arc::make_mut(t.policy_hooks.get_mut("main-call").unwrap()).actor
 }
 
-fn test_turn(engine: &Engine, rt: &Rt) -> Turn {
+fn test_turn(rt: &Rt) -> Turn {
     let st = rt.st.lock();
     let mut t = Turn::new(
         st.info.id.clone(),
@@ -690,7 +692,6 @@ fn test_turn(engine: &Engine, rt: &Rt) -> Turn {
         None,
     );
     t.bridge = Some(Bridge {
-        tools: engine.0.claude_bridge_tools(&st),
         done: Default::default(),
         cancel: CancellationToken::new(),
         pending: Default::default(),
@@ -825,7 +826,7 @@ async fn native_delegation_requires_exact_main_admission_not_an_open_card() {
     configure_delegation_destination(&engine, &rt).await;
     let good =
         json!({"action":"create","schedule":"@every 1h","prompt":"No inference; fixture only"});
-    let mut t = test_turn(&engine, &rt);
+    let mut t = test_turn(&rt);
     t.open.push(("main-call".into(), "schedule".into()));
     admit_main(&engine, &rt, &mut t, "schedule", &good).await;
     let result = direct_call(
@@ -915,7 +916,7 @@ async fn native_delegation_requires_exact_main_admission_not_an_open_card() {
             "replay",
             "closed-reply",
         ] {
-            let mut t = test_turn(&engine, &rt);
+            let mut t = test_turn(&rt);
             t.open.push(("main-call".into(), name.into()));
             let mut sent = args.clone();
             let mut id = json!("main-call");
@@ -1084,7 +1085,7 @@ async fn native_schedule_actions_are_exact_for_every_caller_and_dispatch() {
                 .is_error
         );
         for main in [false, true] {
-            let mut t = test_turn(&engine, &rt);
+            let mut t = test_turn(&rt);
             if main {
                 t.open.push(("main-call".into(), "schedule".into()));
             }
@@ -1174,7 +1175,7 @@ async fn native_consumed_delegation_hook_and_mcp_replays_never_rearm() {
             started: Arc::new(tokio::sync::Notify::new()),
             release: None,
         }));
-        let mut t = test_turn(&engine, &rt);
+        let mut t = test_turn(&rt);
         t.open.push(("main-call".into(), name.into()));
         admit_main(&engine, &rt, &mut t, name, &args).await;
         let first = direct_call(&engine, &rt, &mut t, name, args.clone(), json!("main-call")).await;
@@ -1222,7 +1223,7 @@ async fn native_concurrent_late_gate_answer_cannot_rearm_in_flight_or_consumed_c
         started: started.clone(),
         release: Some(release.clone()),
     }));
-    let mut t = test_turn(&engine, &rt);
+    let mut t = test_turn(&rt);
     t.open.push(("main-call".into(), "schedule".into()));
     admit_main(&engine, &rt, &mut t, "schedule", &args).await;
     let late_admission = MainAdmission {
@@ -1316,7 +1317,7 @@ async fn native_production_null_hook_provenance_rejects_explicit_conflicts() {
         json!({"cwd":{}}),
         json!({"mcp_server":42}),
     ] {
-        let mut t = test_turn(&engine, &rt);
+        let mut t = test_turn(&rt);
         t.open.push(("main-call".into(), "schedule".into()));
         admit_main(&engine, &rt, &mut t, "schedule", &args).await;
         assert_eq!(t.policy_hooks["main-call"].actor["agent_id"], Value::Null);
@@ -1370,7 +1371,7 @@ async fn native_production_null_hook_provenance_rejects_explicit_conflicts() {
 #[tokio::test]
 async fn native_explicit_cli_helper_resume_is_refused_by_policy_hook() {
     let (engine, _dir, rt) = super::super::test_support::engine().await;
-    let mut t = test_turn(&engine, &rt);
+    let mut t = test_turn(&rt);
     let before = state_snapshot(&engine);
     let (tx, mut rx) = mpsc::unbounded_channel();
     engine.0.claude_hook(&rt, &mut t, "resume".into(), &json!({
@@ -1392,7 +1393,7 @@ async fn native_explicit_cli_helper_resume_is_refused_by_policy_hook() {
 async fn native_failed_delegation_dispatch_also_consumes_admission() {
     let (engine, _dir, rt) = super::super::test_support::engine().await;
     let args = json!({"action":"create","schedule":"@every 1h","prompt":"fixture"});
-    let mut t = test_turn(&engine, &rt);
+    let mut t = test_turn(&rt);
     t.open.push(("main-call".into(), "schedule".into()));
     admit_main(&engine, &rt, &mut t, "schedule", &args).await;
     let before = state_snapshot(&engine);
@@ -1443,4 +1444,91 @@ async fn an_extra_field_is_not_what_claudes_own_edit_is_measured_by() {
         input["patch"] = json!(patch);
         assert_eq!(asks(&input), alone, "{tool}");
     }
+}
+
+/// What a tool does and takes is written down only for who asks for the list
+/// of them. This one counts how often that is.
+struct WrittenDown(Arc<std::sync::atomic::AtomicUsize>);
+
+impl crate::tools::Tool for WrittenDown {
+    fn name(&self) -> &'static str {
+        "mcp__fixture__look"
+    }
+    fn description(&self) -> String {
+        "Look at a fixture.".into()
+    }
+    fn schema(&self) -> Value {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        json!({"type":"object"})
+    }
+    fn kind(&self) -> crate::tools::ToolKind {
+        crate::tools::ToolKind::Read
+    }
+    fn run<'a>(&'a self, _: Value, _: &'a ToolCtx) -> futures::future::BoxFuture<'a, ToolOutput> {
+        Box::pin(async { ToolOutput::text("looked") })
+    }
+}
+
+#[tokio::test]
+async fn a_call_is_checked_and_runs_without_writing_down_every_tool() {
+    let (engine, _dir, rt) = super::super::test_support::engine().await;
+    let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let probe = Arc::new(WrittenDown(written.clone()));
+    engine.0.registry.write().add(probe);
+    rt.st.lock().info.model.provider = cc::PROVIDER.into();
+    for name in ["mcp__fixture__look", "docs"] {
+        let mut t = test_turn(&rt);
+        t.open.push(("main-call".into(), name.into()));
+        let hook = policy_hook(&engine, &rt, &mut t, name, &json!({})).await;
+        assert!(!hook.contains("\"deny\""), "{hook}");
+        let out = direct_call(&engine, &rt, &mut t, name, json!({}), json!("main-call")).await;
+        assert_eq!(out["isError"], false, "{name}: {out}");
+    }
+    assert_eq!(written.load(std::sync::atomic::Ordering::SeqCst), 0);
+    engine.0.claude_bridge_tools(&rt.st.lock());
+    assert_eq!(written.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// Whatever a chat is and may do, the names a call is checked against are
+/// those of the tools it is offered, in the same order.
+#[tokio::test]
+async fn the_names_a_call_is_checked_against_are_those_of_the_tools() {
+    let (engine, _dir, rt) = super::super::test_support::engine().await;
+    configure_delegation_destination(&engine, &rt).await;
+    let me = &engine.0;
+    let probe = WrittenDown(Default::default());
+    me.registry.write().add(Arc::new(probe));
+    let bot = me.bots.read()[0].id.clone();
+    let names = |tools: Vec<ToolSpec>| tools.into_iter().map(|t| t.name).collect::<Vec<_>>();
+    let mut seen = std::collections::HashSet::new();
+    let mut st = rt.st.lock();
+    let native = st.info.model.provider.clone();
+    for n in 0..1 << 8 {
+        let on = |bit: usize| n & (1 << bit) != 0;
+        st.info.model.provider = if on(0) { cc::PROVIDER } else { &native }.into();
+        st.info.permission = match on(1) {
+            true => PermissionMode::ReadOnly,
+            false => PermissionMode::Auto,
+        };
+        st.info.lean = on(2);
+        st.info.private = on(3);
+        st.info.subagents = on(4);
+        st.info.bot_id = on(5).then(|| bot.clone());
+        st.depth = u8::from(on(6));
+        st.tools_only = on(7).then(|| vec!["read", "memory", "mcp__fixture__look", "bash"]);
+        for over in [false, true] {
+            st.no_tool_calls = over;
+            let can = me.claude_capabilities(&st);
+            let all = if over {
+                Vec::new()
+            } else {
+                names(me.base_tool_specs(&st))
+            };
+            assert_eq!(can, all, "{n}");
+            let offered = names(me.claude_bridge_tools(&st));
+            assert_eq!(me.claude_bridge_names(&st, &can), offered, "{n}");
+            seen.insert((can, offered));
+        }
+    }
+    assert!(seen.len() > 12, "{}", seen.len());
 }

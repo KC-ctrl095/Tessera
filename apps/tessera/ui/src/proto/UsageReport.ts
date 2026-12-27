@@ -29,4 +29,10 @@ unpriced: Array<string>,
  * Providers billed by a flat-fee plan, with what their requests in
  * the period would have cost at API prices.
  */
-subscriptions: Array<SubscriptionInfo>, };
+subscriptions: Array<SubscriptionInfo>,
+/**
+ * When the first request of all was recorded: a device that wants
+ * the whole history asks for it in parts, back to here. Absent:
+ * there is none, or an older server.
+ */
+first?: number, };

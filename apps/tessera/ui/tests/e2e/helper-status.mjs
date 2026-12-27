@@ -9,8 +9,7 @@ export async function helperStatusChecks(p) {
     const base = Object.values(store.state.sessions).find(s => s.info.kind === 'chat');
     const id = 'synthetic-status-child', pid = 'synthetic-status-parent';
     const ref = { sessionId: id, name: 'Status fixture', background: true };
-    const solidURL = performance.getEntriesByType('resource').find(e => new URL(e.name).pathname.endsWith('/solid-js.js'))?.name;
-    const { createRoot, createMemo } = await import(solidURL);
+    const { createRoot, createMemo } = await __lib('solid-js');
     return createRoot(dispose => {
       const rows = [], assert = (label, got, want) => rows.push([label, got, want]);
       let reads = 0;

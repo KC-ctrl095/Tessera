@@ -14,9 +14,9 @@ import { isDesktopApp, native } from "../../lib/native";
 import { metered } from "../../lib/networkCost";
 import { onDemand } from "../../lib/onDemand";
 import { openViewer } from "../../lib/viewer";
-import { unread, watchNear } from "../../lib/visualFrame";
+import { fromMiddle, unread, watchNear } from "../../lib/visualFrame";
 import { openFileMenu } from "../files/fileMenu";
-import { Icon } from "../icons";
+import { Icon, Tessellate } from "../icons";
 import { longPress, type Anchor } from "../primitives";
 import { Ring, Scrub, Sign, alone, faster, release, seeker } from "./MediaControls";
 import { MediaLine, SaveButton } from "./MediaLine";
@@ -108,7 +108,7 @@ export function SharedMedia(props: { file: SharedFile; kind: MediaKind; private?
     });
     else {
       late = setTimeout(() => { late = undefined; setCome(latest); }, SOON_MS);
-      got = take(f(), { rank: asked() ? 2 : 1, max: MOST, progress: (p) => { latest = p; if (!late) setCome(p); } });
+      got = take(f(), { rank: asked() ? 2 : 1, max: MOST, off: () => fromMiddle(box), progress: (p) => { latest = p; if (!late) setCome(p); } });
       urge = got.urge;
       got.blob.then((b) => {
         if (gone) return;
@@ -187,7 +187,8 @@ export function SharedMedia(props: { file: SharedFile; kind: MediaKind; private?
               }}</Show>
             }>
               <Show when={url()} fallback={<>
-                <Show when={waits() || asked()}>
+                {/* (The sign of a photo of one's own, ToldImage.tsx. Without a line the words under it say so.) */}
+                <Show when={waits() || asked()} fallback={<Show when={wanted() && !come()?.waiting}><span class="vp-wait"><Tessellate size={9} label="Loading" /></span></Show>}>
                   <button type="button" class="vp-big" aria-label={`Show ${f().name}`} onClick={() => want(!asked())}><Show when={asked()} fallback={<Icon name="image" size={26} />}><Ring part={part() ?? 0} size={34} /></Show></button>
                 </Show>
                 <Show when={part() !== undefined}><i class="vp-part" style={{ transform: `scaleX(${part()})` }} /></Show>

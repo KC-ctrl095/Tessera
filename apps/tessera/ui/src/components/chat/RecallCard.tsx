@@ -68,14 +68,14 @@ export function openRecallHit(h: RecallHit, here?: string) {
   if (pane) setJumpTarget({ paneId: pane, sessionId: h.session_id, seq: h.seq });
 }
 
-export function RecallCard(props: { view: ToolView; defaultOpen?: boolean; flat?: boolean; session?: SessionState; ts?: number; words?: StepWords; open?: boolean; onOpenChange?: (open: boolean) => void }) {
+export function RecallCard(props: { view: ToolView; flat?: boolean; session?: SessionState; ts?: number; words?: StepWords; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const v = () => props.view;
   const here = () => props.session?.info.id;
   const args = createMemo(() => argsObject(v().args) ?? {});
   const query = () => (typeof args().query === "string" ? (args().query as string) : "");
   const mode = () => (query() ? "search" : typeof args().artifact === "string" ? "artifact" : args().seq != null ? "item" : "search");
   const hits = createMemo(() => (v().result && !v().result!.is_error ? recallHits(v(), here()) : []));
-  const [localOpen, setLocalOpen] = createSignal(!!props.defaultOpen);
+  const [localOpen, setLocalOpen] = createSignal(false);
   const open = () => props.open ?? localOpen();
   const setOpen = (value: boolean) => props.onOpenChange ? props.onOpenChange(value) : setLocalOpen(value);
   const running = () => v().status === "running" || v().status === "preparing" || v().status === "pending";

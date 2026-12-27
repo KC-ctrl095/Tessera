@@ -234,6 +234,31 @@ async fn one_for_a_single_date_comes_then_is_done_and_can_be_set_again() {
 }
 
 #[tokio::test]
+async fn one_that_was_deleted_does_not_come_back_by_saving_it() {
+    let h = harness(vec![], 20_000).await;
+    let e = &h.engine;
+    let job = save(e, water("0 8 * * *")).await.unwrap();
+    let _: Value = call(e, Request::RunJob { id: job.id.clone() }).await;
+    let ran = until(e, &job.id, |j| j.runs == 1 && j.last_end.is_some()).await;
+    let _: Value = call(e, Request::DeleteJob { id: job.id.clone() }).await;
+    // Its form is still open on another device.
+    let late = Request::SaveJob { job: ran.clone() };
+    let late = e.handle(late, None).await.unwrap_err();
+    assert_eq!(late.code, ErrorCode::NotFound);
+    assert_eq!(late.message, "This task was deleted.");
+    assert!(e.store().jobs().unwrap().is_empty());
+    // Made again on purpose it is a new one, which hasn't run yet.
+    let again = Job {
+        id: String::new(),
+        ..ran
+    };
+    let again = save(e, again).await.unwrap();
+    assert!(again.id != job.id && again.enabled && again.runs == 0);
+    assert_eq!((again.last_run, again.last_end), (None, None));
+    assert_eq!((again.last_status, again.last_session), (None, None));
+}
+
+#[tokio::test]
 async fn a_closed_phone_wakes_up_for_the_daily_one_too() {
     let h = harness(vec![], 20_000).await;
     let e = &h.engine;

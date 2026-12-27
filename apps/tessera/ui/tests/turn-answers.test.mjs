@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { completion, live, transcript, turnAnswers } from './fixtures/transcript.mjs';
+import { completion, live, transcript, turnAnswers, woke } from './fixtures/transcript.mjs';
 
 const { answerParts, deriveItems, ItemCache, TranscriptDeriver, turnText, turnAnswerLine } = transcript;
 
@@ -108,6 +108,29 @@ test('after a check that found nothing left the next message starts a turn of it
   }
 });
 
+test('where a chat went on by itself it says why, in words for its person', () => {
+  // (As crates/core/src/tools/bash.rs `wake_result` writes them for the agent.)
+  const job = 'Job job-9m2kx4', last = 'Last output (untrusted):', ran = 'exited with 1 of 40\nnever started again';
+  for (const [text, why, more = ''] of [
+    ['The timer elapsed.', ''],
+    ['The timer for a command that never started elapsed.', ''],
+    ['File appeared: /home/ann/out/done.txt', 'file is there', '/home/ann/out/done.txt'],
+    ["File watch cancelled: its path no longer stays inside this chat's folder.", "file can't be watched any more"],
+    [`${job} is no longer tracked (for example after restart). Its result is unknown.`, "how it ended isn't known"],
+    [`${job} result unknown: the machine did not answer. It is off. ${last} `, "how it ended isn't known"],
+    [`${job} matched its output watch. Matched text (untrusted): step 100`, 'output is there', 'step 100'],
+    [`${job} never started: no such folder. ${last} `, 'command never started'],
+    [`${job} was stopped.`, 'command stopped'],
+    [`${job}: The user stopped this command, not your work: go on, and don't start it again unless they ask for it.`, 'command stopped'],
+    [`${job} stop requested, not confirmed; exited with 0. ${last} `, 'command stopped'],
+    // What a command printed says nothing about how it went.
+    [`${job} exited with 0. ${last} ${ran}`, 'command ended', ran],
+    [`${job} exited with 137. ${last} Killed`, 'command failed', 'Killed'],
+    [`${job} ended without an exit code: killed. ${last} `, 'command failed'],
+    [`${job} exited with 0 before matching its output watch.`, 'command ended'],
+  ]) assert.deepEqual(woke.wokeBy(`[Background wake] ${text}`), [why, more], text);
+});
+
 test('a running turn trades its note for the latest one and opens in the original order', () => {
   const user = { kind: 'user', seq: 1, ts: 1, content: [{ type: 'text', text: 'Go.' }] };
   const say = (seq, text, call) => ({ kind: 'assistant', seq, ts: seq, stop: call ? 'tool_use' : 'stop', content: [
@@ -186,6 +209,26 @@ test('the answer to a message sent while it works stays under that message, whil
   assert.equal(items([...begun, { ...user(4, 'Hm.'), author: 'bot_2' }], true).at(-1).asked, undefined);
   // The first words of a turn that a message began are a note like the others.
   assert.deepEqual(rows(begun, true), ['> Move it.', 'fold']);
+});
+
+test('messages answered together, none of them said into work: what the agent did stands above its answer, as for one', () => {
+  const user = (seq, text) => ({ kind: 'user', seq, ts: seq * 1000, content: [{ type: 'text', text }] });
+  const said = (seq, ...content) => ({ kind: 'assistant', seq, ts: seq * 1000, stop: 'stop', content });
+  const thought = { type: 'thinking', text: 'Both ask the same.' }, text = text => ({ type: 'text', text });
+  const rows = (entries, running) => drawn(entries, running).filter(i => i.k !== 'turn').map(i => i.k === 'user' ? `> ${i.entry.content[0].text}` : i.k === 'text' || i.k === 'narr' ? i.text : i.k);
+  const both = [user(1, 'The peas?'), user(2, 'And the beans?')], answer = said(3, thought, text('In April.'));
+  assert.deepEqual(rows([both[0], answer], false), ['> The peas?', 'fold', 'In April.']);
+  assert.deepEqual(rows([...both, answer], false), ['> The peas?', '> And the beans?', 'fold', 'In April.']);
+  // Held while the agent was at another answer, and begun with right behind that.
+  assert.deepEqual(rows([user(0.1, 'Hello'), said(0.2, thought, text('Hello.')), ...both, answer], false), ['> Hello', 'fold', 'Hello.', '> The peas?', '> And the beans?', 'fold', 'In April.']);
+  // From the start: no place of its own for an answer in between.
+  assert.equal(drawn(both, true).at(-1).asked, undefined);
+  // Sent into the agent's first thought, which leaves nothing in the chat: what answers it stays under it, as with any it was at work for.
+  const into = [both[0], user(9, 'How long will it take?')], goes = { ...said(12, thought, text('An hour.'), { type: 'tool_call', id: 'a', name: 'read', arguments: {} }), stop: 'tool_use' };
+  assert.equal(drawn(into, true).at(-1).asked, true);
+  assert.deepEqual(rows([...into, goes], true), ['> The peas?', '> How long will it take?', 'An hour.', 'fold']);
+  // As soon as somebody can have typed it: its answer would be lost in the work.
+  assert.equal(drawn([both[0], user(2.6, 'How long will it take?')], true).at(-1).asked, true);
 });
 
 test('the time a card waited for the person is not work, when the turn is over and while it runs', () => {

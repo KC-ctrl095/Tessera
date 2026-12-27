@@ -85,7 +85,7 @@ export function DevicesTab(props: { focus?: "this" | "add-machine" }) {
       void refetchMachines();
       void refetchDevices();
       if (isDesktopApp) void refetchLocal();
-    }),
+    }, true),
   );
 
   const [adding, setAdding] = createSignal<"pair" | "machine" | "voice" | null>(props.focus === "add-machine" ? "machine" : null);

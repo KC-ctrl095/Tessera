@@ -68,6 +68,7 @@ impl Inner {
             | Request::SetGoal { session_id, .. }
             | Request::TakeBack { session_id, .. }
             | Request::TryAgain { session_id }
+            | Request::GetReady { session_id }
             | Request::Dequeue { session_id, .. }
             | Request::GetQueuedAttachments { session_id, .. }
             | Request::GetPagePreview { session_id, .. }

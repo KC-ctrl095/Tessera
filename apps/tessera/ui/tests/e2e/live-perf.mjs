@@ -2,9 +2,10 @@
 // work after STEPS (300) steps, opened on a 412 px phone at 4x CPU, then STEP_UPDATES (30) more steps arriving one by
 // one, then 5 s of nothing new. Prints JSON: time to open, rows and elements drawn, per update script/layout/style
 // time and DOM churn, idle cost. Synthetic mock data only.
-//   PERF_OUT=<file.json> sh tests/e2e/run.sh live-perf
+//   PERF_OUT=<file.json> sh tests/e2e/run.sh live-perf          PERF_FLAME=<file.json>: its flame graph (scripts/flame.py)
 import fs from "node:fs";
 import { device, finish, mock, run, signIn, sleep } from "./cdp.mjs";
+import { flame } from "../../dev/flame.mjs";
 
 const STEPS = Number(process.env.STEPS ?? 300);
 const UPDATES = Number(process.env.STEP_UPDATES ?? 30);
@@ -61,6 +62,7 @@ run(async () => {
     window.__churnObs.observe(document.querySelector('.pane.focused .transcript-inner'), { childList: true, subtree: true });
     window.__live.on = true;
   })()`);
+  const stop = process.env.PERF_FLAME && (await flame(p));
   const m0 = await metrics(p);
   for (let i = 0; i < UPDATES; i++) {
     await mock("/__mock/live-wall", { phase: "step" });
@@ -68,6 +70,7 @@ run(async () => {
   }
   await sleep(800);
   const m1 = await metrics(p);
+  if (stop) fs.writeFileSync(process.env.PERF_FLAME, JSON.stringify(await stop({ title: "A turn at work", per: UPDATES, unit: "ms an update" })));
   const live = await p.eval(`(() => { window.__live.on = false; window.__churnObs.disconnect(); return { handler: window.__live.handler, frame: window.__live.frame, long: window.__live.long, churn: window.__churn }; })()`);
   const atEnd = await drawn();
   // Nothing new for 5 s: what the screen costs while the agent works on one step (clocks, indicators).

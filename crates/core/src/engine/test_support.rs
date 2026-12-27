@@ -2,18 +2,24 @@ use super::*;
 
 pub(super) async fn engine() -> (Engine, tempfile::TempDir, Arc<Rt>) {
     let dir = tempfile::tempdir().unwrap();
+    let (engine, rt) = engine_in(dir.path()).await;
+    (engine, dir, rt)
+}
+
+/// The same with everything of its own in `home`.
+pub(super) async fn engine_in(home: &Path) -> (Engine, Arc<Rt>) {
     // This fixture tests explicit Auto actor authority. Choose Off deliberately
     // rather than depending on the test kernel's sandbox capabilities. Sandbox
     // and fallback tests opt back into Auto/Strict themselves.
-    std::fs::write(dir.path().join("config.toml"),
+    std::fs::write(home.join("config.toml"),
         "default_model = \"fixture/model\"\n[security]\nsandbox = \"off\"\n[lsp]\nenabled = false\n[[provider]]\nid = \"fixture\"\nkind = \"openai_chat\"\nbase_url = \"http://127.0.0.1:1/v1\"\ndiscover = false\n[[provider.models]]\nid = \"model\"\n").unwrap();
-    let engine = Engine::open(Paths::at(dir.path()), EngineOptions { scheduler: false })
+    let engine = Engine::open(Paths::at(home), EngineOptions { scheduler: false })
         .await
         .unwrap();
     let rt = engine
         .0
         .create_session(
-            Some(dir.path().display().to_string()),
+            Some(home.display().to_string()),
             None,
             Some("Fixture".into()),
             SessionKind::Chat,
@@ -22,7 +28,15 @@ pub(super) async fn engine() -> (Engine, tempfile::TempDir, Arc<Rt>) {
             None,
         )
         .unwrap();
-    (engine, dir, rt)
+    (engine, rt)
+}
+
+/// For a test that listens to the log. As long as there is one listener,
+/// `tracing` asks only the thread that comes to a line first whether anybody
+/// wants it: another test's says no, for good. With a second one, which hears
+/// nothing, all are asked.
+pub(super) fn second_listener() -> tracing::Dispatch {
+    tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
 }
 
 /// A throwaway read-only tool context. No provider requests or user data.
@@ -48,6 +62,26 @@ pub(crate) async fn read_ctx(saved: Option<&str>, patterns: bool) -> (ToolCtx, t
         depth: 1,
         cleared: None,
         admission: crate::tools::admission::ActionAdmission::denied(),
+    };
+    (ctx, dir)
+}
+
+/// A person's own chat that may write in its folder, `project`, with the
+/// command sandbox on as it is installed.
+pub(crate) async fn sandboxed_ctx(project: &Path) -> (ToolCtx, tempfile::TempDir) {
+    let (engine, dir, rt) = engine().await;
+    engine.0.config.write().security.sandbox = crate::config::SandboxMode::Auto;
+    let ctx = ToolCtx {
+        session_id: rt.st.lock().info.id.clone(),
+        call_id: "fixture-call".into(),
+        seq: 0,
+        cwd: project.to_path_buf(),
+        cancel: CancellationToken::new(),
+        host: Arc::new(Host(engine.0.clone(), false)),
+        progress: Arc::new(|_| {}),
+        depth: 0,
+        cleared: None,
+        admission: Default::default(),
     };
     (ctx, dir)
 }

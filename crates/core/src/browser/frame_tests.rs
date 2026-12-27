@@ -114,9 +114,81 @@ impl Fixture {
     }
 }
 
+/// A picture that looks like no other.
 fn encoded(width: u32, height: u32) -> Value {
-    json!({"sessionId":7,"data":"encoded-fixture",
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    json!({"sessionId":7,"data":format!("encoded-fixture-{n}"),
            "metadata":{"deviceWidth":width,"deviceHeight":height}})
+}
+
+#[tokio::test]
+async fn a_page_that_paints_the_same_again_sends_nothing_and_comes_to_rest() {
+    let mut f = Fixture::new();
+    let at = |mut picture: Value, seconds: f64, y: f64| {
+        picture["metadata"]["timestamp"] = json!(seconds);
+        picture["metadata"]["scrollOffsetY"] = json!(y);
+        picture
+    };
+    let next = |f: &mut Fixture| match f.frames.try_recv() {
+        Ok(Event::BrowserFrame { frame, .. }) => {
+            f.tab.ack(f.viewer.id, frame);
+            true
+        }
+        _ => false,
+    };
+    let picture = encoded(1024, 700);
+    f.tab.on_frame(&f.link, at(picture.clone(), 100.0, 0.0));
+    assert!(next(&mut f));
+    assert_eq!(f.ack_count(), 1);
+    let size = f.command("Page.getLayoutMetrics").await;
+    let rests = f.tab.st.lock().motion.settle_at;
+    for n in 1..=60 {
+        let again = at(picture.clone(), 100.0 + f64::from(n) / 60.0, 0.0);
+        f.tab.on_frame(&f.link, again);
+        assert!(!next(&mut f), "picture {n} was sent again");
+    }
+    assert_eq!(f.ack_count(), 60, "the browser paints on without waiting");
+    assert!(rests.is_some() && f.tab.st.lock().motion.settle_at == rests);
+
+    // What a picture says beside its pixels goes out although they are the
+    // same: how long the page is now,
+    let long =
+        json!({"id": size["id"], "result": {"cssContentSize": {"width": 1024, "height": 4900}}});
+    f.link.cdp.feed(long.to_string().as_bytes());
+    tokio::task::yield_now().await;
+    f.tab.on_frame(&f.link, at(picture.clone(), 102.0, 0.0));
+    assert!(next(&mut f));
+    f.tab.on_frame(&f.link, at(picture.clone(), 102.1, 0.0));
+    assert!(!next(&mut f));
+    // where it is scrolled to,
+    f.tab.on_frame(&f.link, at(picture.clone(), 102.2, 8.0));
+    assert!(next(&mut f));
+    // and that the page had this viewer's input when it was drawn.
+    f.tab.with_state(|st| {
+        let stamp = InputStamp {
+            seq: 5,
+            unix_seconds: 102.3,
+            document: (f.link.generation, st.network_navigation),
+        };
+        let v = st.viewers.get_mut(&f.viewer.id).unwrap();
+        v.input_stamps.push_back(stamp);
+    });
+    f.tab.on_frame(&f.link, at(picture.clone(), 102.4, 8.0));
+    assert!(next(&mut f));
+    f.tab.on_frame(&f.link, at(picture.clone(), 102.5, 8.0));
+    assert!(!next(&mut f));
+
+    // A change is shown at once, and who comes later gets what there is.
+    f.tab.on_frame(&f.link, at(encoded(1024, 700), 102.6, 8.0));
+    assert!(next(&mut f));
+    f.tab.attach(
+        f.viewer.id,
+        Viewport::clamped(1024, 700, 1.0, false),
+        Takes::default(),
+    );
+    f.tab.greet(f.viewer.id);
+    assert!(next(&mut f));
 }
 
 #[tokio::test]

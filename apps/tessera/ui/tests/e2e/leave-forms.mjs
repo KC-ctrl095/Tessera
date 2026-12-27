@@ -1,6 +1,7 @@
 // A form with something unsaved in it never goes without asking, whichever way out and however often: Back, the X,
 // Escape, a press beside it, Cancel, and closing the settings around a half-written login. And a second press where
-// a form, a question or a menu just was presses nothing behind it.
+// a form, a question or a menu just was presses nothing behind it. What was deleted on another device meanwhile doesn't
+// come back by Save.
 import { SHOTS, check, device, finish, fillForm, choose, openMore, mock, run, signIn, sleep, wsClient, written } from "./cdp.mjs";
 
 const ui = (p, js) => p.eval(`__mod('lib/ui.ts').then((m) => { m.${js}; })`);
@@ -141,6 +142,44 @@ run(async () => {
       check(saved.role === "Changed elsewhere" && saved.name === "Written here", `${tag}: and so does a bot`, { name: saved.name, role: saved.role });
       await ui(p, "setBotEditor(null)");
       await sleep(400);
+    }
+
+    // ── a task deleted on the other device while its form is open here: it says so, and is made again only by a press that says that ──
+    for (const behind of [false, true]) {
+      const name = behind ? "Stock list" : "Price labels", how = behind ? "deleted while this device was away" : "deleted on another device";
+      const named = async () => (await other.rpc("list_jobs")).result.filter((j) => j.name === name);
+      let job = (await other.rpc("save_job", { job: { id: "", name, schedule: "0 9 * * *", prompt: "Which labels are missing?", cwd: "/home/user/projects", enabled: true, permission: "ask" } })).result;
+      await other.rpc("run_job", { id: job.id });
+      job = (await named())[0];
+      const listed = `__mod('lib/store.ts').then((s) => s.state.jobs.some((j) => j.id === ${JSON.stringify(job.id)} && j.last_session))`;
+      await p.waitFor(listed, 5000);
+      await p.eval(`__mod('lib/store.ts').then((s) => __mod('lib/ui.ts').then((m) => { m.openJobEditor(s.state.jobs.find((j) => j.id === ${JSON.stringify(job.id)})); }))`);
+      await p.waitFor(`document.querySelector('.job-editor-form')`, 5000);
+      await fillForm(p, "What should it do?", "Which labels are missing, by shelf?");
+      await other.rpc("delete_job", { id: job.id });
+      await p.waitFor(`${listed}.then((there) => !there)`, 5000);
+      if (behind) {
+        await p.eval(`__mod('lib/store.ts').then((s) => { s.setState('jobs', (l) => [...l, ${JSON.stringify(job)}]); })`);
+        await press(p, ".job-editor-view .form-foot button", "Save");
+      }
+      await p.waitFor(`/This task was deleted/.test(document.querySelector('.job-editor-view .form-foot')?.innerText)`, 5000).catch(() => {});
+      await sleep(300);
+      const foot = await p.eval(`(document.querySelector('.job-editor-view .form-foot')?.innerText ?? '').split(/\\n+/).map((x) => x.trim()).filter(Boolean).join(' | ')`);
+      check(foot === "This task was deleted. | Cancel | Save as a new task" && !(await named()).length, `${tag}: a task ${how} says so once, and stays deleted`, [foot, await named()]);
+      check(await written(p, "What should it do?") === "Which labels are missing, by shelf?", `${tag}: and what was written in its form is still there`);
+      for (const look of ["dark", "light"]) { await p.theme(look); await sleep(200); await p.shot(`${SHOTS}/deleted-task-${w}-${look}${behind ? "-behind" : ""}.png`); }
+      await p.theme(theme);
+      if (behind) {
+        await press(p, ".job-editor-view .form-foot button", "Cancel");
+        await press(p, ".dialog-actions button", "Discard changes");
+        check(await gone(p, ".job-editor-view") && !(await named()).length, `${tag}: Cancel leaves it deleted`);
+      } else {
+        await press(p, ".job-editor-view .form-foot button", "Save as a new task");
+        const now = await named();
+        check(await gone(p, ".job-editor-view") && now.length === 1 && now[0].id !== job.id && now[0].prompt === "Which labels are missing, by shelf?" && !now[0].last_run, `${tag}: "Save as a new task" makes one, which hasn't run yet`, now);
+      }
+      await ui(p, "setJobEditor(null)");
+      await sleep(300);
     }
 
     // ── pressed twice ──

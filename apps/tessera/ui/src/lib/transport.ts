@@ -14,10 +14,8 @@
 import type { Request } from "../proto/Request";
 import type { Event } from "../proto/Event";
 import type { ErrorCode } from "../proto/ErrorCode";
-import type { PairResponse } from "../proto/PairResponse";
-import type { PairRequest } from "../proto/PairRequest";
 import type { ServerMessage } from "../proto/ServerMessage";
-import { lsGet, lsSet, uid } from "./util";
+import { lsGet, lsSet } from "./util";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "offline";
 
@@ -163,9 +161,23 @@ const joinUrl = (base: string, path: string) => base.replace(/\/+$/, "") + path;
 
 // ─────────────────────────────────────────────────────────────── Tauri ────
 
+/** The voices that are on (lib/voice/host.ts): they read aloud, listen or talk, whether anybody sees the page or not. */
+export const voices = new Set<unknown>();
+
+/** Tell what was heard at another moment: `heardNow` says that one meanwhile. */
+export const heardThen = (at: number, tell: () => void) => {
+  const now = heardAt;
+  heardAt = at;
+  try { tell(); } finally { heardAt = now; }
+};
+
 type TauriInvoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** What the shell told this page, and from where to ask on. */
 interface News { page: number; after: number; news: [name: string, payload: unknown][] }
+
+let heardAt = 0;
+/** When the news being told now came: a phone's page hears what came while nobody looked in one piece, each with its moment. */
+export const heardNow = () => heardAt || Date.now();
 
 export class TauriTransport implements Backend {
   readonly kind = "tauri" as const;
@@ -187,13 +199,16 @@ export class TauriTransport implements Backend {
       const [core, ev] = await Promise.all([import("@tauri-apps/api/core"), import("@tauri-apps/api/event")]);
       const invoke = core.invoke as TauriInvoke;
       const hear = (name: string, payload: unknown) => {
-        if (name === "tessera://event") this.events.emit(payload as Event);
-        else if (name === "tessera://status") this.status(payload as ConnectionStatus);
+        if (name === "event") this.events.emit(payload as Event);
+        else if (name === "events") {
+          for (const [at, e] of payload as [number, Event][]) { heardAt = at; this.events.emit(e); }
+          heardAt = 0;
+        } else if (name === "status") this.status(payload as ConnectionStatus);
         else this.configs.emit();
       };
-      for (const name of ["tessera://event", "tessera://status", "tessera://servers"]) await ev.listen(name, (e) => hear(name, e.payload));
+      for (const name of ["event", "events", "status", "servers"]) await ev.listen("tessera://" + name, (e) => hear(name, e.payload));
       // Windows and Android tell it that way. The other shells hand it out in batches (src-tauri/src/page_events.rs says why).
-      const news = this.asks ? await invoke<News | null>("page_events", { page: 0, after: 0 }).catch(() => null) : null;
+      const news = this.asks ? await invoke<News | null>("page_events", { page: 0, after: 0, unseen: false }).catch(() => null) : null;
       if (news?.page) void this.read(invoke, news, hear);
       return invoke;
     })();
@@ -201,11 +216,27 @@ export class TauriTransport implements Backend {
   }
 
   private async read(invoke: TauriInvoke, news: News, hear: (name: string, payload: unknown) => void) {
+    // Whether anybody sees the page: hidden it says so, on another workspace it doesn't, but then its pictures stay away.
+    // One that is heard doesn't wait.
+    let drawn = performance.now(), waits = 0, unseen = false;
+    const look = () => {
+      const now = performance.now();
+      if (!waits && (document.hidden || now - drawn > 1000)) {
+        waits = now;
+        requestAnimationFrame(() => {
+          drawn = performance.now();
+          waits = 0;
+          if (unseen) invoke("page_seen").catch(() => {});
+          unseen = false;
+        });
+      }
+      return (unseen = !voices.size && (document.hidden || (waits > 0 && now - waits > 1000)));
+    };
     for (let next: News | null = news; next; ) {
       const { page, after }: News = next;
       try {
-        next = await invoke<News | null>("page_events", { page, after });
-        for (const [name, payload] of next?.news ?? []) hear(name, payload);
+        next = await invoke<News | null>("page_events", { page, after, unseen: look() });
+        for (const [name, payload] of next?.news ?? []) hear(name.slice(10), payload);
       } catch {
         // An answer that was lost comes again: the shell keeps it until it is asked for the next one.
         await new Promise((r) => setTimeout(r, 1000));
@@ -322,6 +353,9 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
 }
 
+/** What only asks. It may follow right behind the login: should the server not let us in, nothing was half done. */
+const ASKS = /^(hello|follow_chats|(negotiate|list|get)_\w+)$/;
+
 export class WsTransport implements Backend {
   readonly kind = "browser" as const;
   readonly sameOrigin: boolean;
@@ -427,49 +461,7 @@ export class WsTransport implements Backend {
   }
 
   async pair(p: PairParams): Promise<SavedServer> {
-    const endpoints = this.sameOrigin ? [location.origin] : p.endpoints;
-    let lastError = "No endpoints given";
-    for (const ep of endpoints) {
-      let res: Response;
-      try {
-        const body: PairRequest = { code: p.code.trim(), device_name: p.deviceName };
-        res = await fetch(joinUrl(ep, "/api/pair"), {
-          method: "POST",
-          headers: { "content-type": "application/json", ...p.headers },
-          body: JSON.stringify(body),
-        });
-      } catch (e) {
-        lastError = `${ep}: ${e instanceof Error ? e.message : "unreachable"}`;
-        continue;
-      }
-      if (!res.ok) {
-        let message = `HTTP ${res.status}`;
-        try {
-          const err = (await res.json()) as { message?: string; error?: { message?: string } | string };
-          message = (typeof err.error === "object" ? err.error?.message : typeof err.error === "string" ? err.error : undefined) ?? err.message ?? message;
-        } catch {
-          /* not JSON */
-        }
-        if (res.status === 401 || res.status === 403 || res.status === 400 || res.status === 429) {
-          throw new RpcError(res.status === 429 ? "busy" : "unauthorized", message);
-        }
-        lastError = `${ep}: ${message}`;
-        continue;
-      }
-      const data = (await res.json()) as PairResponse;
-      const saved: SavedServer = {
-        id: this.sameOrigin ? ORIGIN_SERVER_ID : uid("srv_"),
-        name: p.name.trim() || data.server.name || new URL(ep).host,
-        endpoints,
-        headers: p.headers,
-        token: data.token,
-        deviceName: p.deviceName,
-      };
-      const cfg = await this.getConfig();
-      await this.saveConfig({ ...cfg, servers: [...cfg.servers.filter((s) => s.id !== saved.id), saved], active: saved.id });
-      return saved;
-    }
-    throw new RpcError("transport", `Could not reach the server (${lastError})`);
+    return (await import("./pairHere")).pairPlain(this, p, own);
   }
 
   async switchTo(id: string): Promise<void> {
@@ -683,8 +675,15 @@ export class WsTransport implements Backend {
     else p.resolve(msg.result);
   }
 
-  private waitOpen(server: string): Promise<WebSocket | null> {
-    if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve(this.ws);
+  /** The open socket. Before the server has answered the login (`connecting` with an `epoch`) it is for what only asks. */
+  private line({ method }: Request): WebSocket | null {
+    const ws = this.status.state === "connected" || ASKS.test(method) ? this.ws : null;
+    return ws?.readyState === WebSocket.OPEN ? ws : null;
+  }
+
+  private waitOpen(server: string, request: Request): Promise<WebSocket | null> {
+    const ws = this.line(request);
+    if (ws) return Promise.resolve(ws);
     return new Promise((resolve, reject) => {
       const waiter = { server, done: (opened: boolean) => {
         clearTimeout(timer);
@@ -701,7 +700,7 @@ export class WsTransport implements Backend {
 
   async call<T>(request: Request, signal?: AbortSignal, beforeSend?: () => void): Promise<T> {
     const server = this.status.serverId;
-    const ws = !signal && !beforeSend && server ? await this.waitOpen(server) : this.ws;
+    const ws = !signal && !beforeSend && server ? await this.waitOpen(server, request) : this.line(request);
     beforeSend?.();
     if (signal?.aborted || !ws || ws !== this.ws || server !== this.status.serverId || ws.readyState !== WebSocket.OPEN)
       throw new RpcError("not_sent", "Not connected");
@@ -736,7 +735,7 @@ const LS_WEB = "tessera.web";
 const WEB = "/web";
 
 /** What a browser keeps of its pairing (its key is in IndexedDB, unreadable; see e2e.ts). */
-interface WebPairing {
+export interface WebPairing {
   token: string;
   deviceId: string;
   deviceName: string;
@@ -745,25 +744,16 @@ interface WebPairing {
   name: string;
 }
 
-type E2e = typeof import("./e2e");
+/** Each socket's number (`ConnectionStatus.epoch`). */
+let sockets = 0;
+export type E2e = typeof import("./e2e");
 let e2eModule: Promise<E2e> | undefined;
 const e2e = () => (e2eModule ??= import("./e2e"));
 
-async function postJson<T>(path: string, body: unknown): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(location.origin + WEB + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), cache: "no-store" });
-  } catch {
-    throw new RpcError("transport", "Couldn't reach the server. Check your connection and try again.");
-  }
-  if (res.ok) return (await res.json()) as T;
-  if (res.status === 404) throw new RpcError("unauthorized", `${WEB_OFF} Turn it on in Settings → Connection on one of your devices.`);
-  const err = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-  const message = err?.error?.message ?? `HTTP ${res.status}`;
-  throw new RpcError(res.status === 429 ? "busy" : res.status === 400 ? "bad_request" : "unauthorized", message);
-}
-
 const WEB_OFF = "Web browser access is turned off on this server.";
+/** What `pairHere.ts` needs of this file: if it asked for it by an import, all this would become a file of its own. */
+const own = { joinUrl, RpcError, ORIGIN_SERVER_ID, WEB, WEB_OFF };
+export type Own = typeof own;
 
 /**
  * A browser at `/web/` ("Open Tessera in a web browser"): pairs with a code
@@ -813,26 +803,8 @@ export class WebTransport extends WsTransport {
   }
 
   override async pair(p: PairParams): Promise<SavedServer> {
-    const lib = await e2e();
-    const key = await lib.newDeviceKey();
-    const pake = lib.pairStart(p.code);
-    const started = await postJson<{ pairing: string; pake: string }>("/api/pair/start", { pake: lib.b64(pake.message) });
-    const keys = pake.finish(lib.unb64(started.pake));
-    const hello = { device_name: p.deviceName, device_key: lib.b64(key.publicKey) };
-    const finished = await postJson<{ sealed: string }>("/api/pair/finish", {
-      pairing: started.pairing,
-      sealed: lib.b64(keys.sealToServer(new TextEncoder().encode(JSON.stringify(hello)))),
-    });
-    const grant = JSON.parse(new TextDecoder().decode(keys.openFromServer(lib.unb64(finished.sealed)))) as {
-      token: string;
-      device_id: string;
-      server_key: string;
-      server: { name: string };
-    };
-    await key.keep();
-    lsSet(LS_WEB, { token: grant.token, deviceId: grant.device_id, deviceName: p.deviceName, serverKey: grant.server_key, name: grant.server.name } satisfies WebPairing);
-    const cfg = await this.getConfig();
-    return cfg.servers[0];
+    lsSet(LS_WEB, await (await import("./pairHere")).pairWeb(await e2e(), p, own));
+    return (await this.getConfig()).servers[0];
   }
 
   protected override send(ws: WebSocket, text: string) {
@@ -859,16 +831,19 @@ export class WebTransport extends WsTransport {
   }
 
   /** The handshake, then this browser's login with its proof; connected once the server says yes. */
-  protected override openSocket(gen: number, server: SavedServer, ep: string): Promise<boolean> {
+  protected override async openSocket(gen: number, server: SavedServer, ep: string): Promise<boolean> {
+    const w = this.saved();
+    if (!w) return false;
+    let lib: E2e, ws: WebSocket, hs: ReturnType<E2e["handshake"]>;
+    try {
+      lib = await e2e();
+      hs = lib.handshake(lib.unb64(w.serverKey));
+      // Its first message goes with the address: the answer comes with the open socket. (A key for this one connection, no secret.)
+      ws = new WebSocket(ep.replace(/^http/i, "ws") + WEB + "/api/secure?first=" + encodeURIComponent(lib.b64(hs.message)));
+    } catch {
+      return false;
+    }
     return new Promise((resolve) => {
-      const w = this.saved();
-      if (!w) return resolve(false);
-      let ws: WebSocket;
-      try {
-        ws = new WebSocket(ep.replace(/^http/i, "ws") + WEB + "/api/secure");
-      } catch {
-        return resolve(false);
-      }
       ws.binaryType = "arraybuffer";
       let done = false;
       const finish = (ok: boolean) => {
@@ -876,6 +851,7 @@ export class WebTransport extends WsTransport {
         done = true;
         clearTimeout(timeout);
         if (!ok) {
+          if (this.ws === ws) this.ws = this.channel = null, this.failPending("Connection lost");
           ws.onclose = null;
           ws.onmessage = null;
           try {
@@ -888,25 +864,25 @@ export class WebTransport extends WsTransport {
       };
       const timeout = setTimeout(() => finish(false), 15_000);
       let step: "handshake" | "login" = "handshake";
-      let hs: ReturnType<E2e["handshake"]> | null = null;
       let channel: import("./e2e").Channel | null = null;
-      ws.onopen = async () => {
-        try {
-          hs = (await e2e()).handshake((await e2e()).unb64(w.serverKey));
-          ws.send(hs.message);
-        } catch {
-          finish(false);
-        }
-      };
+      const epoch = ++sockets;
+      // Once more: a server from before that looks for it only here.
+      ws.onopen = () => ws.send(hs.message);
       ws.onmessage = async (ev) => {
         if (!(ev.data instanceof ArrayBuffer)) return finish(false);
         const frame = new Uint8Array(ev.data);
         try {
-          if (step === "handshake" && hs) {
+          if (step === "handshake") {
             step = "login";
             channel = hs.finish(frame);
-            const proof = await (await e2e()).prove(channel.handshakeHash);
-            for (const f of channel.sealer.seal(new TextEncoder().encode(JSON.stringify({ token: w.token, proof })))) ws.send(f);
+            const proof = await lib.prove(channel.handshakeHash), unpacks = lib.unpacks();
+            for (const f of channel.sealer.seal(new TextEncoder().encode(JSON.stringify({ token: w.token, proof, unpacks })))) ws.send(f);
+            channel.opener.unpacks = !!unpacks;
+            if (done || gen !== this.generation) return finish(false);
+            // It is the right server: what the page wants to know goes right behind the login, not a round trip after it.
+            this.ws = ws;
+            this.channel = channel;
+            this.setStatus({ state: "connecting", serverId: server.id, endpoint: ep, error: null, retryAt: null, epoch });
             return;
           }
           if (!channel) return finish(false);
@@ -925,17 +901,25 @@ export class WebTransport extends WsTransport {
           }
           if (gen !== this.generation) return finish(false);
           const ch = channel;
-          this.channel = ch;
-          this.ws = ws;
           this.attempt = 0;
+          /** Unpacking takes a moment. What comes meanwhile waits: everything is heard in the order it was said. */
+          let last: Promise<void> | null = null;
           ws.onmessage = (e) => {
             if (!(e.data instanceof ArrayBuffer)) return;
+            // Tampered with or out of order: start again.
+            const wrong = () => ws.close();
             try {
               const m = ch.opener.open(new Uint8Array(e.data));
-              if (m) this.onMessage(new TextDecoder().decode(m));
+              if (!m) return;
+              const text = ch.opener.packed ? lib.unpack(m) : new TextDecoder().decode(m);
+              if (typeof text === "string" && !last) return this.onMessage(text);
+              const mine = Promise.all([text, last]).then(([said]) => {
+                if (last === mine) last = null;
+                if (this.ws === ws) this.onMessage(said);
+              }).catch(wrong);
+              last = mine;
             } catch {
-              // Tampered with or out of order: start again.
-              ws.close();
+              wrong();
             }
           };
           ws.onclose = (ev) => {
@@ -946,15 +930,19 @@ export class WebTransport extends WsTransport {
               if (gen === this.generation) this.scheduleRetry(gen, server, ev.reason || "Connection lost", true);
             }
           };
-          this.setStatus({ state: "connected", serverId: server.id, endpoint: ep, error: null, retryAt: null, encrypted: true });
+          this.setStatus({ state: "connected", serverId: server.id, endpoint: ep, error: null, retryAt: null, encrypted: true, epoch });
           finish(true);
         } catch (err) {
           // The handshake failed (e.g. the server's key changed): said as it is.
-          if (step === "login" && !channel && err instanceof Error) this.failure = err.message;
+          if (step === "login" && err instanceof Error) this.failure = err.message;
           finish(false);
         }
       };
-      ws.onclose = () => finish(false);
+      ws.onclose = (ev) => {
+        // HANDSHAKE_FAILED in crates/server: it has another key than the one pinned here.
+        if (ev.code === 4001) this.failure = "The server's key doesn't match the one saved when pairing. Pair again.";
+        finish(false);
+      };
     });
   }
 }

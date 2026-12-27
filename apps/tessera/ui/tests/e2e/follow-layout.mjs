@@ -51,6 +51,11 @@ async function timing(p) {
       body.style.height = '1400px'; f.stick();
       out.owned = !f.following && f.gap() > 300;
       f.attach();
+      // Near the end, still scrolling, something over the view gets taller and the browser takes the view along with it.
+      wheel(-100); el.scrollTop -= 100; scroll(); wheel(20); el.scrollTop += 20; scroll();
+      body.style.height = '1640px'; el.scrollTop += 240; f.carried(); f.stick(); scroll(); await wait();
+      out.carried = !f.following && Math.abs(f.gap() - 80) <= 1;
+      f.attach();
       const nested = document.createElement('div');
       nested.style.cssText = 'height:50px;overflow:auto'; nested.innerHTML = '<div style="height:500px">tool output</div>';
       body.append(nested); nested.scrollTop = 300;
@@ -69,6 +74,7 @@ async function timing(p) {
     burst: 'return to the painted end repins through RO-before-scroll burst timing',
     clamp: 'layout clamping then growth never repins a detached reader',
     owned: 'owned reading corrections cannot resume following',
+    carried: 'the view taken along by the browser in the middle of a scroll is no return to the end',
     nested: 'wheel inside a scrollable tool does not pause the transcript',
   })) check(results[key], `engine timing: ${name}`, results);
 }
@@ -245,7 +251,8 @@ run(async () => {
         await p.eval(`document.querySelector('.pane.focused .agents-head').click()`);
       });
       await pinned(p, label, 'a font loading/reflowing after first mount', () => p.eval(`(async () => {
-        const f = new FontFace('FollowFixture', 'url(/src/assets/fonts/hanken-grotesk-latin-wght-normal.woff2)');
+        const { name } = performance.getEntriesByType('resource').find((e) => /hanken-grotesk-latin-wght-normal/.test(e.name));
+        const f = new FontFace('FollowFixture', 'url(' + name + ')');
         await f.load(); document.fonts.add(f); document.querySelector('${T} .transcript-inner').style.fontFamily = 'FollowFixture';
       })()`));
       await pinned(p, label, 'composer growing through multiple lines', async () => {

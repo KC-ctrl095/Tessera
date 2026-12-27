@@ -16,9 +16,9 @@
 // When the reply is complete, the tail is rendered as final and the DOM is the
 // same as rendering the whole text at once (the committed message adopts it,
 // see `park` / `adopt`, so nothing is rendered twice and nothing jumps).
-import { motionMs } from "./motion";
+import { motionMs, move } from "./motion";
 import type { Token, Tokens } from "marked";
-import { enhance, highlightInSteps, lexBlocks, lexInline, lexMarkdown, renderInline, renderMarkdownFragment, renderTokens } from "./markdown";
+import { enhance, highlightInSteps, lexBlocks, lexInline, lexMarkdown, renderInline, renderMarkdownFragment, renderTokens, select, selected } from "./markdown";
 import { onDemand } from "./onDemand";
 import { reducedMotion } from "./util";
 import { capFor, closedHeight, knownHeight } from "./frameMemory";
@@ -82,6 +82,17 @@ export interface Tail {
   /** para: its text when that is all of its source (so words can be added without lexing). */
   ptext?: string;
   live?: Node[];
+  /** Where plain words go on: only when all of its source shows. */
+  edge?: Edge;
+}
+
+/** The last text of the block being written. Words that fade in stand in a span of their own. */
+export interface Edge {
+  text: Text;
+  span?: HTMLElement;
+  anim?: Animation;
+  /** Nothing fades in there: code. */
+  still?: boolean;
 }
 
 export class StreamRenderer {
@@ -269,16 +280,15 @@ export class StreamRenderer {
   }
 
   private step(text: string, final: boolean) {
-    // Words added to a paragraph's current line (no line break): its block structure can't change, so
-    // there is nothing to lex but the words. Only for a line that already has letters or digits and doesn't
-    // start with "<" or "|": those can't turn into a heading underline, a rule, a table row or an HTML block.
-    const tail = this.tail;
-    if (!final && tail?.kind === "para" && tail.ptext !== undefined) {
-      const add = text.slice(this.src.length);
+    const tail = this.tail, add = text.slice(this.src.length);
+    if (!final && tail && !add.includes("\n")) {
       const line = this.src.slice(this.src.lastIndexOf("\n") + 1);
-      if (!add.includes("\n") && line.length >= 4 && /[\p{L}\p{N}]/u.test(line) && !/^\s*[<|]/.test(line)) {
+      if (this.words(tail, line, add)) return;
+      // Words added to a paragraph's current line (no line break): its block structure can't change, so
+      // there is nothing to lex but the words. Only for a line that already has letters or digits and doesn't
+      // start with "<" or "|": those can't turn into a heading underline, a rule, a table row or an HTML block.
+      if (tail.ptext !== undefined && line.length >= 4 && /[\p{L}\p{N}]/u.test(line) && !/^\s*[<|]/.test(line))
         return this.paraTail({ type: "paragraph", raw: tail.ptext + add, text: tail.ptext + add, tokens: [] }, tail.start, tail);
-      }
     }
     // Block boundaries only (inline content is lexed for what gets rendered, below).
     const toks = lexBlocks(text.slice(this.done));
@@ -309,8 +319,15 @@ export class StreamRenderer {
     const first = blocks[0] as Tokens.Code;
     if (old && old.start === start && old.kind === "code" && old.text?.isConnected && first.type === "code" && (first.lang ?? "") === old.lang) {
       // The rest of its text goes in, nothing is replaced: a selection in it keeps its place.
+      const code = old.text.parentElement;
       grow(old, first.text);
-      if (old.text.parentElement) codes.push(old.text.parentElement);
+      if (code) {
+        // (Where texts are joined WebKit lets go of what is marked in them.)
+        const keep = saveSelection([code]);
+        code.normalize();
+        if (keep) restoreSelection(keep, [code]);
+        codes.push(code);
+      }
       this.tail = null;
       blocks = blocks.slice(1);
     }
@@ -355,8 +372,13 @@ export class StreamRenderer {
     const nodes = blockNodes(lexMarkdown(raw).filter((x) => x.type !== "space"));
     // Faded before it goes in, so a selection is restored over the final nodes.
     const el = nodes.find((n): n is HTMLElement => n instanceof HTMLElement);
-    if (el) this.fade.apply(el, `${start}`);
-    this.place({ start, kind: "block", nodes });
+    this.place({ start, kind: "block", nodes, edge: this.edge(t.raw, el, `${start}`) });
+  }
+
+  /** What just came fades in at the end of `el`, all that shows of `raw`. */
+  private edge(raw: string, el: HTMLElement | undefined, key: string, before = 0) {
+    const edge = el && this.fade.apply(el, key, before);
+    return HIDES.test(raw) ? undefined : edge;
   }
 
   /** Put a new rendering of the tail in place of the old one. */
@@ -364,6 +386,33 @@ export class StreamRenderer {
     if (this.tail) swap(this.root, this.tail.nodes, tail.nodes);
     else this.root.append(...tail.nodes);
     this.tail = tail;
+  }
+
+  /**
+   * Plain words go on in the last text of the block being written: nothing is lexed, cleaned or replaced, and
+   * the picture is the same. Not when they could change how something reads: a line that has no letter yet
+   * (it may become a list), markup, or a word that is or becomes a link.
+   */
+  private words(tail: Tail, line: string, add: string): boolean {
+    const { edge } = tail;
+    if (!edge?.text.isConnected || !/\p{L}/u.test(line.replace(MARKS, ""))) return false;
+    // A long paragraph gets its next part for good.
+    if (tail.kind === "para" && tail.ptext!.length + add.length - tail.fixed! > FIX_AFTER + FIX_LAG) return false;
+    let at = line.length;
+    while (at && line[at - 1] === " ") at--;
+    while (at && line[at - 1] !== " ") at--;
+    // (A space at the end shows in a paragraph only.)
+    const para = tail.kind === "para", all = line.slice(at), word = para ? all : all.trimEnd();
+    if (!word.trim() || MARKUP.test(all + add)) return false;
+    let had = edge.text.data;
+    for (let n: Node | null = edge.text; had.length < word.length && (n = prevNode(n, this.root)); ) had = (n.textContent ?? "") + had;
+    if (!had.endsWith(word)) return false;
+    if (saveSelection(tail.nodes)) return false;
+    const more = para ? add : (all.slice(word.length) + add).trimEnd();
+    if (more && !this.fade.go(edge, more, tail)) return false;
+    if (tail.ptext !== undefined) tail.ptext += add;
+    if (tail.kind === "table") columnsPart.get()?.grown(tail, [edge.text.parentElement!.closest<HTMLTableCellElement>("td, th")!]);
+    return true;
   }
 
   /**
@@ -410,13 +459,14 @@ export class StreamRenderer {
     const nl = rest.lastIndexOf("\n");
     const live = document.createElement("span");
     live.append(renderInline(lexInline(rest.slice(0, nl + 1) + closeLine(rest.slice(nl + 1)))));
-    this.fade.apply(live, `${start}`, tail.fixedText ?? 0);
+    tail.edge = this.edge(rest, live, `${start}`, tail.fixedText);
     const nodes = Array.from(live.childNodes);
     const at = tail.live!.find((n) => n.parentNode === box) ?? null;
     for (const n of nodes) box.insertBefore(n, at);
     for (const n of tail.live!) n.parentNode?.removeChild(n);
     tail.live = nodes;
     tail.ptext = t.raw === text ? text : undefined;
+    if (tail.ptext === undefined) tail.edge = undefined;
     if (keep) restoreSelection(keep, [box]);
   }
 
@@ -474,7 +524,7 @@ export class StreamRenderer {
         if (!(li instanceof HTMLElement)) return this.wholeList(t, start, sig);
         fresh.push(li);
       }
-      this.fade.apply(fresh[fresh.length - 1], `${start}:${n}`);
+      same.edge = this.edge(t.items[n - 1].raw, fresh[fresh.length - 1], `${start}:${n}`);
       swap(same.box, [same.last], [fresh[0]]);
       for (const li of fresh.slice(1)) same.box.append(li, "\n");
       same.last = fresh[fresh.length - 1];
@@ -488,9 +538,8 @@ export class StreamRenderer {
     const t = (lexMarkdown(closeTail(block.raw)).find((x) => x.type === "list") as Tokens.List | undefined) ?? block;
     const nodes = blockNodes([t]);
     const box = nodes.find((x): x is HTMLElement => x instanceof HTMLElement);
-    const last = box?.lastElementChild;
-    if (last instanceof HTMLElement) this.fade.apply(last, `${start}:${t.items.length}`);
-    this.place({ start, kind: "list", nodes, sig, box, last: last instanceof HTMLElement ? last : undefined, kept: t.items.length - 1 });
+    const last = box?.lastElementChild instanceof HTMLElement ? box.lastElementChild : undefined;
+    this.place({ start, kind: "list", nodes, sig, box, last, kept: t.items.length - 1, edge: this.edge(block.raw, last, `${start}:${t.items.length}`) });
   }
 
   /** A table: rows before the last are kept; only the last one is redone (lexed under the header). */
@@ -509,12 +558,13 @@ export class StreamRenderer {
       const wrap = blockNodes(suffix)[0];
       const fresh = wrap instanceof HTMLElement ? Array.from(wrap.querySelectorAll<HTMLTableRowElement>("tbody > tr")) : [];
       if (fresh.length !== count) return this.wholeTable(t, start, sig);
-      this.fade.apply(fresh[fresh.length - 1], `${start}:${n}`);
+      const edge = this.edge(lines[n + 1], fresh[fresh.length - 1], `${start}:${n}`);
+      same.edge = cellsShow(t, lines[n + 1]) ? edge : undefined;
       swap(same.box, [same.last], [fresh[0]]);
       for (const tr of fresh.slice(1)) same.box.append(tr, "\n");
       same.last = fresh[fresh.length - 1];
       same.kept = n - 1;
-      columnsPart.get()?.columns(same.nodes, same);
+      columnsPart.get()?.grown(same, fresh.flatMap((tr) => [...tr.cells]));
       return;
     }
     this.wholeTable(t, start, sig);
@@ -525,16 +575,25 @@ export class StreamRenderer {
     const nodes = blockNodes([t]);
     const wrap = nodes.find((x): x is HTMLElement => x instanceof HTMLElement);
     const box = wrap?.querySelector("tbody") ?? undefined;
-    const last = box?.lastElementChild;
-    if (last instanceof HTMLElement) this.fade.apply(last, `${start}:${t.rows.length}`);
+    const last = box?.lastElementChild instanceof HTMLElement ? box.lastElementChild : undefined;
+    if (last) this.fade.apply(last, `${start}:${t.rows.length}`);
     const { cols, wide } = this.tail?.start === start ? this.tail : {} as Partial<Tail>;
-    this.place({ start, kind: "table", nodes, sig, box, last: last instanceof HTMLElement ? last : undefined, kept: t.rows.length - 1, cols, wide });
+    this.place({ start, kind: "table", nodes, sig, box, last, kept: t.rows.length - 1, cols, wide });
     columnsPart.get()?.columns(nodes, this.tail!);
   }
 }
 
 /** What may be the head of a table, with the line under it begun or not: it shows once that is there, as a table. */
 const TABLE_HEAD = /(?:^|\n)[ \t]*\|[^\n]*(?:\n[ \t|:-]*)?$/;
+
+/** What makes words more than words: markup, an entity, a cell's end, or a link that Markdown finds by itself. */
+const MARKUP = /[\\`*_~[\]()<>&@|#\x00-\x1f]|:\/\/|www\./i;
+/** What a line begins with before its words: a quote's, a list item's, a task's or a heading's marks. */
+const MARKS = /^(?:[ \t>|]|[-*+][ \t]|\d{1,9}[.)][ \t]|\[[ xX]\][ \t]|#{1,6}[ \t])*/;
+/** Behind these words may not show at all: an HTML tag, a link's address given on its own, a table within a list or a quote. */
+const HIDES = /<|\]:|^[ \t>]*\|?[ \t]*:?-+:?[ \t]*\|/m;
+/** Whether the last cell of a table's `row` has a column. (What is beyond them doesn't show.) */
+const cellsShow = (t: Tokens.Table, row: string) => row.replace(/^ *\|/, "").split("|").length <= t.header.length;
 
 /** A paragraph keeps a segment for good once this much follows its last kept point… */
 const FIX_AFTER = 800;
@@ -572,16 +631,29 @@ function closedInline(seg: string, toks: Token[]): boolean {
 }
 
 /**
- * A code block's text node, from the code it shows (`tail.code`, without the
+ * A code block's last text node, from the code it shows (`tail.code`, without the
  * line break the renderer adds at the end) to `text`: what was added goes in
  * before that line break, so nothing already there moves.
  */
 function grow(tail: Tail, text: string) {
-  const body = text.replace(/\n$/, "");
-  const old = tail.code ?? "";
-  if (old && body.startsWith(old)) {
-    if (body.length > old.length) tail.text!.insertData(old.length, body.slice(old.length));
-  } else tail.text!.data = body ? body + "\n" : "";
+  const body = text.replace(/\n$/, ""), old = tail.code ?? "";
+  let last = tail.text!;
+  if (!old || !body.startsWith(old)) {
+    last.parentElement?.replaceChildren(last);
+    last.data = body ? body + "\n" : "";
+  } else if (body.length > old.length) {
+    let add = body.slice(old.length);
+    // The next line of a long one begins another text (see LONG): the line break at the end of the first is the one between them.
+    const line = last.data.length > LONG ? add.indexOf("\n") : -1;
+    if (line >= 0 && line < add.length - 1) {
+      const next = document.createTextNode("\n");
+      last.insertData(last.data.length - 1, add.slice(0, line));
+      last.after(next);
+      last = tail.text = next;
+      add = add.slice(line + 1);
+    }
+    last.insertData(last.data.length - 1, add);
+  }
   tail.code = body;
 }
 
@@ -676,7 +748,8 @@ export function closeLine(s: string): string {
   if (cut < s.length) return s.slice(0, cut);
   // Inner markers close first.
   for (const [, mark] of opens.sort((a, b) => b[0] - a[0])) close += mark;
-  if (close) return s + close;
+  // (Right behind the last word: after a space they would close nothing and show.)
+  if (close) return s.trimEnd() + close + s.slice(s.trimEnd().length);
   // [label](partial-url: a link until the rest of it arrives.
   const link = /\[[^\]\n\0]*\]\([^)\s\0]*$/.exec(plain);
   if (link) return s + ")";
@@ -707,51 +780,119 @@ function mapBack(outside: [number, number][], at: number): number {
 
 // ── fading in what just arrived ──────────────────────────────────────────
 
+/** A browser draws a text anew from its first letter to its last for every word that goes on in it: after so many another begins. */
+const LONG = 100;
+
 /**
- * Wraps the characters that arrived in the last fade window in a span that fades
- * in, `age` ms into its fade (the tail is redone every frame, so a fade must
- * continue rather than restart).
+ * The characters that arrived in the last fade window stand in a span that fades in, `age` ms into its fade (a tail is
+ * redone now and then, so a fade must continue rather than restart). Only what comes after a pause: words that follow
+ * each other join those before them, and from the half of a fade on (97 hundredths) nobody sees it any more.
  */
 class Fade {
   private key = "";
   private hist: { len: number; t: number }[] = [];
 
-  /** `before`: rendered text ahead of `el` that belongs to the same block (a paragraph's kept part). */
-  apply(el: HTMLElement, key: string, before = 0) {
-    if (reducedMotion()) return;
-    const now = performance.now();
-    const duration = motionMs("--t");
-    const len = before + (el.textContent?.length ?? 0);
+  /**
+   * `before`: rendered text ahead of `el` that belongs to the same block (a paragraph's kept part). Gives the
+   * last text, for the words that go on there.
+   */
+  apply(el: HTMLElement, key: string, before = 0): Edge | undefined {
+    const text = lastText(el);
+    if (!text || reducedMotion()) return text && { text };
     if (key !== this.key) {
       this.key = key;
-      this.hist = [{ len: 0, t: now - 16 }];
+      this.hist = [{ len: 0, t: performance.now() - 16 }];
     }
+    const [fresh, age] = this.came(before + (el.textContent?.length ?? 0));
+    if (text.parentElement?.closest("pre, code")) return { text, still: true };
+    if (fresh <= 0 || fresh >= 600) return;
+    const { data } = text, was = Math.max(0, data.length - fresh), at = was + gap(data[was - 1] ?? "", data.slice(was));
+    if (seen(age) || at === data.length) return { text };
+    const words = at ? text.splitText(at) : text;
+    const span = document.createElement("span");
+    words.replaceWith(span);
+    span.append(words);
+    return { text: words, span, anim: fadeIn(span, age) };
+  }
+
+  /** It is `len` long now: how much of it still fades in, and how far that is. */
+  private came(len: number): [fresh: number, age: number] {
+    const now = performance.now(), duration = motionMs("--t");
     this.hist.push({ len, t: now });
     while (this.hist.length > 2 && this.hist[1].t <= now - duration) this.hist.shift();
-    const fresh = len - this.hist[0].len;
-    if (fresh > 0 && fresh < 600) fadeTail(el, fresh, Math.min(duration, now - (this.hist[1]?.t ?? now)));
+    return [len - this.hist[0].len, Math.min(duration, now - (this.hist[1]?.t ?? now))];
+  }
+
+  /** `add` goes on at the end of a text. */
+  go(edge: Edge, add: string, tail: Tail): boolean {
+    const still = edge.still || reducedMotion() || !this.hist.length;
+    const [fresh, age] = still ? [0, 0] : this.came(this.hist.at(-1)!.len + add.length);
+    if (fresh >= 600) return false;
+    const { span } = edge, fades = !!span && edge.text.parentNode === span, shown = still || seen(age);
+    if (shown && !fades) edge.text = write(edge.text, add, tail);
+    else if (!shown && fades && age && edge.anim?.playState === "running") edge.text.appendData(add);
+    else {
+      // Another text begins, but not within a word.
+      const at = gap(edge.text.data, add), words = add.slice(at);
+      if (at) edge.text.appendData(add.slice(0, at));
+      if (!words) return true;
+      if (shown) edge.text = put(document.createTextNode(words), span!, tail);
+      else {
+        // The first after a pause. What faded in before them is done: it joins the words before the span, and the span goes to the end.
+        edge.anim?.cancel();
+        const box = edge.span ??= document.createElement("span"), before = box.previousSibling;
+        let text = box.firstChild as Text | null;
+        if (text && before instanceof Text && (before.parentNode !== tail.box || tail.live?.includes(before))) write(before, text.data, tail);
+        else {
+          if (text) box.before(text), lives(text, tail);
+          box.append(text = document.createTextNode(""));
+        }
+        if (!fades) put(box, edge.text, tail);
+        text.data = words;
+        edge.text = text;
+        edge.anim = fadeIn(box, age);
+      }
+    }
+    return true;
   }
 }
 
-function fadeTail(root: Node, n: number, age: number) {
-  // The last non-blank text node, found from the end.
-  let last: Text | null = null;
-  for (let node: Node | null = root.lastChild; node && !last; ) {
-    if (node instanceof Text) {
-      if (node.data.trim()) last = node;
-      else node = prevNode(node, root);
-    } else node = node.lastChild ?? prevNode(node, root);
+const seen = (age: number) => age >= motionMs("--t") / 2;
+
+function fadeIn(span: HTMLElement, age: number) {
+  const anim = move(span, [{ opacity: 0.65 }, { opacity: 1 }], "--t", "--ease");
+  if (anim && age) anim.currentTime = age;
+  return anim;
+}
+
+/** A paragraph being written knows its nodes that will be redone. */
+const lives = (n: Node, tail: Tail) => { if (n.parentNode === tail.box) tail.live?.push(n); };
+function put<T extends ChildNode>(node: T, behind: ChildNode, tail: Tail): T {
+  behind.after(node);
+  lives(node, tail);
+  return node;
+}
+
+/** At the end of a text, or in another behind it when that is long enough: gives the last one. */
+function write(text: Text, add: string, tail: Tail): Text {
+  const at = text.data.length < LONG ? add.length : gap(text.data, add);
+  if (at) text.appendData(add.slice(0, at));
+  return at < add.length ? put(document.createTextNode(add.slice(at)), text, tail) : text;
+}
+
+/** Where in `add`, which goes on behind `text`, another text may begin: behind a space, or between two signs of Chinese or
+ * Japanese. All other letters may belong together, and browsers don't always draw those of two texts together. */
+function gap(text: string, add: string): number {
+  const at = ((text.at(-1) ?? " ") + add).search(GAP);
+  return at < 0 ? add.length : at - 1;
+}
+const GAP = /(?<=\s)|(?<=[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}])(?=[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}])/u;
+
+/** The last non-blank text node, found from the end. */
+function lastText(root: Node): Text | undefined {
+  for (let node: Node | null = root.lastChild; node; node = node.lastChild ?? prevNode(node, root)) {
+    if (node instanceof Text && node.data.trim()) return node;
   }
-  if (!last || last.parentElement?.closest("pre, code")) return;
-  const len = last.data.length;
-  const k = Math.min(n, len);
-  if (k <= 0) return;
-  const fresh = k < len ? last.splitText(len - k) : last;
-  const span = document.createElement("span");
-  span.className = "fresh";
-  span.style.animationDelay = `-${Math.round(age)}ms`;
-  fresh.replaceWith(span);
-  span.append(fresh);
 }
 
 /** The node before `n` in document order (its previous sibling's deepest last descendant comes later). */
@@ -772,11 +913,10 @@ const inside = (nodes: Node[], n: Node | null) => !!n && nodes.some((o) => o ===
 
 /** Where a (non-empty) selection that touches `nodes` is, as text offsets into them. */
 export function saveSelection(nodes: Node[]): SavedSelection | null {
-  // An empty/new block cannot contain a selection. Asking the browser for its
-  // selection first can flush pending layout once per reply while mounting history.
+  // An empty/new block cannot contain a selection.
   if (!nodes[0]?.parentNode) return null;
-  const sel = document.getSelection();
-  if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+  const sel = selected();
+  if (!sel) return null;
   const a = inside(nodes, sel.anchorNode);
   const f = inside(nodes, sel.focusNode);
   if (!a && !f) return null;
@@ -810,7 +950,7 @@ export function restoreSelection(s: SavedSelection, nodes: Node[]) {
   };
   const a = find(s.anchor);
   const f = find(s.focus);
-  if (a && f) document.getSelection()?.setBaseAndExtent(a[0], a[1], f[0], f[1]);
+  if (a && f) select(a[0], a[1], f[0], f[1]);
 }
 
 /** Replace `old` with `fresh` under `parent`, keeping the selection and a code block's or table's horizontal scroll. */

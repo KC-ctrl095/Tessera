@@ -13,7 +13,7 @@ use std::{
     path::PathBuf,
     ptr,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicU8, Ordering},
         mpsc,
     },
@@ -22,7 +22,7 @@ use std::{
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc as async_mpsc, oneshot};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0},
+    Foundation::{CloseHandle, ERROR_OPERATION_ABORTED, GetLastError, HANDLE, WAIT_OBJECT_0},
     Storage::FileSystem::{ReadFile, WriteFile},
     System::{
         Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole},
@@ -32,11 +32,11 @@ use windows_sys::Win32::{
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
             SetInformationJobObject, TerminateJobObject,
         },
-        Pipes::{CreatePipe, PeekNamedPipe},
+        Pipes::CreatePipe,
         Threading::{
             CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
-            InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+            INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
             PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, ResumeThread,
             STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
             WaitForSingleObject,
@@ -208,23 +208,37 @@ pub struct Spawned {
 }
 pub struct Child {
     handle: Arc<Handle>,
+    /// Comes when the shell has ended (from a thread that waits for it).
+    ended: Option<oneshot::Receiver<()>>,
 }
 impl Child {
+    fn new(handle: Arc<Handle>) -> io::Result<Self> {
+        let (tx, ended) = oneshot::channel();
+        let waits = handle.clone();
+        thread::Builder::new()
+            .name("terminal-end".into())
+            .spawn(move || {
+                unsafe { WaitForSingleObject(waits.0, INFINITE) };
+                let _ = tx.send(());
+            })?;
+        Ok(Self {
+            handle,
+            ended: Some(ended),
+        })
+    }
     pub async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
         use std::os::windows::process::ExitStatusExt;
-        loop {
-            match unsafe { WaitForSingleObject(self.handle.0, 0) } {
-                WAIT_OBJECT_0 => {
-                    let mut code = 0;
-                    if unsafe { GetExitCodeProcess(self.handle.0, &mut code) } == 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    return Ok(std::process::ExitStatus::from_raw(code));
-                }
-                WAIT_FAILED => return Err(io::Error::last_os_error()),
-                _ => tokio::time::sleep(Duration::from_millis(25)).await,
-            }
+        if let Some(ended) = &mut self.ended {
+            let _ = ended.await;
+            self.ended = None;
         }
+        let mut code = 0;
+        if unsafe { WaitForSingleObject(self.handle.0, 0) } != WAIT_OBJECT_0
+            || unsafe { GetExitCodeProcess(self.handle.0, &mut code) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(std::process::ExitStatus::from_raw(code))
     }
 }
 
@@ -240,6 +254,10 @@ struct Resources {
     console: Console,
     job: Handle,
     size: COORD,
+    /// Whether it has shown anything yet, and whether it was given a size
+    /// before that.
+    shown: bool,
+    early: bool,
 }
 // HPCON is an owning scalar; only the protected resize or cleanup thread uses it.
 unsafe impl Send for Resources {}
@@ -263,6 +281,20 @@ struct Inner {
 #[derive(Clone)]
 pub struct Pty(Arc<Inner>);
 impl Inner {
+    /// The terminal's first letters have come: the size it was given before
+    /// them is set once more. Windows forgets one that arrives while it is
+    /// still making the console (up to Server 2022 at every other PowerShell),
+    /// and the shell would fold its lines at the wrong column until the next.
+    fn shows(&self) {
+        let mut resources = self.resources.lock();
+        let Some(r) = resources.as_mut() else { return };
+        r.shown = true;
+        if r.early {
+            unsafe {
+                ResizePseudoConsole(r.console.0, r.size);
+            }
+        }
+    }
     fn close(&self) {
         let Some(resources) = self.resources.lock().take() else {
             return;
@@ -274,19 +306,28 @@ impl Inner {
         }
         let threads = std::mem::take(&mut *self.threads.lock());
         let state = self.state.clone();
-        for t in &threads {
-            unsafe {
-                CancelSynchronousIo(t.as_raw_handle());
-            }
-        }
+        // The one that types may be waiting for something to type. (With a
+        // message before this one it looks at the state after that.) The one
+        // that reads is left alone until the console is closed: called back
+        // here it began the next read at once, and `CancelSynchronousIo` now
+        // and then never returned (Windows Server 2022 and 2025).
+        let _ = self.write.try_send(Write {
+            data: Vec::new(),
+            done: oneshot::channel().0,
+        });
         // An unbounded thread spawn is not an unbounded IO queue: one cleanup
         // per terminal, bounded by Host's count limits, and no Tokio blocking.
         let cleanup = move || {
             drop(resources.console);
             state.store(2, Ordering::SeqCst);
             for t in threads {
-                unsafe {
-                    CancelSynchronousIo(t.as_raw_handle());
+                // Its end of the pipe is broken by now, unless somebody else
+                // holds the other. (Again: one about to read hears nothing.)
+                while !t.is_finished() {
+                    unsafe {
+                        CancelSynchronousIo(t.as_raw_handle());
+                    }
+                    thread::sleep(Duration::from_millis(5));
                 }
                 let _ = t.join();
             }
@@ -332,11 +373,13 @@ impl Pty {
             X: cols as i16,
             Y: rows as i16,
         };
+        r.early = !r.shown;
         Ok(())
     }
     pub fn redraw(&self) {
-        let resources = self.0.resources.lock();
-        let Some(r) = resources.as_ref() else { return };
+        let mut resources = self.0.resources.lock();
+        let Some(r) = resources.as_mut() else { return };
+        r.early = !r.shown;
         // A reconnect may have no new dimensions. Trigger a resize event and
         // restore the size without injecting any command or keyboard input.
         let temporary = COORD {
@@ -408,7 +451,12 @@ impl Pty {
     }
 }
 
-fn reader_thread(pipe: Handle, state: Arc<AtomicU8>, tx: async_mpsc::Sender<Vec<u8>>) {
+fn reader_thread(
+    pipe: Handle,
+    state: Arc<AtomicU8>,
+    tx: async_mpsc::Sender<Vec<u8>>,
+    mut first: Option<Weak<Inner>>,
+) {
     let mut pending = None;
     let mut buf = [0u8; 16 << 10];
     loop {
@@ -431,50 +479,39 @@ fn reader_thread(pipe: Handle, state: Arc<AtomicU8>, tx: async_mpsc::Sender<Vec<
                 }
             }
         }
-        let mut available = 0;
-        if unsafe {
-            PeekNamedPipe(
-                pipe.0,
-                ptr::null_mut(),
-                0,
-                ptr::null_mut(),
-                &mut available,
-                ptr::null_mut(),
-            )
-        } == 0
-        {
-            return;
-        }
-        if available == 0 {
-            thread::sleep(Duration::from_millis(10));
-            continue;
-        }
+        // Waits here for as long as the terminal has nothing to say, also
+        // while it is being closed: older Windows is done with that only when
+        // all it said was read, and then breaks the pipe.
         let mut read = 0;
-        if unsafe {
+        let ok = unsafe {
             ReadFile(
                 pipe.0,
                 buf.as_mut_ptr(),
-                available.min(buf.len() as u32),
+                buf.len() as u32,
                 &mut read,
                 ptr::null_mut(),
             )
-        } == 0
-            || read == 0
-        {
+        };
+        if ok == 0 && unsafe { GetLastError() } != ERROR_OPERATION_ABORTED {
             return;
+        }
+        // (An empty message is no end: the console may well send one.)
+        if ok == 0 || read == 0 {
+            continue;
         }
         if state.load(Ordering::SeqCst) == 0 {
             pending = Some(buf[..read as usize].to_vec());
         }
+        if let Some(terminal) = first.take().and_then(|t| t.upgrade()) {
+            terminal.shows();
+        }
     }
 }
 fn writer_thread(pipe: Handle, state: Arc<AtomicU8>, rx: mpsc::Receiver<Write>) {
-    while state.load(Ordering::SeqCst) == 0 {
-        let message = match rx.recv_timeout(Duration::from_millis(25)) {
-            Ok(m) => m,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(_) => return,
-        };
+    while let Ok(message) = rx.recv() {
+        if state.load(Ordering::SeqCst) != 0 {
+            return;
+        }
         let result = (|| {
             let mut at = 0;
             while at < message.data.len() {
@@ -592,6 +629,8 @@ pub fn spawn(start: Start) -> io::Result<Spawned> {
                 X: cols as i16,
                 Y: rows as i16,
             },
+            shown: false,
+            early: false,
         })),
         state: state.clone(),
         threads: Mutex::new(Vec::new()),
@@ -602,10 +641,10 @@ pub fn spawn(start: Start) -> io::Result<Spawned> {
         }),
         write: write_tx,
     }));
-    let s = state.clone();
+    let (s, first) = (state.clone(), Some(Arc::downgrade(&pty.0)));
     let reader = thread::Builder::new()
         .name("terminal-output".into())
-        .spawn(move || reader_thread(read, s, tx))?;
+        .spawn(move || reader_thread(read, s, tx, first))?;
     pty.0.threads.lock().push(reader);
     let writer = thread::Builder::new()
         .name("terminal-input".into())
@@ -667,7 +706,7 @@ pub fn spawn(start: Start) -> io::Result<Spawned> {
     drop(main_thread);
     Ok(Spawned {
         pty,
-        child: Child { handle: child },
+        child: Child::new(child)?,
         pid: process.dwProcessId,
     })
 }
@@ -707,12 +746,11 @@ mod tests {
         assert!(done.is_ok(), "no {answer}, at the end: {end:?}");
     }
 
-    #[tokio::test]
-    async fn conpty_unicode_resize_and_close() {
-        let _dog = crate::terminal::watchdog("Windows ConPTY smoke test", 620);
+    /// A terminal of 80 columns in a new home. PowerShell runs `first` before
+    /// it takes what is typed; cmd (true) doesn't.
+    fn open(home: &std::path::Path, first: &str) -> (Spawned, bool) {
         let mut a = account().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        a.home = dir.path().to_owned();
+        a.home = home.to_owned();
         let (program, mut args) = a.shell_start();
         let is_cmd = a
             .shell
@@ -722,20 +760,95 @@ mod tests {
             .eq_ignore_ascii_case("cmd.exe");
         if !is_cmd {
             args.insert(0, "-NoProfile".into());
+            // (All that stands behind -Command is one command.)
+            args.last_mut().unwrap().push(first);
         }
-        let mut spawned = spawn(Start {
+        let start = Start {
             program,
             args,
-            cwd: dir.path().to_owned(),
+            cwd: home.to_owned(),
             env: a.environment(),
             sandbox: None,
             cols: 80,
             rows: 24,
-        })
-        .unwrap();
-        // The smallest and the tallest there is, and back, before any wide
-        // letter is seen: PowerShell never gets past one in two columns, and
-        // a size comes by another way than what is typed, sooner or later.
+        };
+        (spawn(start).unwrap(), is_cmd)
+    }
+
+    /// Windows Server 2022 forgot the size of every fourth.
+    #[tokio::test]
+    async fn conpty_keeps_a_size_it_is_given_at_once() {
+        let _dog = crate::terminal::watchdog("Windows ConPTY sizes", 620);
+        let dir = tempfile::tempdir().unwrap();
+        let all: Vec<_> = (0..8)
+            .map(|_| {
+                let (terminal, is_cmd) = open(dir.path(), "");
+                terminal.pty.resize(120, 30).unwrap();
+                terminal.pty.redraw();
+                (terminal, is_cmd)
+            })
+            .collect();
+        for (terminal, is_cmd) in &all {
+            if !is_cmd {
+                says(&terminal.pty, "'W'+[Console]::WindowWidth\r\n", "W120").await;
+            }
+            terminal.pty.close();
+        }
+    }
+
+    /// While nobody types and nothing is said, its threads only wait. (Each
+    /// asked its pipe up to a hundred times a second.)
+    #[tokio::test]
+    async fn conpty_costs_nothing_while_nothing_happens() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> i32;
+        }
+        let _dog = crate::terminal::watchdog("Windows ConPTY at rest", 320);
+        let dir = tempfile::tempdir().unwrap();
+        let (terminal, _) = open(dir.path(), "");
+        let used = || {
+            let mut all = 0;
+            for t in terminal.pty.0.threads.lock().iter() {
+                let mut cycles = 0;
+                let ok = unsafe { QueryThreadCycleTime(t.as_raw_handle(), &mut cycles) };
+                assert_ne!(ok, 0);
+                all += cycles;
+            }
+            all
+        };
+        let rests = async {
+            let mut buf = [0; 4096];
+            loop {
+                let before = used();
+                let second = tokio::time::sleep(Duration::from_secs(1));
+                tokio::pin!(second);
+                loop {
+                    tokio::select! {
+                        n = terminal.pty.read(&mut buf) => assert_ne!(n.unwrap(), 0),
+                        () = &mut second => break,
+                    }
+                }
+                if used() == before {
+                    return;
+                }
+            }
+        };
+        let done = tokio::time::timeout(Duration::from_secs(90), rests).await;
+        assert!(done.is_ok(), "no quiet second in a minute and a half");
+        terminal.pty.close();
+    }
+
+    #[tokio::test]
+    async fn conpty_unicode_resize_and_close() {
+        let _dog = crate::terminal::watchdog("Windows ConPTY smoke test", 620);
+        let dir = tempfile::tempdir().unwrap();
+        // PowerShell's line editor breaks when somebody types in two columns,
+        // for good: the shell itself waits until its last size has come.
+        let wait = "; while([Console]::WindowWidth -ne 120){[Threading.Thread]::Sleep(50)}";
+        let (mut spawned, is_cmd) = open(dir.path(), wait);
+        // The smallest and the tallest there is, and back. (A size comes by
+        // another way than what is typed, sooner or later.)
         spawned.pty.resize(0, u16::MAX).unwrap();
         spawned.pty.resize(120, 30).unwrap();
         if !is_cmd {

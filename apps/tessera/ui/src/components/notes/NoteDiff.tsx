@@ -1,7 +1,8 @@
-// What changed in a note between two versions: added words marked, removed
-// ones struck through, long unchanged stretches folded away (a tap unfolds).
+// What changed in a note between two versions (./changes.ts): what was added marked, what was
+// removed struck through, long unchanged stretches folded away (a tap unfolds).
 import { For, Show, createMemo, createSignal } from "solid-js";
-import { diffStat, diffText, type Run } from "../../lib/textDiff";
+import { diffStat, type Run } from "../../lib/textDiff";
+import { changes } from "./changes";
 
 /** Lines of unchanged text kept around a change. */
 const CONTEXT = 2;
@@ -25,7 +26,7 @@ function pieces(runs: Run[]): Piece[] {
 
 /** `names`: two people's words side by side, by whose they are, rather than what was added and taken out. */
 export function NoteDiff(props: { before: string; after: string; names?: [string, string] }) {
-  const runs = createMemo(() => diffText(props.before, props.after));
+  const runs = createMemo(() => changes(props.before, props.after));
   const stat = createMemo(() => diffStat(runs()));
   const count = (n: number, what: string) => `${n} ${n === 1 ? "line" : "lines"} ${what}`;
   return (
@@ -44,7 +45,7 @@ export function NoteDiff(props: { before: string; after: string; names?: [string
               ) : p.op === 1 ? (
                 <ins>{p.text}</ins>
               ) : p.op === -1 ? (
-                <del>{p.text}</del>
+                <del classList={{ "nd-out": !p.text.endsWith("\n") }}>{p.text}</del>
               ) : (
                 <span>{p.text}</span>
               )

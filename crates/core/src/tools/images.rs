@@ -121,6 +121,21 @@ pub(crate) fn size_base64(data: &str) -> Option<(u32, u32)> {
     })
 }
 
+/// Whether a picture is drawn turned by a quarter: a camera's JPEG has that
+/// note at its beginning.
+pub(crate) fn turned_base64(data: &str) -> bool {
+    let data = data.trim();
+    let head = |limit| {
+        base64::engine::general_purpose::STANDARD
+            .decode(&data.as_bytes()[..data.len().min(limit) / 4 * 4])
+            .unwrap_or_default()
+    };
+    let first = head(48);
+    first.starts_with(&[0xff, 0xd8])
+        && first.windows(4).any(|w| w == b"Exif")
+        && crate::engine::lies_down(&head(128 * 1024))
+}
+
 /// Image cost at the default detail level (Tessera does not set detail).
 #[derive(Clone, Copy, Default)]
 pub(crate) enum TokenRule {

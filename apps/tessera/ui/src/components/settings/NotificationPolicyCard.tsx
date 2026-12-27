@@ -1,6 +1,7 @@
 // What alerts, when, and what doesn't: one choice on the server for every device.
-import { For, Show, createResource, createSignal } from "solid-js";
+import { For, Show, createSignal } from "solid-js";
 import type { NotificationPolicy } from "../../proto/NotificationPolicy";
+import { notificationKind, refreshInbox } from "../../lib/notificationInbox";
 import { call } from "../../lib/store";
 import { toastError } from "../../lib/ui";
 import { Icon } from "../icons";
@@ -34,7 +35,7 @@ export function policyWriter(saved: () => NotificationPolicy | null | undefined,
     setUnmuting(true);
     try {
       onSaved(await call<NotificationPolicy>({ method: "set_notification_source", params: { key, kind, level: null } }));
-      void import("../../lib/notificationInbox").then((m) => m.refreshInbox());
+      void refreshInbox();
     } catch (e) { toastError(e, "Couldn't unmute it"); }
     setUnmuting(false);
   };
@@ -65,7 +66,6 @@ export function QuietAtNight(props: { on: boolean; from: string; to: string; zon
 
 export function NotificationPolicyCard(props: { writer: ReturnType<typeof policyWriter>; loading: boolean }) {
   const { policy, save, unmute, unmuting } = props.writer;
-  const [kind] = createResource(() => policy()?.sources.some((s) => s.kind != null), () => import("../../lib/notificationInbox").then((m) => m.notificationKind));
   const nothing = () => policy()?.preset === "inbox";
   const zone = () => { const z = policy()?.time_zone; return z && z !== hereZone() ? `${z.split("/").pop()!.replaceAll("_", " ")} time` : undefined; };
   const times = () => policy()!.daily_at.length ? policy()!.daily_at : [18 * 60];
@@ -100,7 +100,7 @@ export function NotificationPolicyCard(props: { writer: ReturnType<typeof policy
               <span class="grow">
                 <span class="name">{s.name}</span>
                 {/* Older apps muted one kind of news only, or sent it to the summary. */}
-                <Show when={s.kind != null || s.level !== "silent"}><span class="sub">{[s.kind != null && kind()?.(s.kind), s.level !== "silent" && "Only in the summary"].filter(Boolean).join(" · ")}</span></Show>
+                <Show when={s.kind != null || s.level !== "silent"}><span class="sub">{[s.kind != null && notificationKind(s.kind), s.level !== "silent" && "Only in the summary"].filter(Boolean).join(" · ")}</span></Show>
               </span>
               <button type="button" class="btn" aria-label={`Unmute ${s.name}`} disabled={unmuting()} onClick={() => void unmute(s.key, s.kind)}>Unmute</button>
             </li>}</For>

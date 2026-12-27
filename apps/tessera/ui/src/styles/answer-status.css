@@ -9,7 +9,7 @@
   padding: 9px 0;
   line-height: 1.45;
 }
-.answer-status-list > li + li { border-top: var(--hair) solid var(--hairline); }
+.answer-status-list > li:not(:first-child) { border-top: var(--hair) solid var(--hairline); }
 .answer-status li { --state: var(--muted); }
 .answer-status li.done { --state: var(--ok); }
 .answer-status li.warn { --state: var(--warn); }

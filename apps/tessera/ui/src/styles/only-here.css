@@ -24,7 +24,7 @@
 .only-here li {
   padding: 9px 0;
 }
-.only-here li + li {
+.only-here li:not(:first-child) {
   border-top: 1px solid var(--hairline);
 }
 .only-here b {

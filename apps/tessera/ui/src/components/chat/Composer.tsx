@@ -17,6 +17,7 @@ import { attachmentInput, attachmentPicker } from "./AttachmentInput";
 import type { BoxKeys } from "./ComposerKeys";
 import { otherWork, stopWords } from "./SubagentGate";
 import { unreadPart } from "./Transcript";
+import { kept } from "../../lib/chatState";
 import { prefs } from "../../lib/prefs";
 import { onDemand } from "../../lib/onDemand";
 import { sendMessage, startChat, type Message, type Talk } from "../../lib/send";
@@ -52,6 +53,9 @@ const editPart = onDemand(() => import("./Editing"));
 
 /** Taller than this, the draft has wrapped (one line is 44 px, the start page's two are 58). */
 const ONE_LINE = 60;
+
+/** The app's letters are there: what is measured before that, on a slow start, is measured with others. */
+const [letters, came] = createSignal(false);
 
 export function Composer(props: { paneId: string; session?: SessionState; hero?: boolean }) {
   const text = () => getDraft(props.paneId);
@@ -106,7 +110,14 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
   /** What waits for later stays a card here; what is said now is in the chat. */
   const cards = createMemo(() => props.session?.queued.some((q) => !inChat(props.session!.info, q)));
   createEffect(() => { if (cards()) void queuePart.load(); });
+  /** Someone writes, speaks or adds something here. */
+  const writes = (chosen?: boolean) => void keysPart.load().then((m) => m?.writes(props.paneId, props.session, chosen));
   createEffect(() => { if (atts().length) void attachmentsPart.load(); });
+  // (A file that was in the box when it came up is nothing new. What is chosen in a chat that is there the server sees itself.)
+  createEffect(on(() => [identity(), atts().length, props.session ? "" : JSON.stringify(paneSettings(props.paneId))] as const, ([box, files, set], had) => {
+    if (had?.[0] === box && files > had[1]) writes();
+    else if (had?.[0] === box && set !== had[2]) writes(true);
+  }));
   /** The sent message that is being changed here. */
   const edit = () => editing(identity());
   createEffect(() => { if (edit()) void editPart.load(); });
@@ -129,6 +140,8 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
     else if (Date.now() - over > 1000) void abortSession(id, "all");
   };
   onCleanup(onPaneAction(props.paneId, (a) => (a === "stop" && busy() ? (stop(), true) : undefined)));
+  /** Pressed without a network. */
+  const stopWaits = () => [kept()[props.session?.info.id ?? ""]].find((w) => w?.startsWith("Stop"));
   const model = () => findModel(paneSettings(props.paneId).model);
   /** Escape, the arrows, "/" and "@", once the box had the cursor. */
   const [extra, setExtra] = createSignal<BoxKeys>();
@@ -193,8 +206,10 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
    * included) and not half of the tile, then scroll inside. Commit both heights
    * in the same frame.
    */
+  let sized = "", most = false;
   const resize = () => {
     if (!ta || !field) return;
+    sized = ta.value;
     const view = window.visualViewport?.height ?? window.innerHeight;
     const max = Math.max(96, Math.round(Math.min(view * 0.4, (field.closest(".pane")?.clientHeight ?? view) * 0.45)));
     const top = ta.scrollTop;
@@ -210,9 +225,10 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
       need = ta.scrollHeight;
     }
     const h = Math.min(need, max);
+    most = need > max;
     ta.style.height = `${h}px`;
-    ta.style.overflowY = need > max ? "auto" : "hidden";
-    ta.scrollTop = need > max ? top : 0;
+    ta.style.overflowY = most ? "auto" : "hidden";
+    ta.scrollTop = most ? top : 0;
     const height = `${h}px`;
     if (field.style.height !== height) field.style.height = height;
   };
@@ -222,7 +238,14 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
     const staged = untrack(() => takeStagedAttachments(props.paneId));
     setAtts((l) => [...l, ...staged].slice(0, MAX_FILES));
   });
-  createEffect(on(text, () => resize()));
+  createEffect(on(text, () => {
+    // What is written on at the end never needs less room. While it has enough nothing is measured: for that the box gives
+    // its height away for a moment, and everything around it is laid out three times for a letter.
+    if (ta && sized && ta.value.startsWith(sized) && (most || ta.scrollHeight <= ta.clientHeight)) sized = ta.value;
+    else resize();
+  }));
+  // (In the next picture: by then the page has the new size.)
+  createEffect(on(() => prefs.fontSize, () => requestAnimationFrame(resize), { defer: true }));
 
   const info = () => props.session?.info;
   const priv = () => isPrivatePane(props.paneId);
@@ -258,7 +281,7 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
   const showMic = () => (state.server?.voice_engine || state.server?.voice) && !voiceHost.view().conversation
     && (voice() === "idle" || voice() === "starting" || voice() === "listening");
   const showTalk = () => !!state.server?.voice_engine && state.server.voice_talk !== false;
-  const startVoice = (conversation = false) => voiceHost.start(conversation, [ta?.selectionStart ?? text().length, ta?.selectionEnd ?? text().length]);
+  const startVoice = (conversation = false) => (writes(), voiceHost.start(conversation, [ta?.selectionStart ?? text().length, ta?.selectionEnd ?? text().length]));
   let pressedAt = 0;
   let releasePending = false;
   let beganDictation = false;
@@ -397,6 +420,7 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
   };
 
   const onInput = (e: InputEvent & { currentTarget: HTMLTextAreaElement }) => {
+    writes();
     const el = e.currentTarget;
     // A keyboard's clipboard (Android) commits a big paste as typing: make it an attachment too.
     const chunk = e.inputType !== "insertCompositionText" ? insertedChunk(text(), el.value) : null;
@@ -426,10 +450,12 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
   };
   /** The one that fits: with the cursor in the box, a browser cuts words off without dots. */
   const placeholder = createMemo(() => {
-    const ways = [...invites(), "Message…"], room = width() - 12;
+    const ways = [...invites(), "Message…"], room = width() - 12, ours = letters();
     if (room < 0) return "";
     const css = getComputedStyle(ta), pen = document.createElement("canvas").getContext("2d")!;
     pen.font = `${css.fontSize} ${css.fontFamily}`;
+    // (WebKit tells of no letters that came, and says they are there when they aren't. This it answers when they are.)
+    if (!ours) document.fonts.load(pen.font).then((faces) => faces.length && came(true), () => {});
     return ways.find((w) => pen.measureText(w).width <= room) ?? "";
   });
 
@@ -543,7 +569,7 @@ export function Composer(props: { paneId: string; session?: SessionState; hero?:
           </button>
         </Show>
         <Show when={hasStop() && voice() === "idle"}>
-          <button type="button" class="send-btn stop" aria-label={goesOn() ? stopWords(props.session!.info) : "Stop"} data-tip={goesOn() || !state.server?.scoped_stop ? stopWords(props.session!.info) : "Stop the agent"} onClick={stop}>
+          <button type="button" class="send-btn stop" disabled={!!stopWaits()} aria-label={stopWaits() ?? (goesOn() ? stopWords(props.session!.info) : "Stop")} data-tip={stopWaits() ?? (goesOn() || !state.server?.scoped_stop ? stopWords(props.session!.info) : "Stop the agent")} onClick={stop}>
             <Icon name="stop" size={14} />
           </button>
         </Show>

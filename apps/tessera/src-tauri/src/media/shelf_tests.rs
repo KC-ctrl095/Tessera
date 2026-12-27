@@ -236,6 +236,7 @@ async fn nobody_else_gets_anything() {
     }
     let token = &s.item.token;
     assert_eq!(token.len(), 24);
+    let other = if token.ends_with('x') { 'y' } else { 'x' };
     for bad in [
         "/".into(),
         "/media/".into(),
@@ -243,7 +244,7 @@ async fn nobody_else_gets_anything() {
         format!("/media/{token}/"),
         format!("/media/{token}/text/html"),
         format!("/media/{token}/image/svg+xml"),
-        format!("/media/{}x/video/mp4", &token[..23]),
+        format!("/media/{}{other}/video/mp4", &token[..23]),
         "/media/a1/video/mp4".into(),
         "/media//video/mp4".into(),
     ] {

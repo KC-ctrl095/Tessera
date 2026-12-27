@@ -44,4 +44,11 @@ stops?: number,
  * access to this machine is read-only): nothing else, looking at the
  * screen included. Older servers send none.
  */
-files_only?: boolean, };
+files_only?: boolean,
+/**
+ * For `run`: the server makes the agent's text from what came live
+ * (`node_progress`), so the answer needs only the last lines, how
+ * the command ended, and not all of it a second time. Older servers
+ * send none, older machines answer with all of it.
+ */
+live?: boolean, };

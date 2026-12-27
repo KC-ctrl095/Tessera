@@ -8,6 +8,7 @@ import { drawCalc } from "./AnswerCalc";
 import { drawDiagram } from "./AnswerDiagram";
 import { drawStatus } from "./AnswerStatus";
 import { saveBlob } from "../../lib/files";
+import { fadesAside } from "../../lib/markdown";
 import { toastError } from "../../lib/ui";
 import { Icon } from "../icons";
 
@@ -281,7 +282,7 @@ function Graph(props: { chart: Chart }) {
         <span class="answer-toggle">Data table</span>
       </summary>
       <div class="table-wrap" tabIndex={0} role="region" aria-label="Chart data">
-        <table aria-label={title}>
+        <table ref={fadesAside} aria-label={title}>
           <thead><tr>
             <Show when={headOf(c.labels)} fallback={<td />}>{(head) => <th scope="col">{head()}</th>}</Show>
             <For each={c.series}>{(s, i) => <th scope="col">{s.name || c.series.length > 1 ? `${seriesName(s, i())}${c.unit ? ` (${c.unit})` : ""}` : c.unit || "Value"}</th>}</For>

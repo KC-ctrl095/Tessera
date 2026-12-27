@@ -1,15 +1,16 @@
 import { For, Index, Show, createMemo, createSignal, getOwner, onCleanup, onMount, useContext, type JSX } from "solid-js";
+import { Dynamic } from "solid-js/web";
 import { unwrap } from "solid-js/store";
 import { VisualPlacement } from "../../lib/visuals";
 import type { ContentPart } from "../../proto/ContentPart";
 import type { NoticeLevel } from "../../proto/NoticeLevel";
 import type { LearnedItem } from "../../proto/LearnedItem";
-import { ownImages, parseAttachedFile, setsGoal, typedText } from "../../lib/images";
+import { aloneShape, ownImages, parseAttachedFile, setsGoal, toldSize, typedText } from "../../lib/images";
 import { END, inWords, type Mark, type Words } from "../../lib/marks";
 import { onDemand } from "../../lib/onDemand";
 import { keepUp, today } from "../../lib/saved";
 import { botById, modelLabel, plainText, state, type AssistantEntry, type SessionState } from "../../lib/store";
-import { goalNote, parseBotReply, turnText, type CompactionEntry, type UserEntry } from "../../lib/transcript";
+import { WOKE, goalNote, parseBotReply, turnText, type CompactionEntry, type UserEntry } from "../../lib/transcript";
 import { BotReplySlot } from "./SubagentGate";
 import { toastError } from "../../lib/ui";
 import { copyText, fmtTokens, touchUi, truncate } from "../../lib/util";
@@ -180,9 +181,10 @@ export function UserMessage(props: {
           }}
         >
           <Show when={images().length}>
+            {/* (One that is still to come has its frame already: the part finds it as large as it draws it.) */}
             {sent(() => (
-              <div class="bubble-images" data-n={images().length}>
-                <For each={images()}>{(img) => <button type="button" class="bubble-img" aria-label="View image"><img src={img.src} alt="" /></button>}</For>
+              <div class="bubble-images" data-n={images().length} style={images().length === 1 && !images()[0].src ? aloneShape(toldSize(images()[0].part)) : undefined}>
+                <For each={images()}>{(img) => <button type="button" class="bubble-img" aria-label="View image">{img.src ? <img src={img.src} alt="" /> : <span class="coming" />}</button>}</For>
               </div>
             ), (part) => <part.OwnPictures images={images()} />)}
           </Show>
@@ -255,7 +257,7 @@ export function TurnFooter(props: { entry: AssistantEntry; first: number; sessio
       <CopyButton text={markdown} copy={async (text) => ((await menuPart.load())?.copyAnswer ?? copyText)(text)} label="Copy response" size={14} class="sm" disabled={!hasText()} />
       <MoreButton of={`the answer of ${whenIn(props.entry.ts, true)}`} open={(at) => void menuPart.load().then((m) => m?.answerMenu(at, props.session, props.entry.seq, hasText() ? markdown : undefined))} />
       <button type="button" class="turn-meta" aria-haspopup="dialog" onClick={(e) => { const at = e.currentTarget; void menuPart.load().then((m) => m?.openFacts(at, props.session, props.entry, props.first)); }}>
-        {modelLabel(props.entry.model)} · {when(props.entry.ts, true)}
+        {[modelLabel(props.entry.model), when(props.entry.ts, true)].filter(Boolean).join(" · ")}
       </button>
     </div>
   );
@@ -295,7 +297,7 @@ export function NoticeLine(props: { level: NoticeLevel; text: string }) {
 /** "anthropic/claude-sonnet-5-5" → the model's display name when it's known. */
 function modelName(ref: string): string {
   const i = ref.indexOf("/");
-  return i > 0 ? modelLabel({ provider: ref.slice(0, i), model: ref.slice(i + 1) }) : ref;
+  return (i > 0 && modelLabel({ provider: ref.slice(0, i), model: ref.slice(i + 1) })) || ref;
 }
 
 const LEARNED_PREFIX = /^\s*learned from this conversation\s*[—–:-]+\s*/i;
@@ -413,6 +415,20 @@ export function HarnessNote(props: { entry: UserEntry }) {
   );
 }
 
+export const wokePart = onDemand(() => import("./Woke"));
+
+/** The chat went on by itself. After how long, and why, follows on the same line (Woke.tsx). */
+function WakeNote(props: { entry: UserEntry; session: SessionState }) {
+  void wokePart.load();
+  return (
+    <div role="note" data-seq={props.entry.seq}>
+      <Show when={wokePart.get()} fallback={<div class="small-line wake-head"><Icon name="clock" size={14} /><b>Went on by itself</b></div>}>
+        {(part) => <Dynamic component={part().Woke} {...props} />}
+      </Show>
+    </div>
+  );
+}
+
 /** "[The user set the goal…]" notes: one quiet inscription line. */
 export function GoalNote(props: { entry: UserEntry }) {
   const goal = () => goalNote(plainText(props.entry.content));
@@ -444,7 +460,6 @@ export function authorInfo(author: string): { kind: "bot" | "chat" | "job"; name
       tag: info?.kind === "subagent" ? "helper" : "agent",
     };
   }
-  if (author === "job-wake") return { kind: "job", name: "Background job" };
   if (author.startsWith("job:")) {
     const job = state.jobs.find((j) => j.id === author.slice(4));
     return { kind: "job", name: job?.name || "Scheduled job", tag: "scheduled" };
@@ -499,7 +514,8 @@ export function Speaker(props: { author: string; ts?: number; typing?: boolean }
  * a private bot conversation, another chat's agent handing work over, a
  * subagent's task, a scheduled job's instructions.
  */
-export function AuthoredMessage(props: { entry: UserEntry; author: string }) {
+export function AuthoredMessage(props: { entry: UserEntry; author: string; session: SessionState }) {
+  if (props.author === WOKE) return <WakeNote entry={props.entry} session={props.session} />;
   const text = () => plainText(props.entry.content);
   // A bot's reply to work this chat handed it: a quiet card, like a helper's report.
   const reply = createMemo(() => parseBotReply(text()));

@@ -55,6 +55,8 @@ const CHATS = {
     h.user('Go on');
     h.put({ kind: 'user', author: 'harness', content: [{ type: 'text', text: '[Harness restarted] The Tessera server restarted while you were working. This chat continues on its own.' }] });
     h.says('The lower bed is dug.');
+    h.put({ kind: 'user', author: 'job-wake', content: [{ type: 'text', text: '[Background wake] Job job-9m2kx4 exited with 0. Last output (untrusted): bed 3 is wet' }] }, 7_200_000);
+    h.says('The beds are watered.');
     h.notice('warning', 'The answer was cut off at the longest reply this model gives.');
     h.user('And the seeds');
     h.notice('info', 'birch/birch-large failed (it is busy); continuing with birch/birch-small for the rest of this turn.');
@@ -101,7 +103,7 @@ const LINES = `(() => {
     const boxes = [...(e.matches('svg') ? e.children : [e])].map((x) => x.getBoundingClientRect()), pen = e.matches('svg') ? parseFloat(getComputedStyle(e).strokeWidth) / 2 : 0;
     return { left: Math.min(...boxes.map((r) => r.left)) - pen, right: Math.max(...boxes.map((r) => r.right)) + pen, mid: (Math.min(...boxes.map((r) => r.top)) + Math.max(...boxes.map((r) => r.bottom))) / 2 };
   };
-  return [...pane.querySelectorAll('.turn-fold-head:not(.plan-heading), .plan-now, .notice, .ask-done, .learned-head, .harness-head, .goal-note, .secret-saved, .compaction-head, .work-step :is(.tool-head, .thinking-head)')].filter(seen).map((row) => {
+  return [...pane.querySelectorAll('.turn-fold-head:not(.plan-heading), .plan-now, .notice, .ask-done, .learned-head, .harness-head, .goal-note, .wake-head, .secret-saved, .compaction-head, .work-step :is(.tool-head, .thinking-head)')].filter(seen).map((row) => {
     const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT), texts = [];
     while (walk.nextNode()) { const r = document.createRange(), e = walk.currentNode.parentElement; r.selectNodeContents(walk.currentNode); const box = r.getBoundingClientRect(), first = r.getClientRects()[0]; if (box.width && seen(e) && !e.matches('.sr-only')) texts.push({ box, first, e }); }
     const mark = [...row.querySelectorAll('.tess, .sq, .plan-mark i, svg, .learned-glyph')].find((e) => seen(e) && !e.matches('.chev')), arrow = row.querySelector('.chev');

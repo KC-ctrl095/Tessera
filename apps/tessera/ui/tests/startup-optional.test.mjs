@@ -42,7 +42,7 @@ for (const [owner, specifier, target] of cases) test(`${target}: real source has
 test('the inbox startup watcher is not excluded by the user-opened inbox UI rule', () => {
   assert.equal(STARTUP_EDGES['src/lib/notificationInbox.ts'], undefined);
   const app = readFileSync(absolute(root, 'src/lib/app.ts'), 'utf8');
-  assert.match(app, /import\("\.\/notificationInbox"\).*watchInbox/);
+  assert.match(app, /^import \{ watchInbox \} from "\.\/notificationInbox";$/m);
 });
 
 test('the named Notes row loader has a fresh dev and emitted-build recovery URL', () => {

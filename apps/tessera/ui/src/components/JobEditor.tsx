@@ -1,7 +1,7 @@
 // Make or change a scheduled task: what kind it is (a plain reminder, work for an agent, a command), what it does and
 // when, in one column. What few need stands in one line, "More". How the last run went comes first. A bot's tasks are
 // edited with the same form (bot/BotForm.tsx).
-import { For, Show, batch, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Show, batch, createEffect, createMemo, createResource, createSignal, on, onCleanup, untrack } from "solid-js";
 import "../styles/settings.css";
 import "../styles/ux-job.css";
 import type { Bot } from "../proto/Bot";
@@ -14,7 +14,8 @@ import { serverPermission } from "../lib/freedom";
 import { cleanJobChats, confirmRunJob, jobCost, jobEndReached, jobRunStatus, nextAt, nextWords, runSays, stopJobRun } from "../lib/jobActions";
 import { focusTile } from "../lib/needs";
 import { describeSchedule, leavesOut, planOf, scheduleWords, timeWords, validSchedule } from "../lib/schedule";
-import { api, botById, call, modelLabel, providersTick, startFolder, state } from "../lib/store";
+import { api, botById, call, modelLabel, providersTick, setState, startFolder, state } from "../lib/store";
+import { clock } from "../lib/sharedClock";
 import { shortLabel } from "../lib/thinking";
 import { browseDir, confirmDialog, errorMessage, setBotEditor, setJobEditor, toast } from "../lib/ui";
 import { holdUnsaved, leaveForm, withNewer } from "../lib/unsaved";
@@ -169,6 +170,8 @@ export function JobEditor(props: {
   const [missing, setMissing] = createSignal<Missing | null>(null);
   const set = <K extends keyof Job>(k: K, v: Job[K]) => batch(() => { setError(null); setJ((x) => ({ ...x, [k]: v })); });
   const live = () => state.jobs.find((x) => x.id === props.job.id);
+  /** Deleted on another device while it is open here: it isn't made again unless somebody says so. */
+  const gone = () => !!props.job.id && !props.onSubmit && !live();
   const [initial, setInitial] = createSignal(JSON.stringify(props.job));
   const dirty = createMemo(() => JSON.stringify(j()) !== initial());
   holdUnsaved(dirty);
@@ -235,7 +238,7 @@ export function JobEditor(props: {
     return !!saved?.enabled && saved.schedule === draft.schedule && saved.until === draft.until;
   };
   // For a time that isn't saved yet the server says it: its rules, its clock. (An older one doesn't, and nothing is said.)
-  const [planned] = createResource(
+  const [planned, { refetch: planAgain }] = createResource(
     () => j().enabled && !asSaved() && validSchedule(j().schedule) && JSON.stringify([j().schedule.trim(), j().until ?? 0]),
     (key) => {
       const [schedule, until] = JSON.parse(key) as [string, number];
@@ -243,6 +246,9 @@ export function JobEditor(props: {
       return call<number | null>({ method: "next_job_run", params: { schedule, until } }).catch(() => (planOf(schedule)?.on === "once" ? 0 : undefined));
     },
   );
+  // Left open until that time is over, the form says the one after it.
+  // (Only as the clock moves: by a clock ahead of the server's every answer is over as it comes.)
+  createEffect(on(clock, (t) => { if (planned.latest && planned.latest <= t) void planAgain(); }, { defer: true }));
   const next = () => (asSaved() ? live()!.next_run : planned.latest);
   const past = () => j().enabled && once() && next() === 0;
   const nextRun = () => {
@@ -339,7 +345,7 @@ export function JobEditor(props: {
     e.preventDefault();
     if (busy()) return;
     setError(null);
-    const job = withNewer(j(), JSON.parse(initial()) as Job, live());
+    const job = withNewer(j(), JSON.parse(initial()) as Job, live()), again = gone();
     if (live()?.last_status === "checking") return setError("Wait for this command check to finish before saving changes.");
     const first = (["name", "command", "prompt", "when", "ends"] as const).find(lacks);
     setMissing(first ?? null);
@@ -364,13 +370,15 @@ export function JobEditor(props: {
       if (!clean.max_runs && props.job.max_runs) clean.max_runs = 0;
       if (props.onSubmit) await props.onSubmit(clean);
       else {
-        const saved = await api.saveJob(forServer(clean)), next = nextWords(saved);
+        const saved = await api.saveJob({ ...forServer(clean), ...(again ? { id: "" } : {}) }), next = nextWords(saved);
         const comes = once() && saved.next_run ? nextAt(saved.next_run) : `${scheduleWords(saved.schedule)}${next && `, next ${next}`}`;
         toast({ level: "success", message: `Saved${bot() ? ` for ${bot()!.name}` : ""}: ${saved.enabled ? comes : "paused"}`, timeout: 4000 });
       }
       props.onDone();
     } catch (err) {
-      setError(errorMessage(err));
+      // Deleted meanwhile, and this device hadn't heard of it: now its form says so.
+      if (!again && (err as { code?: string }).code === "not_found") setState("jobs", (l) => l.filter((x) => x.id !== props.job.id));
+      else setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -501,11 +509,12 @@ export function JobEditor(props: {
       <footer class="form-foot">
         <div class="form-column">
           <Show when={error()}><div class="form-error" role="alert">{error()}</div></Show>
+          <Show when={gone()}><p class="form-note" role="status"><StateSign of="needs" /> This task was deleted.</p></Show>
           <div class="form-foot-line">
             <button type="button" class="btn btn-ghost" onClick={props.onCancel}>Cancel</button>
             <button type="submit" class="btn btn-primary" disabled={busy() || live()?.last_status === "checking"}>
               <Show when={busy()}><Spinner size={14} /></Show>
-              {props.saveLabel ?? "Save"}
+              {props.saveLabel ?? (gone() ? "Save as a new task" : "Save")}
             </button>
           </div>
         </div>

@@ -6,6 +6,7 @@ import { confirmDialog, setBotEditor, setJobEditor, setSettingsTab, toast, toast
 import { openSession } from "./workspace";
 import type { MenuItem } from "../components/primitives";
 import { describeSchedule, planOf, timeWords } from "./schedule";
+import { clock } from "./sharedClock";
 import { timeOf, when, whenIn } from "./when";
 
 /** The run's live state is separate from whether future runs are scheduled. */
@@ -46,7 +47,7 @@ export function jobScheduleStatus(j: Job) {
 
 /** The day of what is to come: "today", "tomorrow", "Mon", "Dec 28". */
 function dayOf(at: number) {
-  const days = Math.round((new Date(at).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
+  const days = Math.round((new Date(at).setHours(0, 0, 0, 0) - new Date(clock()).setHours(0, 0, 0, 0)) / 86_400_000);
   return days < 1 ? "today" : days < 2 ? "tomorrow" : when(at);
 }
 export const nextAt = (at: number) => `${dayOf(at)} at ${timeOf(at)}`;

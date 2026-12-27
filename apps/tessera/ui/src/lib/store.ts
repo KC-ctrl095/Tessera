@@ -20,6 +20,7 @@ import type { ApprovalDecision } from "../proto/ApprovalDecision";
 import type { AssistantPart } from "../proto/AssistantPart";
 import type { Bot } from "../proto/Bot";
 import type { ContentPart } from "../proto/ContentPart";
+import type { PictureRef } from "../proto/PictureRef";
 import type { Delivery } from "../proto/Delivery";
 import type { DeviceInfo } from "../proto/DeviceInfo";
 import type { DirEntry } from "../proto/DirEntry";
@@ -65,10 +66,11 @@ import type { NoteVersion } from "../proto/NoteVersion";
 import { connectionGeneration } from "./connectionGeneration";
 import { backend } from "./backend";
 import { machinesChanged } from "./machines";
-import type { ClientConfig, ConnectionStatus } from "./transport";
+import { heardNow, heardThen, type ClientConfig, type ConnectionStatus } from "./transport";
+import { inPicture } from "./picture";
 import type { NewChatDraft } from "./workspace";
 import { toast } from "./ui";
-import { reducedMotion } from "./util";
+import { lsGet, lsSet, reducedMotion } from "./util";
 
 export type ToolResultEntry = Extract<Entry, { kind: "tool_result" }>;
 export type AssistantEntry = Extract<Entry, { kind: "assistant" }>;
@@ -224,8 +226,11 @@ export const [state, setState] = createStore<AppState>({
 // ── hooks the workspace registers (avoids an import cycle) ───────────────
 
 let openSessionIds: () => string[] = () => [];
-export function setOpenSessionsProvider(fn: () => string[]) {
-  openSessionIds = fn;
+/** Those the app begins with. */
+let firstSessionIds: () => string[] = () => [];
+export function setOpenSessionsProvider(open: () => string[], first: () => string[]) {
+  openSessionIds = open;
+  firstSessionIds = first;
 }
 const removedListeners = new Set<(id: string, lost?: boolean) => void>();
 const mosaicListeners = new Set<(layout: MosaicLayout) => void>();
@@ -246,9 +251,9 @@ export function onBoardRemoved(cb: (id: string) => void) {
   boardRemovedListeners.add(cb);
   return () => boardRemovedListeners.delete(cb);
 }
-const bootListeners = new Set<() => void>();
-/** Called after every successful (re)connect, once the lists are loaded. */
-export function onBootstrapped(cb: () => void) {
+const bootListeners = new Set<(again: boolean) => void>();
+/** Called after every successful (re)connect, once the lists are loaded; `again`: on the same connection, after lost events. */
+export function onBootstrapped(cb: (again: boolean) => void) {
   bootListeners.add(cb);
   return () => bootListeners.delete(cb);
 }
@@ -532,8 +537,8 @@ export function newSessionState(info: SessionInfo): SessionState {
     pending: [],
     thinkMs: {},
     toolMs: {},
-    turnStart: isBusy(info) ? Date.now() : null,
-    statusSince: Date.now(),
+    turnStart: isBusy(info) ? heardNow() : null,
+    statusSince: heardNow(),
     rewind: null,
   };
 }
@@ -564,9 +569,9 @@ export function upsertSession(raw: SessionInfo, newBaseline = false): boolean {
   for (const { call_id } of s.info.commands ?? []) {
     if (s.background[call_id] && !info.commands?.some((c) => c.call_id === call_id)) setState("sessions", info.id, "background", call_id, undefined!);
   }
-  if (s.info.status !== info.status) setState("sessions", info.id, "statusSince", Date.now());
+  if (s.info.status !== info.status) setState("sessions", info.id, "statusSince", heardNow());
   setState("sessions", info.id, "info", reconcile(info));
-  if (!wasRunning && isBusy(info)) setState("sessions", info.id, "turnStart", Date.now());
+  if (!wasRunning && isBusy(info)) setState("sessions", info.id, "turnStart", heardNow());
   else if (wasRunning && !isBusy(info)) setState("sessions", info.id, "turnStart", null);
   // When a turn is over, no stream or tool can still be live.
   if (info.status === "idle" || info.status === "error" || info.status === "interrupted") {
@@ -588,7 +593,8 @@ export const goesOn = (e: ToolResultEntry | undefined) => {
 };
 
 /** Insert entries (sorted by seq, deduped) into a session draft. */
-function mergeEntries(d: SessionState, entries: Entry[]) {
+/** `heard`: it is told as it happens, not after a gap. */
+function mergeEntries(d: SessionState, entries: Entry[], heard?: boolean) {
   if (!d.entries.length && !d.pending.length && !Object.keys(d.running).length && entries.every((e, i) => !i || e.seq > entries[i - 1].seq)) {
     // A normal initial snapshot is already sorted/unique. Install its plain data once rather
     // than traversing thousands of entries through the mutable draft's proxies and setters.
@@ -617,7 +623,7 @@ function mergeEntries(d: SessionState, entries: Entry[]) {
     if (e.kind === "tool_result") {
       d.results[e.call_id] = e;
       const live = d.running[e.call_id];
-      if (live) d.toolMs[e.call_id] = Math.max(0, Date.now() - live.startedAt);
+      if (live && heard) d.toolMs[e.call_id] = Math.max(0, heardNow() - live.startedAt);
       if (goesOn(e)) d.background[e.call_id] = live ?? { call_id: e.call_id, name: e.tool, output: "", startedAt: e.ts };
       delete d.running[e.call_id];
     }
@@ -626,7 +632,7 @@ function mergeEntries(d: SessionState, entries: Entry[]) {
         // Prefer the ID. A legacy echo can only match by text, and was not said before the message was written.
         const text = plainText(e.content);
         const i = d.pending.findIndex((p) => e.client_id ? p.id === e.client_id : e.ts > p.at - 60_000 && plainText(p.content) === text);
-        if (i >= 0) d.pending.splice(i, 1);
+        if (i >= 0) keepMine(e, d.pending.splice(i, 1)[0]);
       }
       // Its place in the chat takes over from its place in the queue, in the same change.
       const i = e.client_id ? d.queued.findIndex((q) => q.client_id === e.client_id) : -1;
@@ -636,6 +642,15 @@ function mergeEntries(d: SessionState, entries: Entry[]) {
   if (d.entries.length && d.info.last_seq < d.entries[d.entries.length - 1].seq) {
     d.info.last_seq = d.entries[d.entries.length - 1].seq;
   }
+}
+
+/** The pictures of `had` are here: they stay when the server only tells of them (`negotiate_pictures`). */
+function keepMine(e: object, had: object) {
+  const [now, before] = [e, had] as { content?: { data?: string | PictureRef }[] }[];
+  now.content?.forEach((p, i) => {
+    const mine = before.content?.[i]?.data as string;
+    if (mine?.length / 4 === Math.ceil((p.data as PictureRef)?.size / 3)) p.data = mine;
+  });
 }
 
 /** The queue as the server has it. What was taken out of it is not on its way any more either. */
@@ -660,15 +675,27 @@ export function plainText(parts: ContentPart[]): string {
     .join("\n");
 }
 
-/** The server's copy of a part being written, in the part on the page. Words that came here since it was made stay. */
-function takePart(mine: AssistantPart | undefined, theirs: AssistantPart): AssistantPart {
+/** How much of each part being written stands here: what comes behind that came after the question for the server's copy. */
+const written = (id: string) => (flushDeltas(), state.sessions[id]?.streaming?.content.map((p) => ("text" in p ? p.text.length : 0)) ?? []);
+
+/**
+ * The server's copy of a part being written, in the part on the page. Words that came here since it was made stay. What
+ * stood here before the question (`known`) can have gaps, or be missing: the rest goes on behind the copy, once.
+ */
+function takePart(mine: AssistantPart | undefined, theirs: AssistantPart, known = 0): AssistantPart {
   if (mine?.type !== theirs.type) return theirs;
   const key = theirs.type === "tool_call" ? "arguments" : "text";
-  const [had, now] = [mine, theirs].map((p) => (p as unknown as Record<string, string>)[key]);
-  return Object.assign(mine, theirs, had?.startsWith(now) ? { [key]: had } : {});
+  let [had = "", now] = [mine, theirs].map((p) => (p as unknown as Record<string, string>)[key]);
+  if (known > now.length || !had.startsWith(now)) {
+    had = key === "text" ? had.slice(known) : "";
+    let both = Math.min(had.length, now.length);
+    while (!now.endsWith(had.slice(0, both))) both--;
+    had = now + had.slice(both);
+  }
+  return Object.assign(mine, theirs, { [key]: had });
 }
 
-function applySnapshot(raw: SessionSnapshot, incremental: boolean, sinceEvent = sessionEventClock) {
+function applySnapshot(raw: SessionSnapshot, incremental: boolean, sinceEvent: number, known: number[]) {
   if (removedSince(raw.info.id, sinceEvent)) return;
   // A snapshot may include hundreds of helpers. Publish one reactive change,
   // not one global catalog scan per child (rewind, helper cards, sidebar).
@@ -691,6 +718,7 @@ function applySnapshot(raw: SessionSnapshot, incremental: boolean, sinceEvent = 
       produce((d) => {
         if (d.info.status !== snap.info.status) d.statusSince = Date.now();
         d.info = snap.info;
+        if (d.historyRevision !== (snap.history_revision ?? 0)) d.rewind = null; // (It is done: these are the messages after it.)
         d.historyRevision = snap.history_revision ?? 0;
         const through = d.entries.at(-1)?.seq ?? 0;
         if (!incremental) {
@@ -698,9 +726,10 @@ function applySnapshot(raw: SessionSnapshot, incremental: boolean, sinceEvent = 
           d.hasOlderHistory = snap.history_before != null;
           // Unchanged entries retain their object identity, so a live rewind
           // never re-renders the kept prefix. Changed/reused seqs get fresh data.
-          const previous = d.entries;
-          const entries = snap.entries.map((e, i) => {
-            const old = previous[i];
+          const previous = new Map(unwrap(d.entries).map((e) => [e.seq, e]));
+          const entries = snap.entries.map((e) => {
+            const old = previous.get(e.seq);
+            if (old?.ts === e.ts) keepMine(e, old);
             return old && JSON.stringify(unwrap(old)) === JSON.stringify(e) ? old : e;
           });
           d.entries = [];
@@ -729,8 +758,8 @@ function applySnapshot(raw: SessionSnapshot, incremental: boolean, sinceEvent = 
         // news where they are: others in their place would be another answer, its rows drawn anew and their
         // place in the view lost.
         if (was && now && !snap.entries.some((e) => e.kind === "assistant" && e.seq > through)) {
-          if (!listened) was.content.splice(content.length);
-          content.forEach((p, i) => { was.content[i] = takePart(was.content[i], p); });
+          if (known.length > content.length) was.content.splice(content.length);
+          content.forEach((p, i) => { was.content[i] = takePart(was.content[i], p, known[i]); });
           Object.assign(was, now);
         } else d.streaming = now && content.length ? { content, ...now, startedAt: Date.now(), ended: false } : null;
         const { step_since, step_over } = d.info.now ?? {};
@@ -756,7 +785,7 @@ function applySnapshot(raw: SessionSnapshot, incremental: boolean, sinceEvent = 
   });
 }
 
-const inflight = new Map<string, { promise: Promise<void>; generation: number; connection: number }>();
+const inflight = new Map<string, { promise: Promise<void>; generation: number; connection: number; gaps: number }>();
 export const historyPaging = {
   pages: new Map<string, { before: number | null }>(),
   inflight: new Map<string, Promise<void>>(),
@@ -805,7 +834,9 @@ const historyThrough = new Map<string, number>();
 const sessionEvents = new Map<string, number>();
 export let sessionEventClock = 0;
 const changedSince = (id: string, mark: number) => (sessionEvents.get(id) ?? 0) > mark;
-export const removedSince = (id: string, mark: number) => changedSince(id, mark) && !state.sessions[id];
+/** Deleted chats. (One that was heard of and isn't here need not be: at a start its page can come before the list.) */
+const removals = new Map<string, number>();
+export const removedSince = (id: string, mark: number) => (removals.get(id) ?? 0) > mark;
 
 const boardLoads = new Map<string, { connection: number; promise: Promise<void> }>();
 /** Large board events carry only a reference. Visible views ask for the body once. */
@@ -840,10 +871,21 @@ function upsertBoard(board: Whiteboard) {
   setState("boards", board.id, reconcile(value));
 }
 
+/** Read here before events were missed (the line broke, or this device fell behind): what they told isn't here until the
+ *  chat is asked for again. The start does that for those in tiles, whoever opens one of the others for that one. */
+const behind = new Set<string>();
+/** How often that happened: an answer that was asked for before it doesn't settle it. */
+let gaps = 0;
+function allBehind() {
+  gaps++;
+  for (const id of inflight.keys()) behind.add(id);
+  for (const s of Object.values(state.sessions)) if (s.loaded) behind.add(s.info.id);
+}
 export function ensureLoaded(id: string): Promise<void> {
-  const s = state.sessions[id];
-  if (s?.loaded) return Promise.resolve();
-  return loadSession(id, false);
+  const loaded = !!state.sessions[id]?.loaded, coming = inflight.get(id);
+  if (loaded && !behind.has(id)) return Promise.resolve();
+  if (coming?.gaps === gaps && coming.generation === bootGen && coming.connection === connectionGeneration()) return coming.promise;
+  return loadSession(id, loaded || !!coming);
 }
 
 export function loadSession(id: string, incremental: boolean, round = 0): Promise<void> {
@@ -860,10 +902,11 @@ export function loadSession(id: string, incremental: boolean, round = 0): Promis
   const since = incremental && s?.loaded
     ? Math.min(historyThrough.get(id) ?? 0, s.entries.length ? s.entries[s.entries.length - 1].seq : 0)
     : undefined;
-  const seen = sessionEventClock;
-  const generation = bootGen;
+  const seen = sessionEventClock, known = written(id);
+  const generation = bootGen, asked = gaps;
   const connection = connectionGeneration();
   const current = () => generation === bootGen && connection === connectionGeneration();
+  const caughtUp = () => { if (asked === gaps) behind.delete(id); };
   const p = api
     .getSession(id, since, since === undefined ? {} : undefined)
     .then((snap) => {
@@ -871,16 +914,18 @@ export function loadSession(id: string, incremental: boolean, round = 0): Promis
       if (since !== undefined && (state.sessions[id]?.historyRevision ?? 0) !== (snap.history_revision ?? 0)) {
         // Reused seqs are not a continuation. Replace from a full snapshot,
         // but keep the live view mounted while it arrives (including its draft).
-        const before = sessionEventClock;
+        const before = sessionEventClock, had = written(id);
         return api.getSession(id, undefined, {}).then((full) => {
           if (!current() || removedSince(id, before)) return;
-          applySnapshot(full, false, before);
+          caughtUp();
+          applySnapshot(full, false, before, had);
           historyThrough.set(id, full.entries.length ? full.entries[full.entries.length - 1].seq : 0);
           if (changedSince(id, seen)) loadAgain.add(id);
         });
       }
       if (removedSince(id, seen)) return;
-      applySnapshot(snap, since !== undefined, seen);
+      caughtUp();
+      applySnapshot(snap, since !== undefined, seen, known);
       historyThrough.set(id, snap.entries.length ? snap.entries[snap.entries.length - 1].seq : (since ?? 0));
       // Shorter than what we had: it was rewound while we weren't listening, so
       // what we hold after that point may differ. Reload it all (once this load is done).
@@ -910,7 +955,7 @@ export function loadSession(id: string, incremental: boolean, round = 0): Promis
           if (requestedHistory.has(id) && connection === connectionGeneration()) void loadSession(id, true, nextRound).catch(() => {});
         }, 300);
     });
-  inflight.set(id, { promise: p, generation, connection });
+  inflight.set(id, { promise: p, generation, connection, gaps });
   return p;
 }
 
@@ -983,7 +1028,8 @@ let bootGen = 0;
 let bootstrapConnection: number | undefined;
 
 // A task boundary after paint, not a microtask (which can still block input).
-const afterPaint = () => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+// (A hidden page is never painted: it would wait with old lists until somebody looks.)
+const afterPaint = () => new Promise<void>((resolve) => (document.hidden ? setTimeout(resolve, 0) : requestAnimationFrame(() => setTimeout(resolve, 0))));
 
 function upsertSummary(info: SessionInfo, baseline: boolean) {
   const existing = state.sessions[info.id];
@@ -993,28 +1039,92 @@ function upsertSummary(info: SessionInfo, baseline: boolean) {
   upsertSession(existing?.loaded ? { ...info, task: existing.info.task } : info, baseline);
 }
 
-/** Called on every (re)connect. Critical metadata first, other lists after paint. */
-export async function bootstrap() {
-  const gen = ++bootGen;
-  const eventsBefore = new Map(sessionEvents);
-  for (const id of olderInflight.keys()) {
-    if (state.sessions[id]) setState("sessions", id, "loadingOlderHistory", false);
+/** When the last of everything came (null: it is on its way), whether events were lost meanwhile, and the next time then. */
+let cameAt: number | null = 0, owed = false, next: ReturnType<typeof setTimeout> | undefined;
+const ENOUGH = 30_000;
+
+/** Called on every (re)connect. `again`: the connection stands, but events were lost on it (`fellBehind`). */
+export function bootstrap(again = false): Promise<void> {
+  if (!again) {
+    bootGen++;
+    for (const id of olderInflight.keys()) {
+      if (state.sessions[id]) setState("sessions", id, "loadingOlderHistory", false);
+    }
+    olderInflight.clear();
   }
-  olderInflight.clear();
+  const gen = bootGen, connection = connectionGeneration();
+  const current = () => gen === bootGen && connection === connectionGeneration();
+  clearTimeout(next);
+  cameAt = null;
+  owed = false;
+  return everything(again, connection, current).finally(() => {
+    if (!current()) return;
+    cameAt = Date.now();
+    if (owed) askAgain(ENOUGH);
+  });
+}
+function askAgain(ms: number) {
   const connection = connectionGeneration();
-  const info = await api.hello();
-  if (gen !== bootGen || connection !== connectionGeneration()) return;
-  setState("server", info);
-  if (info.light_events) await rpc<boolean>("negotiate_events").catch(() => false);
-  if (gen !== bootGen || connection !== connectionGeneration()) return;
-  const [first, bots] = await Promise.all([
-    info.session_list_pages
-      ? api.listSessionPage(false, null, openSessionIds())
-      : api.listSessions(false).then((sessions): SessionListPage => ({ sessions, next_cursor: null })),
-    api.listBots().catch(() => [] as Bot[]),
+  clearTimeout(next);
+  next = setTimeout(() => { if (connection === connectionGeneration()) void bootstrap(true).catch(() => {}); }, ms);
+}
+
+/** The server dropped events for us, whatever they told: everything is asked for again. On a slow line that may be what
+ *  lets us fall behind the next time, so half a minute lies between. What the panes show doesn't wait for that. */
+function fellBehind() {
+  // A lost event could have switched voice off. Stop first, then refresh.
+  const tick = setVoiceRouteTick(n => n + 1), connection = connectionGeneration();
+  // (By the clock: a timer stands still in a phone that sleeps. One that was set back says nothing.)
+  const since = cameAt === null ? 0 : Date.now() - cameAt;
+  if (since < 0 || since >= ENOUGH) return void bootstrap(true).catch(() => {});
+  if (cameAt === null) owed = true;
+  else askAgain(ENOUGH - since);
+  void api.hello().then((info) => {
+    if (tick === voiceRouteTick() && connection === connectionGeneration() && state.server) {
+      setState("server", { voice_engine: info.voice_engine, voice: info.voice, voice_talk: info.voice_talk });
+    }
+  }).catch(() => {});
+  allBehind();
+  void resyncOpen();
+  void resyncBoards();
+  machinesChanged();
+}
+
+/** Critical metadata first, other lists after paint. Each goes in as it comes: what is told after it is the newer. */
+async function everything(again: boolean, connection: number, current: () => boolean) {
+  const start = sessionEventClock;
+  // What was told before the start of a new line may still be the old one's.
+  if (bootstrapConnection !== connection) sessionConnections.clear();
+  allBehind();
+  const lost = gaps;
+  // All of it in one breath: on a phone's network a question that waits for the answer to the one before costs a tenth of
+  // a second, or three. A server from before one of them says that it doesn't know it.
+  const held = new Set(openSessionIds().filter(followed)), asked = new Set([...held, ...firstSessionIds()]);
+  if (!again) {
+    // Of the chats that aren't held here the server keeps the words to itself. Those asked for in this breath are named too:
+    // in the apps each question goes its own way, and theirs may be there first.
+    const here = Object.values(state.sessions).filter((s) => s.loaded).map((s) => s.info.id);
+    void rpc("follow_chats", { session_ids: [...new Set([...here, ...asked])] }).catch(() => {});
+    void rpc("negotiate_events").catch(() => {});
+    void rpc("negotiate_pictures").catch(() => {});
+  }
+  const tick = voiceRouteTick(), hello = api.hello();
+  const page = api.listSessionPage(false, null, openSessionIds());
+  page.catch(() => {});
+  const listed = api.listBots().then((bots) => { if (current()) setState("bots", reconcile(bots, { key: "id" })); }, () => {});
+  const loads = resync(held);
+  for (const id of asked) if (!held.has(id)) void ensureLoaded(id).catch(() => {}); // (Its tile says what is wrong with it.)
+  const info = await hello;
+  if (!current()) return;
+  // (Voice that was switched off or moved meanwhile stays so.)
+  const { voice_engine, voice, voice_talk } = state.server ?? info;
+  setState("server", tick === voiceRouteTick() ? info : { ...info, voice_engine, voice, voice_talk });
+  const [first] = await Promise.all([
+    info.session_list_pages ? page : api.listSessions(false).then((sessions): SessionListPage => ({ sessions, next_cursor: null })),
+    listed,
   ]);
   const sessions = first.sessions;
-  if (gen !== bootGen || connection !== connectionGeneration()) return;
+  if (!current()) return;
   const newBaseline = bootstrapConnection !== connection;
   bootstrapConnection = connection;
   const open = new Set(openSessionIds());
@@ -1022,41 +1132,37 @@ export async function bootstrap() {
     const seen = new Set<string>();
     for (const s of sessions) {
       seen.add(s.id);
-      if (info.session_list_pages) upsertSummary(s, newBaseline);
-      else upsertSession(s, newBaseline);
+      if (removedSince(s.id, start)) continue;
+      // (What was told of a chat since the start may be newer than the list.)
+      const baseline = newBaseline && sessionConnections.get(s.id) !== connection;
+      if (info.session_list_pages) upsertSummary(s, baseline);
+      else upsertSession(s, baseline);
     }
     // A first page is not a complete catalog. Remove absent rows only when
     // all pages have arrived (open tiles/helpers are independently synced).
     if (!info.session_list_pages) for (const id of Object.keys(state.sessions)) {
       if (!seen.has(id) && !open.has(id) && !unsent(state.sessions[id])) setState("sessions", produce((d) => void delete d[id]));
     }
-    setState("bots", reconcile(bots, { key: "id" }));
     setState("botsLoaded", true);
     setState("sessionsLoaded", true);
     setState("ready", true);
     setState("everConnected", true);
   });
-  for (const cb of bootListeners) cb();
-  // Restored tiles request their newest history immediately, not behind jobs,
-  // boards, notes, providers or the rest of the sidebar catalog.
-  const resync = resyncOpen();
-  void (async () => {
+  for (const cb of bootListeners) cb(again);
+  machinesChanged(); // (whatever came or went while this app was away)
+  const others = resyncOpen(asked);
+  const catalog = (async () => {
     await afterPaint();
-    const current = () => gen === bootGen && connection === connectionGeneration();
     if (!current()) return;
     void refreshProviders(); // cached only; explicit refresh remains live
     void resyncBoards();
-    void Promise.all([
-      api.listJobs().catch(() => [] as Job[]),
-      api.listNotes().catch(() => null),
-    ]).then(([jobs, notes]) => {
-      if (!current()) return;
-      batch(() => {
-        setState("jobs", reconcile(jobs, { key: "id" }));
-        setState("notes", reconcile(Object.fromEntries((notes ?? []).map((n) => [n.id, n]))));
-        setState("notesLoaded", notes !== null);
+    void api.listJobs().then((jobs) => { if (current()) setState("jobs", reconcile(jobs, { key: "id" })); }, () => {});
+    void api.listNotes().then((notes) => {
+      if (current()) batch(() => {
+        setState("notes", reconcile(Object.fromEntries(notes.map((n) => [n.id, n]))));
+        setState("notesLoaded", true);
       });
-    });
+    }, () => {});
     if (!info.session_list_pages) return;
     const seen = new Set(sessions.map((s) => s.id));
     let before = first.next_cursor;
@@ -1066,21 +1172,24 @@ export async function bootstrap() {
       const page = await api.listSessionPage(false, before);
       if (!current()) return;
       batch(() => {
-        for (const s of page.sessions) { seen.add(s.id); upsertSummary(s, false); }
+        for (const s of page.sessions) { seen.add(s.id); if (!removedSince(s.id, start)) upsertSummary(s, false); }
       });
       before = page.next_cursor;
       await afterPaint();
     }
     if (!current()) return;
+    if (state.archived) void refreshArchived().catch(() => {});
+    // (Events were lost meanwhile: a chat that moved up between two pages is in none of them. It all comes once more.)
+    if (lost !== gaps) return;
     const open = new Set(openSessionIds());
     batch(() => {
       for (const s of Object.values(state.sessions)) {
-        if (s.info.kind !== "subagent" && !seen.has(s.info.id) && !open.has(s.info.id) && !s.info.private && !unsent(s) && (sessionEvents.get(s.info.id) ?? 0) === (eventsBefore.get(s.info.id) ?? 0))
+        if (s.info.kind !== "subagent" && !seen.has(s.info.id) && !open.has(s.info.id) && !s.info.private && !unsent(s) && !changedSince(s.info.id, start))
           setState("sessions", produce((d) => void delete d[s.info.id]));
       }
     });
   })().catch((e) => console.warn("session catalog failed", e));
-  await resync;
+  await Promise.all([loads, others, catalog]);
 }
 
 let boardsSync: Promise<void> | undefined;
@@ -1109,15 +1218,23 @@ async function resyncBoards(): Promise<void> {
   return promise;
 }
 
-export async function resyncOpen() {
-  // Unseen restored tiles have no history to resync. Previously requested first snapshots
-  // must retry too: a disconnect may have rejected them before loaded became true.
-  const ids = new Set(openSessionIds().filter((id) => state.sessions[id]?.loaded || requestedHistory.has(id)));
+/** Unseen restored tiles have no history to resync. Previously requested first snapshots
+    must retry too: a disconnect may have rejected them before loaded became true. */
+const followed = (id: string) => state.sessions[id]?.loaded || requestedHistory.has(id);
+
+/** `but`: those the start has asked for. */
+export async function resyncOpen(but?: Set<string>) {
+  const ids = new Set(openSessionIds().filter(followed));
   // A closed tile can still contribute a live helper strip or bot count.
   for (const { info } of Object.values(state.sessions)) if (isBusy(info)) {
     if (info.working_for) ids.add(info.id);
     if (!info.internal && info.parent_id && state.sessions[info.parent_id]?.loaded) ids.add(info.parent_id);
   }
+  for (const id of but ?? []) ids.delete(id);
+  await resync(ids);
+}
+
+async function resync(ids: Set<string>) {
   await Promise.all(
     [...ids].map((id) =>
       loadSession(id, true).catch((e) => {
@@ -1135,8 +1252,10 @@ export function removeSessionLocal(id: string, lost?: boolean) {
     d.loaded = d.deleted = true;
     for (const p of d.pending) if (!p.sent) p.refused = CHAT_DELETED;
   }));
+  removals.set(id, ++sessionEventClock);
   requestedHistory.delete(id);
   historyThrough.delete(id);
+  behind.delete(id);
   catchUpAgain.delete(id);
   loadAgain.delete(id);
   historyPages.delete(id);
@@ -1165,10 +1284,12 @@ export function resetServerState() {
   loadAgain.clear();
   catchUpAgain.clear();
   historyThrough.clear();
+  behind.clear();
   boardLoads.clear();
   boardsSync = undefined;
   boardsAgain = false;
   sessionEvents.clear();
+  removals.clear();
   batch(() => {
     setState("server", null);
     setState("sessions", reconcile({}));
@@ -1191,20 +1312,21 @@ export function resetServerState() {
 
 // ── events ───────────────────────────────────────────────────────────────
 
-type DeltaEvent = Extract<Event, { type: "stream_delta" } | { type: "tool_output" }>;
+type DeltaEvent = Extract<Event, { type: "stream_delta" } | { type: "tool_output" }> & { heard?: number };
 
 // Stream deltas (and a running tool's output) arrive dozens of times a second
 // per tile, and every one used to re-run everything that reads the stream.
 // They are buffered and applied once per frame instead (adjacent deltas of the
 // same part, or output of the same call, merged), and any other event flushes
-// the buffer first so ordering is preserved.
+// the buffer first so ordering is preserved. Each keeps the moment it was
+// heard at: a thought begins and ends with one.
 const deltaBuf: DeltaEvent[] = [];
 let deltaRaf = 0;
 let deltaTimer: ReturnType<typeof setTimeout> | undefined;
 
 function scheduleDeltas() {
   if (deltaRaf) return;
-  deltaRaf = requestAnimationFrame(flushDeltas);
+  deltaRaf = requestAnimationFrame(() => inPicture(flushDeltas));
   // rAF does not run in hidden tabs: never let deltas pile up there.
   deltaTimer = setTimeout(flushDeltas, 120);
 }
@@ -1243,7 +1365,7 @@ export function flushDeltas() {
   if (!deltaBuf.length) return;
   const evs = coalesce(deltaBuf.splice(0));
   batch(() => {
-    for (const e of evs) applyEventInner(e);
+    for (const e of evs) heardThen(e.heard!, () => applyEventInner(e));
   });
 }
 
@@ -1251,16 +1373,23 @@ export function applyEvent(e: Event) {
   // The remote browser's events (frames above all) are lib/browser.ts's alone.
   if ((e.type as string).startsWith("browser_")) return;
   // A machine came, went, was paused or changed what it allows (lib/machines.ts).
-  if ((e.type as string) === "machines_changed") return machinesChanged();
+  if (e.type === "machines_changed") return machinesChanged(e.activity);
   const sid = "session_id" in e ? e.session_id : e.type === "session_updated" ? e.session.id : undefined;
   if (sid) sessionEvents.set(sid, ++sessionEventClock);
   if (e.type === "stream_delta" || e.type === "tool_output") {
+    (e as DeltaEvent).heard = heardNow();
     deltaBuf.push(e);
     scheduleDeltas();
     return;
   }
   if (deltaBuf.length) flushDeltas();
   batch(() => applyEventInner(e));
+}
+
+/** One more item in a chat nobody opened here. */
+function noteEntry({ info, running }: SessionState, seq: number, call?: string) {
+  if (seq > info.last_seq) setState("sessions", info.id, "info", "last_seq", seq);
+  if (call && running[call]) setState("sessions", info.id, "running", produce((r) => void delete r[call]));
 }
 
 function applyEventInner(e: Event) {
@@ -1306,26 +1435,28 @@ function applyEventInner(e: Event) {
     case "entry_added": {
       const s = state.sessions[e.session_id];
       if (!s) return;
-      if (!s.loaded) {
-        const { entry } = e;
-        if (entry.seq > s.info.last_seq) setState("sessions", e.session_id, "info", "last_seq", entry.seq);
-        if (entry.kind === "tool_result" && s.running[entry.call_id]) setState("sessions", e.session_id, "running", produce((r) => void delete r[entry.call_id]));
-        return;
-      }
+      if (!s.loaded) return noteEntry(s, e.entry.seq, e.entry.kind === "tool_result" ? e.entry.call_id : undefined);
       setState(
         "sessions",
         e.session_id,
         produce((d) => {
           if (e.entry.kind === "assistant" && d.streaming) {
             if (d.streaming.thinkStart) {
-              d.thinkMs[e.entry.seq] = (d.streaming.thinkEnd ?? Date.now()) - d.streaming.thinkStart;
+              d.thinkMs[e.entry.seq] = (d.streaming.thinkEnd ?? heardNow()) - d.streaming.thinkStart;
             }
             if (d.streaming.ended) d.streaming = null;
           }
-          mergeEntries(d, [e.entry]);
+          mergeEntries(d, [e.entry], true);
         }),
       );
       historyPaging.rest(e.session_id);
+      return;
+    }
+    case "entry_noted": {
+      const s = state.sessions[e.session_id];
+      // Held here and the server doesn't know: once it is asked for, what was missed comes, and from then on everything.
+      if (s?.loaded) void loadSession(e.session_id, true).catch(() => {});
+      else if (s) noteEntry(s, e.seq, e.call_id);
       return;
     }
     case "entries_changed": {
@@ -1341,6 +1472,7 @@ function applyEventInner(e: Event) {
           for (const n of e.entries) {
             const i = d.entries.findIndex((x) => x.seq === n.seq);
             if (i < 0) continue;
+            keepMine(n, d.entries[i]);
             d.entries[i] = n;
             if (n.kind !== "tool_result") continue;
             d.results[n.call_id] = n;
@@ -1358,7 +1490,7 @@ function applyEventInner(e: Event) {
         content: [],
         model: e.model,
         author: e.author ?? s.info.bot_id,
-        startedAt: Date.now(),
+        startedAt: heardNow(),
         ended: false,
       });
       return;
@@ -1372,12 +1504,12 @@ function applyEventInner(e: Event) {
           content: [],
           model: s.streaming?.model ?? s.info.model,
           author: s.streaming?.author ?? s.info.bot_id,
-          startedAt: Date.now(),
+          startedAt: heardNow(),
           ended: false,
         });
       }
       const st = state.sessions[e.session_id].streaming!;
-      const now = Date.now();
+      const now = heardNow();
       if (d.part === "thinking" && !st.thinkStart) setState("sessions", e.session_id, "streaming", "thinkStart", now);
       if (d.part !== "thinking" && st.thinkStart && !st.thinkEnd)
         setState("sessions", e.session_id, "streaming", "thinkEnd", now);
@@ -1446,7 +1578,7 @@ function applyEventInner(e: Event) {
         call_id: e.call_id,
         name: e.name,
         output: "",
-        startedAt: Date.now(),
+        startedAt: heardNow(),
       });
       return;
     }
@@ -1461,7 +1593,7 @@ function applyEventInner(e: Event) {
           call_id: e.call_id,
           name: "tool",
           output: "",
-          startedAt: Date.now(),
+          startedAt: heardNow(),
         });
       }
       // Nobody opened this chat: what its command wrote so far comes with it when somebody does.
@@ -1536,17 +1668,7 @@ function applyEventInner(e: Event) {
       });
       return;
     case "resync":
-      // A lost event could have switched voice off. Stop first, then refresh.
-      const tick = setVoiceRouteTick(n => n + 1), connection = connectionGeneration();
-      void api.hello().then((info) => {
-        if (tick === voiceRouteTick() && connection === connectionGeneration() && state.server) {
-          setState("server", { voice_engine: info.voice_engine, voice: info.voice, voice_talk: info.voice_talk });
-        }
-      }).catch(() => {});
-      // The server dropped events for us: reload what the panes show.
-      void resyncOpen();
-      void resyncBoards();
-      return;
+      return fellBehind();
     case "notice": {
       // Chat progress, reconnects and automatic retry notices already live
       // in the transcript. Toast only errors and server-wide notices.
@@ -1647,13 +1769,27 @@ export function defaultModel(): ModelRef | null {
 /** Nothing can answer yet: connecting an AI comes first. */
 export const noAi = () => state.providersLoaded && !defaultModel();
 
+/** What the models were called here last: on a slow line the chats are there seconds before the list of the models. */
+let names: Record<string, string> | undefined;
+
+/** Before that list a model has the name it had last time, or none: no name that changes. */
 export function modelLabel(ref: ModelRef | null | undefined): string {
-  if (!ref) return "Default model";
+  const loaded = state.providersLoaded;
+  if (!loaded) ref ??= state.server?.default_model;
+  if (!ref) return loaded ? "Default model" : "";
+  const key = `${ref.provider}/${ref.model}`;
+  names ??= lsGet<Record<string, string>>("tessera.models", {});
+  if (!loaded) return names[key] ?? "";
   // Claude Code lists its newest models as "opus" and no old ones: their own IDs read like the names it gives ("Opus 5.6").
   const name = findModel(ref)?.name ?? ref.model?.replace(/^claude-([a-z])([a-z]+)-(\d+)(?:-(\d\d?))?(-\d{8})?$/, (_, a, b, n, m) => a.toUpperCase() + b + " " + n + (m ? "." + m : ""));
   // Several ChatGPT or Claude accounts: which one ("GPT-5.5 · Work").
   const tag = accountTag(ref.provider);
-  return tag ? `${name} · ${tag}` : name;
+  const label = tag ? `${name} · ${tag}` : name;
+  if (names[key] !== label) {
+    names[key] = label;
+    lsSet("tessera.models", names);
+  }
+  return label;
 }
 
 /** A subscription account's short name, when there are several of its kind ("Work"; the usual one "ChatGPT"). */

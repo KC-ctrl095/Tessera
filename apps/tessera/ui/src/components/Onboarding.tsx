@@ -10,7 +10,7 @@ import "../styles/onboarding.css";
 import "../styles/setup.css";
 import "../styles/ux-start.css";
 import { isLocalEndpoint, pairAndConnect, pairLinkAndConnect } from "../lib/app";
-import { forgetServerEntry, saveServer } from "../lib/savedServers";
+import { forgetServerEntry, saveServer } from "../lib/serverEntry";
 import { backend, webAccess } from "../lib/backend";
 import { isDesktopApp } from "../lib/native";
 import { INSTALL_COMMAND } from "../lib/repo";

@@ -16,6 +16,7 @@
 //! the graphical session ([`super::desktop`]). Stopping one kills its whole
 //! process group and what it started.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -293,6 +294,7 @@ impl Access {
         if !self.desktop {
             keep.extend(self.kept());
         }
+        let keep = Around::new(keep);
         let mut out = Vec::new();
         let mut budget = 20_000usize;
         for (f, _) in self.folders.iter().filter(|(_, w)| *w) {
@@ -302,13 +304,53 @@ impl Access {
     }
 }
 
+/// The places `open_up` goes around. It asks about every entry it meets (by
+/// its full path), with every command, and a home folder has hundreds: an
+/// answer is a look or a few, not a comparison with each place.
+struct Around {
+    places: HashSet<PathBuf>,
+    /// Each of them and every folder above it.
+    above: HashSet<PathBuf>,
+}
+
+impl Around {
+    fn new(places: impl IntoIterator<Item = PathBuf>) -> Self {
+        let places: HashSet<PathBuf> = places.into_iter().collect();
+        let above = places.iter().flat_map(|p| p.ancestors());
+        let above = above.map(Path::to_path_buf).collect();
+        Self { places, above }
+    }
+
+    /// `p` is one of them or lies in one.
+    fn holds(&self, p: &Path) -> bool {
+        p.ancestors().any(|a| Self::look(&self.places, a))
+    }
+
+    /// `p` is one of them or one lies in it.
+    fn is_in(&self, p: &Path) -> bool {
+        Self::look(&self.above, p)
+    }
+
+    fn look(at: &HashSet<PathBuf>, p: &Path) -> bool {
+        #[cfg(test)]
+        LOOKED.with(|n| n.set(n.get() + 1));
+        at.contains(p)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread looked for a path among such places.
+    static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `dir` writable as a whole, or (holding something in `keep`) entry by
 /// entry; `budget` bounds the entries looked at (past it, less is writable).
-fn open_up(dir: &Path, keep: &[PathBuf], out: &mut Vec<PathBuf>, budget: &mut usize, depth: u32) {
-    if keep.iter().any(|k| dir.starts_with(k)) {
+fn open_up(dir: &Path, keep: &Around, out: &mut Vec<PathBuf>, budget: &mut usize, depth: u32) {
+    if keep.holds(dir) {
         return;
     }
-    if !keep.iter().any(|k| k.starts_with(dir)) {
+    if !keep.is_in(dir) {
         out.push(dir.to_path_buf());
         return;
     }
@@ -330,7 +372,7 @@ fn open_up(dir: &Path, keep: &[PathBuf], out: &mut Vec<PathBuf>, budget: &mut us
         }
         if t.is_dir() {
             open_up(&p, keep, out, budget, depth + 1);
-        } else if !keep.iter().any(|k| p.starts_with(k)) {
+        } else if !keep.holds(&p) {
             out.push(p);
         }
     }
@@ -1466,7 +1508,7 @@ async fn admin_command(
             let scrub = crate::auth::value_forms([p]);
             let (Outcome::Finished(r) | Outcome::TimedOut(r) | Outcome::Cancelled(r)) =
                 &mut outcome;
-            r.output = crate::tools::redact_known(&r.output, &scrub);
+            r.output = crate::tools::redact_known(&r.output, &scrub.into());
         }
         outcome
     }
@@ -1749,6 +1791,23 @@ async fn spawn_with(
     }
 }
 
+/// How a command ended, for a server that has its output already: the last
+/// lines of its text (`NodeCall.live`). The server reads the last three.
+pub fn ending(text: &str) -> String {
+    let mut last: Vec<&str> = text.split_inclusive('\n').rev().take(5).collect();
+    last.reverse();
+    let mut out = String::new();
+    for line in last {
+        // One of them may be a whole file without a line break.
+        let cut = crate::util::floor_char(line, 1000);
+        out.push_str(&line[..cut]);
+        if cut < line.len() && line.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// Stop a command: its process group, and every process it started that
 /// is still its descendant (some leave the group), politely then for good.
 pub fn stop_tree(pid: u32) {
@@ -1859,6 +1918,45 @@ mod tests {
             assert!(std::time::Instant::now() < until, "it still runs");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Work that takes longer than a command may: started and waited for with
+    /// the guide's own two commands, it lives on when the waiting one is cut.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn work_outlives_its_command_the_way_the_guide_says() {
+        let guide = include_str!("../../docs/agent/scheduling.md");
+        let dir = tempfile::tempdir().unwrap();
+        let recipe = |with: &str| {
+            let of_it = guide.split('`').find(|code| code.contains(with)).unwrap();
+            of_it.replace("~/project", dir.path().to_str().unwrap())
+        };
+        let run = async |command: String, limit: u64| {
+            let env = vec![("PATH".into(), "/usr/bin:/bin".into())];
+            let (limit, stop) = (Duration::from_millis(limit), CancellationToken::new());
+            let ran = spawn(
+                &command,
+                Path::new("/"),
+                env,
+                None,
+                limit,
+                stop,
+                None,
+                vec![],
+            );
+            ran.await.result().output
+        };
+        let work = "sh -c 'sleep 2; echo round 40 of 40'";
+        let start = recipe("nohup ").replace("python3 train.py", work);
+        let started = run(start, 10_000).await;
+        let pid = started.lines().next().unwrap();
+        assert!(pid.parse::<u32>().is_ok(), "{started}");
+        let wait = recipe("kill -0 PID").replace("PID", pid);
+        let wait = wait.replace("sleep 5", "sleep 0.1");
+        let cut = run(wait.clone(), 500).await;
+        assert!(cut.contains("the time limit"), "{cut}");
+        let over = run(wait, 10_000).await;
+        assert!(over.starts_with("round 40 of 40\n[exit 0"), "{over}");
     }
 
     /// A desktop action stopped halfway (the chat stopped it, or its time
@@ -2713,6 +2811,61 @@ for split in range(len(value) + 1):
             let w = access(&f, &home_rw(&f, false)).writable();
             assert!(!w.iter().any(|x| x.ends_with("elsewhere")), "{w:?}");
         }
+    }
+
+    /// `Around` says what comparing with every place on the list says, also
+    /// for places written in odd ways.
+    #[test]
+    fn around_answers_like_the_whole_list() {
+        let names = ["a", "b", ".c", "a.b", "ab", "é"];
+        let mut pool = vec![PathBuf::from("/"), "a/b".into(), "./a".into(), "..".into()];
+        for x in names {
+            pool.push(format!("/{x}").into());
+            for y in names {
+                let odd = ["/{x}/{y}", "/{x}//{y}", "/{x}/./{y}/", "/{x}/../{y}"];
+                pool.extend(odd.map(|p| p.replace("{x}", x).replace("{y}", y).into()));
+                pool.extend(names.map(|z| PathBuf::from(format!("/{x}/{y}/{z}"))));
+            }
+        }
+        let mut seed = 7usize;
+        let mut pick = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % (1 << 31);
+            pool[(seed >> 8) % pool.len()].clone()
+        };
+        let mut seen = [0; 4];
+        for round in 0..400 {
+            let list: Vec<PathBuf> = (0..round % 9).map(|_| pick()).collect();
+            let around = Around::new(list.clone());
+            for p in (0..80).map(|_| pick()).filter(|p| p.is_absolute()) {
+                let holds = list.iter().any(|k| p.starts_with(k));
+                let is_in = list.iter().any(|k| k.starts_with(&p));
+                assert_eq!(around.holds(&p), holds, "{p:?} in {list:?}");
+                assert_eq!(around.is_in(&p), is_in, "{list:?} in {p:?}");
+                seen[usize::from(holds) * 2 + usize::from(is_in)] += 1;
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 50), "every kind came: {seen:?}");
+    }
+
+    /// A home folder has hundreds of entries and every command goes by all
+    /// of them: a few looks each, however many places are kept.
+    #[test]
+    fn a_full_home_costs_a_few_looks_an_entry() {
+        let f = fixture();
+        for i in 0..300 {
+            std::fs::write(f.home.join(format!("file-{i}")), "").unwrap();
+        }
+        let a = access(&f, &home_rw(&f, false));
+        let before = LOOKED.with(|n| n.get());
+        let open = a.writable();
+        let looked = LOOKED.with(|n| n.get()) - before;
+        assert!(a.kept().len() > 40);
+        let files = open
+            .iter()
+            .filter(|p| p.starts_with(&f.home) && p.is_file());
+        assert!(files.count() >= 300);
+        let deep = f.home.components().count() + 3;
+        assert!(looked <= 350 * deep, "{looked} looks for some 300 entries");
     }
 
     #[test]

@@ -69,6 +69,21 @@ run(async () => {
     await sleep(400);
   }
   const h = helpers(p);
+  // How often something makes the app fetch the computers.
+  const asked = async (act) => {
+    const log = async () => (await (await fetch(`${MOCK}/__mock/requests`)).json());
+    const last = (await log()).at(-1).id;
+    await act();
+    await sleep(500);
+    return (await log()).filter((r) => r.id > last && r.method === "list_machines").length;
+  };
+  // The server dropped news the app was too slow for; the app comes back after it was away.
+  const missedNews = () => fetch(`${MOCK}/__mock/events`, { method: "POST", body: JSON.stringify([{ type: "resync" }]) });
+  const cameBack = () => p.eval(`__mod('lib/store.ts').then(m => m.bootstrap())`);
+  if (!REAL) {
+    const none = await asked(async () => { await missedNews(); await cameBack(); });
+    check(none === 0, "an app that never showed a computer doesn't ask for them, whatever it missed", none);
+  }
   await h.open("machines"); // an old link: lands in Devices
   await p.waitFor(`document.querySelector('.dev-list')`, 8000);
   const nav = await h.tabs();
@@ -129,6 +144,23 @@ run(async () => {
     check(act.on === "dev_desktop" && act.rows.length === 3 && /Ran cargo build --release/.test(act.rows[0]) && /Done/.test(act.rows[0]) && /Build the site/.test(act.rows[0]) && /Refused/.test(act.rows[2]), "Activity: what ran, where it came from, how it ended", act);
     check(await h.noSideScroll(), "…nothing runs off the side");
     await p.shot(`${SHOTS}/activity-desk-dark.png`);
+
+    // An agent at work there: the server says so twice for every action. Activity shows it; what only names computers
+    // (the cards in a chat) doesn't fetch the long list again and again, as a phone on the road would pay for it.
+    const ran = (target) => ws.rpc("mock_machines", { ran: { id: "dev_desktop", action: "run", target, chat: "Build the site", outcome: "done" } });
+    await ran("cargo test");
+    await p.waitFor(`/Ran cargo test/.test(document.querySelector('.act-row')?.textContent)`, 4000).catch(() => {});
+    check(/Ran cargo test/.test(await p.eval(`document.querySelector('.act-row')?.textContent ?? ''`)), "Activity: a new action shows by itself");
+    await p.eval(`__mod('lib/ui.ts').then(m => m.setSettingsTab(null))`);
+    await sleep(300);
+    const working = await asked(async () => { for (let i = 0; i < 5; i++) await ran(`make part${i}`); });
+    check(working === 0, "an agent's actions on a computer make an app that only names it fetch nothing", working);
+    const away = await asked(() => ws.rpc("mock_machines", { online: { id: "dev_desktop", online: true } }));
+    check(away === 1, "…a computer that comes or goes is still fetched, once", away);
+    const behind = await asked(missedNews);
+    check(behind === 1, "…also by an app that was too slow for the server's news", behind);
+    const back = await asked(cameBack);
+    check(back === 1, "…or away while they came", back);
     await h.open("devices");
 
     // who can use it, for a machine only for a bot

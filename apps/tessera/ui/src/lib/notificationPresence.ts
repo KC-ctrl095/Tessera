@@ -101,8 +101,8 @@ export function watchNotifications() {
     createEffect(() => { const to = wentTo(); if (to) untrack(() => isIn(to.id)); });
     // One that ends while they are in it is no news. Alone on the screen it was looked at after a moment, also untouched.
     createEffect(() => {
-      const shown = visible() ? chatsOnScreen() : [];
-      if (last.id && shown.includes(last.id) && news(last.id) && Date.now() - last.at < 10_000) untrack(() => isIn(last.id));
+      const shown = visible() ? chatsOnScreen() : [], id = lastIn();
+      if (id && shown.includes(id) && news(id) && Date.now() - lastAt < 10_000) untrack(() => isIn(id));
       if (shown.length !== 1 || !shown[0] || !news(shown[0])) return;
       const alone = setTimeout(isIn, 3000, shown[0]);
       onCleanup(() => clearTimeout(alone));
@@ -118,13 +118,15 @@ export function watchNotifications() {
 
 /** The chat somebody touched, scrolled or typed in last, or went to, and when. A tile among others that nobody touched
  *  since its turn ended counts as not looked at. */
-let last: { id?: string; at: number } = { at: 0 };
+const [lastIn, setLastIn] = createSignal<string>();
+let lastAt = 0;
 const news = (id: string) => {
   const info = state.sessions[id]?.info;
   return !!info && (!!info.now?.done && !seenHere(info) || inboxItems().some((n) => n.session_id === id && unread(n)));
 };
 function isIn(id: string | undefined) {
-  last = { id, at: Date.now() };
+  lastAt = Date.now();
+  setLastIn(id);
   if (!id || !news(id)) return;
   lookedAt(state.sessions[id].info);
   setInboxItems((all) => all.map((n) => (n.session_id === id && unread(n) ? { ...n, seen: true } : n)));

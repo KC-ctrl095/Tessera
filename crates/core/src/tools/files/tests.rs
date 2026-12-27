@@ -13,7 +13,7 @@ async fn column_and_ordinary_reads_redact_before_cutting() {
     ctx.cwd = dir.path().to_path_buf();
     let secrets = ctx.host.secrets();
     assert!(secrets.iter().any(|s| s == saved));
-    let policy = (&*secrets, true);
+    let policy = (&secrets, true);
     let line = format!("{saved} {shaped} 雪");
     let expected = "[REDACTED] [REDACTED] 雪";
     assert_eq!(clean_line(&line, policy).0, expected);
@@ -251,18 +251,19 @@ fn a_read_stops_within_its_byte_budget_and_says_where_to_go_on() {
     let text: String = (1..=100)
         .map(|i| format!("{i:03}{}\n", "x".repeat(96)))
         .collect();
-    let v = render_view_within("f.txt", &text, 1, 1000, 1_000, Some((&[], true)));
+    let known = Known::default();
+    let v = render_view_within("f.txt", &text, 1, 1000, 1_000, Some((&known, true)));
     // Whole lines only, never more than the budget, and where to continue.
     assert_eq!(v.shown, Some((1, 9)));
     assert!(v.text.contains("lines 1-9 of 100"), "{}", v.text);
     assert!(v.text.ends_with("Continue with offset=10]"), "{}", v.text);
     // The next page picks up there; one line always shows, even over budget.
     assert_eq!(
-        render_view_within("f.txt", &text, 10, 1000, 1_000, Some((&[], true))).shown,
+        render_view_within("f.txt", &text, 10, 1000, 1_000, Some((&known, true))).shown,
         Some((10, 18))
     );
     assert_eq!(
-        render_view_within("f.txt", &text, 1, 1000, 10, Some((&[], true))).shown,
+        render_view_within("f.txt", &text, 1, 1000, 10, Some((&known, true))).shown,
         Some((1, 1))
     );
 }

@@ -15,7 +15,7 @@ const LATER = {
   "pairing and first setup": ["parsePairLink", "defaultDeviceName", "suggestedName", "onLocalServerStep", "SettleTiles"],
   "web views and boards": ["checkBoardUrl", "normalizeUrl", "toAddress", "urlContent", "fillDraft", "boardOfCall", "pinFrames", "boardCapture", "webPageSrc"],
   notes: ["previewSrc", "findNote", "openLinkedNote", "markReviewed", "noteFileName"],
-  "a chat's extras": ["refsForCall", "detailsChildren", "rewindLast", "parseThinking", "messageAttachments", "onOpenSession"],
+  "a chat's extras": ["refsForCall", "detailsChildren", "rewindLast", "parseThinking", "messageAttachments"],
   "settings and the picture viewer": ["Segmented", "fitSize", "imageFileName"],
 };
 
@@ -26,7 +26,9 @@ walk(src);
 const fileAt = base => [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts"), join(base, "index.tsx")].find(p => existsSync(p) && statSync(p).isFile());
 
 /** The files a file imports at run time before it can run itself (type-only imports don't count). */
-function staticImports(path) {
+const read = new Map();
+const staticImports = path => read.get(path) ?? read.set(path, importsOf(path)).get(path);
+function importsOf(path) {
   const js = ts.transpileModule(readFileSync(path, "utf8"), { fileName: path, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve } }).outputText;
   const tree = ts.createSourceFile("out.jsx", js, ts.ScriptTarget.ES2022, false, ts.ScriptKind.JSX);
   return tree.statements
@@ -37,10 +39,10 @@ function staticImports(path) {
     .filter(found => found && /\.tsx?$/.test(found));
 }
 
-/** Everything the first screen loads: from the entry, and the paired browser's encryption. */
-function firstScreen() {
+/** These files and all they need to run. */
+function needed(...files) {
   const seen = new Set();
-  const queue = [join(src, "main.tsx"), join(src, "lib/e2e.ts")];
+  const queue = files.map(file => join(src, file));
   while (queue.length) {
     const path = queue.pop();
     if (seen.has(path)) continue;
@@ -49,6 +51,8 @@ function firstScreen() {
   }
   return seen;
 }
+/** Everything the first screen loads: from the entry, and the paired browser's encryption. */
+const firstScreen = () => needed("main.tsx", "lib/e2e.ts");
 
 test("the first screen leaves later screens' code to the files they load", () => {
   const first = firstScreen();
@@ -64,4 +68,15 @@ test("the first screen leaves later screens' code to the files they load", () =>
     }
   }
   assert.deepEqual(carried, []);
+});
+
+// The page that connects asks for its details when the network may be gone already, and a browser never asks again for a file it
+// once couldn't get: whatever needs one of theirs is gone too, until the page is loaded again.
+test("a start that loses the connecting page's details keeps pairing, settings, permission questions, logins and an agent's work", () => {
+  const first = firstScreen(), details = [...needed("components/ConnectionDetails.tsx")].filter(path => !first.has(path));
+  assert.ok(details.length > 1);
+  for (const part of ["Onboarding.tsx", "Settings.tsx", "chat/Approval.tsx", "chat/SecretEntry.tsx", "chat/SecretNotice.tsx", "chat/LiveNotes.tsx", "chat/Subagents.tsx", "chat/ComposerKeys.ts", "chat/Thinking.tsx", "chat/Commands.tsx", "files/FileTile.tsx", "terminal/TerminalTile.tsx"]) {
+    const all = needed(`components/${part}`);
+    assert.deepEqual(details.filter(path => all.has(path)).map(path => relative(src, path)), [], part);
+  }
 });

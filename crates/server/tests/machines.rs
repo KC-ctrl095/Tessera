@@ -760,6 +760,7 @@ async fn scenario() {
             "{text}"
         );
         assert!(text.contains("ended without an exit code"), "{text}");
+        assert!(text.contains("has to outlive its command"), "{text}");
         assert_eq!(snapshot(&engine, &sid).await.info.background_jobs, None);
         // A connected app receives both transitions without asking for output.
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -782,6 +783,12 @@ async fn scenario() {
         for when in ["exit", "output"] {
             expect_wake(&engine, &mock, &sid, id, when, "time limit").await;
         }
+        let run = json!({"action": "run", "command": "sleep 41.75", "cwd": work});
+        let (err, text) = use_machine(&engine, &mock, &sid, run).await;
+        assert!(
+            err && text.ends_with("command: `docs scheduling`."),
+            "{text}"
+        );
         set(&node_paths, |c| c.scope.timeout_secs = 60);
         wait_for("ordinary node limit", async || {
             machines(&engine).await[0].scope.timeout_secs == 60
@@ -944,13 +951,19 @@ async fn scenario() {
         use_machine(&engine, &mock, &sid, json!({"action": "ls", "path": work})).await;
     assert!(!err && text.contains("src/"), "{text}");
     // The phone heard about all of it; the node's connection heard none of the chat.
-    let mut phone_saw_machines = false;
+    // Most of it was only an action's start or end: its apps needn't fetch
+    // the machines again for that.
+    let (mut phone_saw_machines, mut phone_saw_work) = (0, 0);
     while let Ok(ev) = phone_events.try_recv() {
-        if matches!(ev, ClientEvent::Event(Event::MachinesChanged)) {
-            phone_saw_machines = true;
+        match ev {
+            ClientEvent::Event(Event::MachinesChanged { activity: false }) => {
+                phone_saw_machines += 1;
+            }
+            ClientEvent::Event(Event::MachinesChanged { activity: true }) => phone_saw_work += 1,
+            _ => {}
         }
     }
-    assert!(phone_saw_machines);
+    assert!(phone_saw_machines > 0 && phone_saw_work > phone_saw_machines);
     while let Ok(ev) = node_hears.try_recv() {
         if let ClientEvent::Event(e) = ev {
             assert!(

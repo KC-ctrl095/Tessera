@@ -42,7 +42,7 @@ export function confirmTerminalAccess(s: TerminalStatus, access: TerminalAccess)
   return confirmDialog({
     title: access === "full" ? "Allow full-access terminals on this server?" : narrowing ? "Require protection for server terminals?" : "Allow sandboxed terminals on this server?",
     body: `This changes the server setting for all paired apps until you change it again. ${access === "full" ? fullAccessWarning(s.sandbox_ok) : narrowing ? "Any open server terminals with full access will close." : "Tessera's own keys and saved passwords stay out of reach in these terminals."}`,
-    confirmLabel: access === "full" ? "Allow full access" : "Require sandbox",
+    confirmLabel: access === "full" ? "Allow full access" : narrowing ? "Require sandbox" : "Allow terminals",
     danger: access === "full" || narrowing,
   });
 }

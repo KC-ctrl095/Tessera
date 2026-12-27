@@ -5,6 +5,8 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tessera_proto::Attachment;
 
+use crate::tools::redaction::Known;
+
 pub(crate) const MAX_AGENT_BYTES: usize = 16 << 20;
 pub(crate) const MAX_AGENT_FILES: usize = 8;
 
@@ -105,7 +107,7 @@ pub(crate) fn read_sources(
             .read_bounded(remaining as u64)
             .map_err(|_| "Uploads need regular files totaling at most 16 MiB.")?;
         remaining -= bytes.len();
-        scan(&bytes, &[])?;
+        scan(&bytes, &Known::default())?;
         out.paths.push(opened.path.to_string_lossy().into_owned());
         out.files.push(Attachment {
             name,
@@ -118,7 +120,7 @@ pub(crate) fn read_sources(
 
 /// Scan both binary and text copies. Unlike sharing with the user, an upload
 /// never has an override for saved secrets or likely credentials.
-pub(crate) fn scan(bytes: &[u8], secrets: &[String]) -> Result<(), String> {
+pub(crate) fn scan(bytes: &[u8], secrets: &Known) -> Result<(), String> {
     scan_text(&String::from_utf8_lossy(bytes), secrets)?;
     let bom = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]);
     let bytes = if bom { &bytes[2..] } else { bytes };
@@ -151,7 +153,7 @@ pub(crate) fn scan(bytes: &[u8], secrets: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn scan_text(text: &str, secrets: &[String]) -> Result<(), String> {
+fn scan_text(text: &str, secrets: &Known) -> Result<(), String> {
     if crate::tools::scrub_patterns(text) != text
         || crate::tools::redact_known(text, secrets) != text
         || text.contains("PRIVATE KEY-----")
@@ -162,7 +164,7 @@ fn scan_text(text: &str, secrets: &[String]) -> Result<(), String> {
 }
 
 impl Sources {
-    pub(crate) fn validate(&self, secrets: &[String]) -> Result<(), String> {
+    pub(crate) fn validate(&self, secrets: &Known) -> Result<(), String> {
         if self.files.is_empty()
             || self.files.len() > MAX_AGENT_FILES
             || self.paths.len() != self.files.len()
@@ -356,8 +358,14 @@ mod tests {
 
     #[test]
     fn code_in_an_upload_still_gets_the_strict_check() {
-        assert!(scan(b"token = lookup()", &[]).is_err());
-        assert!(scan(b"print('fixture-value')", &["fixture-value".into()]).is_err());
+        assert!(scan(b"token = lookup()", &Known::default()).is_err());
+        assert!(
+            scan(
+                b"print('fixture-value')",
+                &vec!["fixture-value".into()].into()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -392,20 +400,20 @@ mod tests {
                     assert!(
                         scan_text(
                             &String::from_utf8_lossy(&bytes),
-                            &["saved-fixture-value".into()]
+                            &vec!["saved-fixture-value".into()].into()
                         )
                         .is_ok()
                     );
                     assert!(
-                        scan(&bytes, &["saved-fixture-value".into()]).is_err(),
+                        scan(&bytes, &vec!["saved-fixture-value".into()].into()).is_err(),
                         "little={little}, bom={bom}"
                     );
                 }
                 let bytes = encode("ordinary notes with café and 日本語");
-                assert!(scan(&bytes, &[]).is_ok());
+                assert!(scan(&bytes, &Known::default()).is_ok());
                 std::fs::write(&file, &bytes).unwrap();
                 let sources = read_sources(std::slice::from_ref(&file), |_| Ok(())).unwrap();
-                sources.validate(&[]).unwrap();
+                sources.validate(&Known::default()).unwrap();
                 assert_eq!(
                     base64::engine::general_purpose::STANDARD
                         .decode(&sources.files[0].data)
@@ -447,15 +455,16 @@ mod tests {
         for path in [".ssh/config", "report.key", ".env", ".gnupg/info"] {
             assert!(check(&dir.path().join(path)).is_err(), "{path}");
         }
-        assert!(scan(b"normal notes", &[]).is_ok());
+        assert!(scan(b"normal notes", &Known::default()).is_ok());
         assert!(
             scan(
                 b"contains saved-password-value",
-                &["saved-password-value".into()]
+                &vec!["saved-password-value".into()].into()
             )
             .is_err()
         );
-        assert!(scan(b"-----BEGIN PRIVATE KEY-----\nfixture", &[]).is_err());
+        let key = concat!("-----BEGIN", " PRIVATE KEY-----\nfixture");
+        assert!(scan(key.as_bytes(), &Known::default()).is_err());
     }
 
     #[test]
@@ -465,7 +474,7 @@ mod tests {
         let bytes = b"ordinary notes\0with binary bytes";
         std::fs::write(&file, bytes).unwrap();
         let sources = read_sources(std::slice::from_ref(&file), |_| Ok(())).unwrap();
-        sources.validate(&[]).unwrap();
+        sources.validate(&Known::default()).unwrap();
         assert_eq!(
             base64::engine::general_purpose::STANDARD
                 .decode(&sources.files[0].data)

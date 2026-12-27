@@ -417,7 +417,7 @@ run(async () => {
     await rpc("save_note", { title: "Camping trip", content: "# Camping trip\n\n# Day one\n\nPack the **tent**, the stove and `matches`. See [the list](https://example.com/list)." });
     await p.eval(`document.querySelector('.sidebar input').select()`);
     await p.type("tent");
-    await sleep(800);
+    await p.waitFor(`document.querySelector('.nrow .hit-snippet mark')`, 6000).catch(() => {});
     const notes = await p.eval(`[...document.querySelectorAll('.nrow .hit-snippet')].map((e) => ({ text: e.textContent, marks: e.querySelectorAll('mark').length }))`);
     check(notes.length > 0 && notes.every((x) => !/^#|\*\*|\`|\]\(/.test(x.text)) && notes.some((x) => x.marks >= 1), `${shape}: a note's preview is plain words, the match in bold`, notes.slice(0, 3));
     await p.shot(`${SHOTS}/polish-${shape}-${theme}-search.png`);

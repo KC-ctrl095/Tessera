@@ -1,8 +1,10 @@
 //! Where the CLI's engine lives: in-process, a local daemon, or a remote
 //! server. All three look the same to the rest of the CLI.
 
+use std::fs::File;
+use std::io::IsTerminal;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,12 @@ use tessera_core::config::Paths;
 use tessera_core::{Engine, EngineOptions};
 use tessera_proto::{ApiError, Event, Request};
 use tokio::sync::mpsc;
+
+use crate::data_lock::{self, Locked};
+
+/// How long a command waits for this computer's server: one that is just
+/// starting, or has its hands full, answers in a moment.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)] // short-lived; boxing every event isn't worth it
@@ -139,6 +147,29 @@ pub fn lock_file(paths: &Paths) -> PathBuf {
     paths.data_dir.join("server.json")
 }
 
+/// What another server wrote down about itself, while it lives.
+pub fn noted_server(paths: &Paths) -> Option<ServerLock> {
+    let note = std::fs::read_to_string(lock_file(paths)).ok()?;
+    serde_json::from_str::<ServerLock>(&note)
+        .ok()
+        .filter(|l| l.pid != std::process::id() && crate::process_alive(l.pid))
+}
+
+/// This computer's data for this program alone, for as long as the file
+/// lives. `None` while a server has it, whether that one answers or not.
+fn data_alone(paths: &Paths) -> Result<Option<File>> {
+    let ours = || -> std::io::Result<Option<File>> {
+        let file = data_lock::open(&paths.data_dir)?;
+        Ok(match data_lock::lock_now(&file)? {
+            Locked::Held => Some(file),
+            Locked::Busy => None,
+            // Without locks on this file system the server's note has to do.
+            Locked::Unsupported => noted_server(paths).is_none().then_some(file),
+        })
+    };
+    ours().with_context(|| format!("couldn't look for a server on {}", paths.data_dir.display()))
+}
+
 pub async fn local_daemon(paths: &Paths) -> Option<(String, String)> {
     let lock: ServerLock =
         serde_json::from_str(&std::fs::read_to_string(lock_file(paths)).ok()?).ok()?;
@@ -148,19 +179,66 @@ pub async fn local_daemon(paths: &Paths) -> Option<(String, String)> {
     Some((url, lock.key))
 }
 
+fn token_file(paths: &Paths) -> PathBuf {
+    paths.data_dir.join("cli-token")
+}
+
+/// The terminal's login on this computer, as it was kept.
+fn saved_token(paths: &Paths) -> Option<String> {
+    let token = std::fs::read_to_string(token_file(paths)).ok()?;
+    Some(token.trim().to_string()).filter(|t| !t.is_empty())
+}
+
 /// Token for the local CLI device, created directly in the shared database.
+/// Opening that goes through every chat it holds.
 fn local_token(paths: &Paths) -> Result<String> {
-    let file = paths.data_dir.join("cli-token");
     let store = tessera_core::store::Store::open(&paths.db_file())?;
-    if let Ok(t) = std::fs::read_to_string(&file) {
-        let t = t.trim().to_string();
-        if store.authenticate(&t)?.is_some() {
-            return Ok(t);
-        }
+    if let Some(t) = saved_token(paths)
+        && store.authenticate(&t)?.is_some()
+    {
+        return Ok(t);
     }
     let (_, token) = store.add_device("Terminal (this machine)")?;
-    tessera_core::config::write_atomic(&file, token.as_bytes(), true)?;
+    tessera_core::config::write_atomic(&token_file(paths), token.as_bytes(), true)?;
     Ok(token)
+}
+
+/// Why a login didn't get in.
+#[derive(Debug, PartialEq)]
+enum Out {
+    /// The server doesn't know it.
+    Unknown,
+    /// Nothing for five seconds: it is busy, or another server than the noted
+    /// one stands there now.
+    Silent,
+}
+
+/// Wait once for the server to let this login in. That it doesn't know the
+/// login is told as soon as it says so, while the client itself would go on
+/// trying.
+async fn let_in(client: Client) -> Result<Client, Out> {
+    #[cfg(test)]
+    tests::WAITS.set(tests::WAITS.get() + 1);
+    let mut said = client.subscribe();
+    let unknown = async {
+        while !client.status().signed_out {
+            if let Err(tokio::sync::broadcast::error::RecvError::Closed) = said.recv().await {
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    let out = tokio::select! {
+        biased;
+        connected = client.wait_connected(Duration::from_secs(5)) => connected.err().map(|_| Out::Silent),
+        () = unknown => Some(Out::Unknown),
+    };
+    match out {
+        None => Ok(client),
+        Some(why) => {
+            client.close();
+            Err(why)
+        }
+    }
 }
 
 /// The in-process engine's view of its browser (frames for the web views
@@ -185,70 +263,120 @@ fn say_hello(client: &Client) -> Result<()> {
 }
 
 pub struct BackendChoice {
+    /// This computer's own data, also when another server is saved.
     pub force_local: bool,
+}
+
+/// What has this computer's data.
+#[allow(clippy::large_enum_variant)] // short-lived
+enum Here {
+    Server(Backend),
+    /// No server: it is this program's alone while the file lives.
+    Nobody(File),
 }
 
 impl Backend {
     pub async fn open(paths: &Paths, choice: BackendChoice) -> Result<Self> {
-        if !choice.force_local {
-            if let Some(f) = load_client_file(paths) {
-                let client = Client::connect(f.server.clone());
-                client
-                    .wait_connected(Duration::from_secs(8))
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "connecting to {}",
-                            if f.name.is_empty() {
-                                "the saved server"
-                            } else {
-                                &f.name
-                            }
-                        )
-                    })?;
-                say_hello(&client)?;
-                let p = paths.clone();
-                let q = paths.clone();
-                follow_route(
-                    &client,
-                    move || load_client_file(&p).filter(|f| !f.machine),
-                    move |f| save_client_file(&q, f),
-                );
-                let label = client.status().endpoint.unwrap_or_default();
-                return Ok(Backend::Remote {
-                    client,
-                    label,
-                    local: false,
-                });
-            }
-            if let Some(server) = Self::open_local(paths).await? {
-                return Ok(server);
+        if !choice.force_local
+            && let Some(f) = load_client_file(paths)
+        {
+            let client = Client::connect(f.server.clone());
+            client
+                .wait_connected(Duration::from_secs(8))
+                .await
+                .with_context(|| {
+                    format!(
+                        "connecting to {}",
+                        if f.name.is_empty() {
+                            "the saved server"
+                        } else {
+                            &f.name
+                        }
+                    )
+                })?;
+            say_hello(&client)?;
+            let p = paths.clone();
+            let q = paths.clone();
+            follow_route(
+                &client,
+                move || load_client_file(&p).filter(|f| !f.machine),
+                move |f| save_client_file(&q, f),
+            );
+            let label = client.status().endpoint.unwrap_or_default();
+            return Ok(Backend::Remote {
+                client,
+                label,
+                local: false,
+            });
+        }
+        match Self::here(paths).await? {
+            Here::Server(server) => Ok(server),
+            Here::Nobody(data) => {
+                let engine =
+                    Engine::open(paths.clone(), EngineOptions { scheduler: false }).await?;
+                // Taken only for the opening, which looks for chats a crash
+                // cut off. A server may start beside this program, as ever.
+                drop(data);
+                Ok(Backend::Local(engine))
             }
         }
-        let engine = Engine::open(paths.clone(), EngineOptions { scheduler: false }).await?;
-        Ok(Backend::Local(engine))
     }
 
-    /// The server running on this computer, if there is one.
+    /// The server running on this computer, if there is one. One that runs
+    /// and doesn't answer is an error, never "none".
     pub async fn open_local(paths: &Paths) -> Result<Option<Self>> {
-        if let Some((url, server_key)) = local_daemon(paths).await {
-            let token = local_token(paths)?;
-            let client = Client::connect(ServerConfig {
-                endpoints: vec![url.clone()],
-                headers: Default::default(),
-                token,
-                server_key,
-            });
-            if client.wait_connected(Duration::from_secs(5)).await.is_ok() {
-                say_hello(&client)?;
-                return Ok(Some(Backend::Remote {
-                    client,
-                    label: format!("local server {url}"),
-                    local: true,
-                }));
+        Ok(match Self::here(paths).await? {
+            Here::Server(server) => Some(server),
+            Here::Nobody(_) => None,
+        })
+    }
+
+    async fn here(paths: &Paths) -> Result<Here> {
+        let until = Instant::now() + PATIENCE;
+        let mut told = false;
+        loop {
+            if let Some((url, server_key)) = local_daemon(paths).await {
+                let connect = |token| {
+                    Client::connect(ServerConfig {
+                        endpoints: vec![url.clone()],
+                        headers: Default::default(),
+                        token,
+                        server_key: server_key.clone(),
+                    })
+                };
+                // The login from last time. The data is opened for one only
+                // when there is none, or the server doesn't know it.
+                let mut login = match saved_token(paths) {
+                    Some(token) => let_in(connect(token)).await,
+                    None => Err(Out::Unknown),
+                };
+                if let Err(Out::Unknown) = login {
+                    login = let_in(connect(local_token(paths)?)).await;
+                }
+                if let Ok(client) = login {
+                    say_hello(&client)?;
+                    return Ok(Here::Server(Backend::Remote {
+                        client,
+                        label: format!("local server {url}"),
+                        local: true,
+                    }));
+                }
             }
+            if let Some(data) = data_alone(paths)? {
+                return Ok(Here::Nobody(data));
+            }
+            if Instant::now() >= until {
+                anyhow::bail!(
+                    "Tessera is running but didn't answer for {} seconds. Try again in a moment, or restart it.",
+                    PATIENCE.as_secs()
+                );
+            }
+            if !told && std::io::stderr().is_terminal() {
+                eprintln!("Waiting for Tessera to answer…");
+            }
+            told = true;
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        Ok(None)
     }
 
     pub fn describe(&self) -> String {
@@ -367,6 +495,11 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    thread_local! {
+        /// How often a login was waited for on this thread.
+        pub(super) static WAITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     /// The terminal paired at home before remote access: when the server
     /// gets a remote address and Access key, `client.json` learns them by
     /// itself (the address the user added stays), and forgets them again
@@ -469,5 +602,83 @@ mod tests {
             .expect("client.json forgot it");
         assert_eq!(f.server.endpoints, [url, mine]);
         client.close();
+    }
+
+    /// A command asks the server for what it needs. The data itself, which
+    /// takes the longer the more chats there are, stays closed while the
+    /// server knows the login from last time.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_known_login_opens_no_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Paths::at(dir.path().join("server"));
+        let engine = Engine::open(server.clone(), EngineOptions { scheduler: false })
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let note = serde_json::to_string(&ServerLock {
+            pid: 1,
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            key: tessera_secure::b64(tessera_server::load_identity(&server).unwrap().public()),
+        })
+        .unwrap();
+        let app = tessera_server::router(engine.clone(), None).unwrap();
+        tokio::spawn(async move { tessera_server::serve_on(listener, app).await.unwrap() });
+        let devices = || engine.store().devices(None).unwrap().len();
+        let open = async |paths: &Paths| Backend::open_local(paths).await.unwrap().unwrap();
+
+        // The first command makes the login, the next ones use it.
+        std::fs::write(lock_file(&server), &note).unwrap();
+        open(&server).await.close();
+        let token = saved_token(&server).unwrap();
+        assert_eq!(devices(), 1);
+
+        // Beside that login lies no data: opening it would make some.
+        let alone = Paths::at(dir.path().join("alone"));
+        std::fs::create_dir_all(&alone.data_dir).unwrap();
+        std::fs::write(lock_file(&alone), &note).unwrap();
+        std::fs::write(token_file(&alone), &token).unwrap();
+        open(&alone).await.close();
+        assert!(!alone.db_file().exists(), "the data was opened");
+
+        // A login the server no longer knows is replaced as soon as it says so.
+        let lock: ServerLock = serde_json::from_str(&note).unwrap();
+        let unknown = Client::connect(ServerConfig {
+            endpoints: vec![lock.url],
+            token: "from another time".into(),
+            server_key: lock.key,
+            ..Default::default()
+        });
+        assert_eq!(let_in(unknown).await.err(), Some(Out::Unknown));
+        std::fs::write(token_file(&server), "from another time").unwrap();
+        open(&server).await.close();
+        assert_ne!(saved_token(&server).unwrap(), "from another time");
+        assert_eq!(devices(), 2);
+    }
+
+    /// A server was cut off and left its note, and another Tessera answers at
+    /// its address: a command waits for it once, then goes on with its own data.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stranger_at_the_old_address_costs_one_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = Paths::at(dir.path().join("other"));
+        let engine = Engine::open(other, EngineOptions { scheduler: false })
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Its own key, not the one of whoever answers there now.
+        let mine = Paths::at(dir.path().join("mine"));
+        mine.ensure().unwrap();
+        let note = ServerLock {
+            pid: 1,
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            key: tessera_secure::b64(tessera_server::load_identity(&mine).unwrap().public()),
+        };
+        let app = tessera_server::router(engine, None).unwrap();
+        tokio::spawn(async move { tessera_server::serve_on(listener, app).await.unwrap() });
+        std::fs::write(lock_file(&mine), serde_json::to_string(&note).unwrap()).unwrap();
+        std::fs::write(token_file(&mine), "from last time").unwrap();
+        WAITS.set(0);
+        assert!(Backend::open_local(&mine).await.unwrap().is_none());
+        assert_eq!(WAITS.get(), 1);
     }
 }

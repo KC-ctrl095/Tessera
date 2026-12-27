@@ -48,7 +48,7 @@ jobs:
       - name: Clippy
         shell: bash
         run: |
-          cargo clippy --locked --workspace --exclude tessera-app --exclude tessera-background --all-targets -- -D warnings 2>&1 | tee "$RUNNER_TEMP/clippy.log" \
+          cargo clippy --locked --workspace --exclude tessera-app --exclude tessera-background --all-targets --features tessera-core/cost -- -D warnings 2>&1 | tee "$RUNNER_TEMP/clippy.log" \
             || { python3 scripts/ci-notes.py "$RUNNER_TEMP/clippy.log"; exit 1; }
       - name: Tests
         shell: bash
@@ -111,7 +111,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: node scripts/release-links.mjs --check
       # What publishes a release, long before there is a tag.
-      - run: for t in check-release release-feed release-finish security-workflows; do python3 "scripts/test-$t.py" || exit 1; done
+      - run: for t in check-release flame release-feed release-finish security-workflows; do python3 "scripts/test-$t.py" || exit 1; done
       - name: No links to the old project address
         run: |
           status=0

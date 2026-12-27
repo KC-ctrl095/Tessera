@@ -92,6 +92,7 @@ impl Inner {
                 self.stop_background(&id, None);
                 self.stop_bot_handoffs(&id);
                 crate::tools::bash::stop_session_jobs(&id);
+                self.claude.end_left(&id);
             }
         }
         // Also what it started where the chat is not its own (a channel).

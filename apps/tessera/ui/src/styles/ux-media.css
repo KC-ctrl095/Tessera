@@ -7,4 +7,4 @@
 .media-browser .setting-row.col > button, .media-voice .voice-delete { align-self: flex-start; }
 .media-voice .voice-delete { margin-top: 14px; }
 .media-voice .media-assistant-facts p { margin: 0; }
-.media-voice .media-assistant-facts p + p { margin-top: 4px; }
+.media-voice .media-assistant-facts p:not(:first-child) { margin-top: 4px; }

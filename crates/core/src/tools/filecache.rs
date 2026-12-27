@@ -41,6 +41,15 @@ impl RangeSet {
         if a == 0 || b < a {
             return;
         }
+        // Mostly the one after the last: a whole file, line by line.
+        match self.0.last_mut() {
+            Some(last) if a >= last.0 && a <= last.1 + 1 => {
+                last.1 = last.1.max(b);
+                return;
+            }
+            Some(last) if a < last.0 => {}
+            _ => return self.0.push((a, b)),
+        }
         let mut out = Vec::with_capacity(self.0.len() + 1);
         let (mut a, mut b) = (a, b);
         let mut placed = false;
@@ -178,29 +187,32 @@ impl FileCache {
     }
 
     /// Record a version the session produced itself (`write`, `edit`,
-    /// `lsp rename`): lines carried over from `old` keep their seen state,
-    /// and `extra` lines (what the result showed, what the model wrote) are
-    /// seen too.
+    /// `lsp rename`), with its tag: lines carried over from `old` keep their
+    /// seen state, and `extra` lines (what the result showed, what the model
+    /// wrote) are seen too. `map`: from `old` to `new`, where it is known.
     pub fn wrote(
         &self,
         session: &str,
         path: &Path,
         old: Option<&str>,
-        new: &str,
+        (new, tag): (&str, &str),
+        map: Option<LineMap>,
         extra: impl IntoIterator<Item = usize>,
     ) {
         let key = key(path);
-        let tag = super::files::file_tag(new);
-        let mut st = self.state.lock();
+        // The other chats don't wait while two versions are compared.
         let mut seen = old
             .and_then(|o| {
                 let old_tag = super::files::file_tag(o);
-                st.find(session, &key, &old_tag).map(|v| v.seen.clone())
+                let st = self.state.lock();
+                let seen = st.find(session, &key, &old_tag)?.seen.clone();
+                drop(st);
+                Some(seen.mapped(&map.unwrap_or_else(|| LineMap::new(o, new))))
             })
-            .map(|s| s.mapped(&LineMap::new(old.unwrap_or(""), new)))
             .unwrap_or_default();
         seen.insert_lines(extra);
-        let v = st.version_mut(session, &key, &tag, Some(new));
+        let mut st = self.state.lock();
+        let v = st.version_mut(session, &key, tag, Some(new));
         for &(a, b) in seen.ranges() {
             v.seen.insert(a, b);
         }
@@ -407,6 +419,31 @@ mod tests {
         assert_eq!(r.ranges(), &[(5, 25)]);
     }
 
+    /// Every way in is checked against a plain list of lines.
+    #[test]
+    fn ranges_hold_the_lines_put_in_them_in_any_order() {
+        let mut x = 7u32;
+        let mut dice = |n: u32| {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            ((x >> 16) % n) as usize
+        };
+        for round in 0..300 {
+            let (mut set, mut lines) = (RangeSet::default(), [false; 60]);
+            for _ in 0..round % 40 {
+                let a = dice(50);
+                let b = a + dice(8);
+                set.insert(a, b);
+                if a > 0 {
+                    lines[a..=b].fill(true);
+                }
+                assert!((1..60).all(|n| set.contains(n) == lines[n]), "{set:?}");
+                // Sorted, and never two where one would do.
+                let apart = |w: &[(usize, usize)]| w[0].1 + 1 < w[1].0;
+                assert!(set.ranges().windows(2).all(apart), "{set:?}");
+            }
+        }
+    }
+
     #[test]
     fn seen_lines_follow_edits_and_budgets_hold() {
         let c = FileCache::default();
@@ -416,8 +453,8 @@ mod tests {
         c.saw("s", p, &t1, Some(v1), [(3, 4)]);
         // An insert at the top shifts what was seen; the new line was written.
         let v2 = "new\na\nb\nc\nd\n";
-        c.wrote("s", p, Some(v1), v2, [1]);
         let t2 = crate::tools::files::file_tag(v2);
+        c.wrote("s", p, Some(v1), (v2, &t2), None, [1]);
         let got = c.version("s", p, &t2).unwrap();
         assert_eq!(got.seen.ranges(), &[(1, 1), (4, 5)]);
         assert_eq!(got.content.as_deref(), Some(v2));
@@ -426,7 +463,8 @@ mod tests {
         // Versions per path are capped.
         for i in 0..10 {
             let v = format!("{i}\n");
-            c.wrote("s", p, None, &v, []);
+            let tag = crate::tools::files::file_tag(&v);
+            c.wrote("s", p, None, (&v, &tag), None, []);
         }
         assert!(c.version("s", p, &t1).is_none());
         c.forget_session("s");

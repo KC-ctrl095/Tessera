@@ -1253,6 +1253,7 @@ async fn a_machine_scrubs_the_keys_it_was_given() {
                 ),
                 stops: None,
                 files_only: false,
+                live: false,
             },
         })
     };

@@ -92,7 +92,11 @@ export function startupAudit() {
         }));
         proof[owner.fileName] = owner.tesseraStartupEdges;
       }
-      this.emitFile({ type: 'asset', fileName: 'startup-edges.json', source: JSON.stringify(proof) });
+      // Only the tests of this audit read it (they ask for it). It names source files and no app opens it, so it doesn't
+      // travel with the app.
+      if (process.env.TESSERA_STARTUP_PROOF) {
+        this.emitFile({ type: 'asset', fileName: 'startup-edges.json', source: JSON.stringify(proof) });
+      }
     },
   };
 }

@@ -135,6 +135,39 @@ run(async () => {
   await shut();
   await ws.rpc('update_session', { session_id: sid, permission: 'default' });
 
+  // ── one schedule that was allowed, in a tile low on the screen: its menu opens upwards ──
+  await p.viewport(1440, 900, false, 1);
+  await p.theme('dark');
+  const frost = { ...(await info(sid)), id: 'ses_rules_frost', title: 'Frost', allowed: [{ id: 'f1', words: '0 18 * * * · Frost check', covers: 'exactly this and nothing else', asked: '0 18 * * * · Frost check' }] };
+  await mock('/__mock/chats', [{ info: frost, entries: [] }]);
+  await p.eval(`__mod('lib/workspace.ts').then(m => m.openSession('${frost.id}', { zone: 'bottom' }))`);
+  await sleep(500);
+  await menu();
+  await optionsPage(p, 'permission');
+  const [listed] = await rows();
+  check(listed === 'Every day at 6:00 PM · Frost check', 'a schedule is listed by when it comes and its name, as on its card', listed);
+  for (const theme of ['dark', 'light']) { await p.theme(theme); await sleep(120); await p.shot(`${SHOTS}/rules-schedule-${theme}.png`); }
+  await p.click(`${MENU} .opt-allowed .menu-item`);
+  await sleep(150);
+  const opened = (await rows())[0].replace(/\s+/g, ' ');
+  check(opened === 'Every day at 6:00 PM · Frost check Covers exactly this and nothing else.', 'pressed, one exact thing says what it covers, and its own words once', opened);
+  await p.click(`${MENU} .opt-allowed .menu-item`);
+  await sleep(150);
+  const places = () => p.eval(`[...document.querySelectorAll('${MENU} [role=radio]')].map((e) => Math.round(e.getBoundingClientRect().top)).join()`);
+  const stood = await places();
+  const x = await p.eval(`(() => { const r = document.querySelector('${MENU} .opt-allowed > .icon-btn').getBoundingClientRect(); return { at: [r.x + r.width / 2, r.y + r.height / 2], up: r.bottom < document.querySelector('${PANE} .opts-btn').getBoundingClientRect().top }; })()`);
+  await p.mouse(...x.at);
+  await yes(p, `!document.querySelector('${MENU} .opt-allowed')`);
+  await sleep(300);
+  await p.mouse(...x.at);
+  await sleep(400);
+  const now = { places: await places(), mode: (await info(frost.id)).permission, allowed: (await info(frost.id)).allowed };
+  check(x.up && now.places === stood && now.mode === 'default' && !now.allowed, 'its X, pressed a second time at the same place, does nothing: no mode comes under the pointer', { x, stood, now });
+  await p.shot(`${SHOTS}/rules-schedule-gone-light.png`);
+  await shut();
+  await p.eval(`__mod('lib/workspace.ts').then(m => m.closePane(m.workspace.focused()))`);
+  await sleep(300);
+
   // ── a card that was answered elsewhere ──
   await p.viewport(1440, 900, false, 1);
   await p.theme('dark');

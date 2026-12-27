@@ -212,7 +212,10 @@ class UpdateReceiver : BroadcastReceiver() {
   override fun onReceive(ctx: Context, intent: Intent) {
     when (intent.action) {
       ACTION_ANSWER -> AppUpdate.answered(ctx, intent)
-      Intent.ACTION_MY_PACKAGE_REPLACED -> AppUpdate.done(ctx)
+      Intent.ACTION_MY_PACKAGE_REPLACED -> {
+        AppUpdate.done(ctx)
+        PullJob.keepChecking(ctx, true)
+      }
     }
   }
 }

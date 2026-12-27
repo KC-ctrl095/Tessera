@@ -1,14 +1,18 @@
 //! OpenAI Responses API — used for api.openai.com and for ChatGPT
 //! subscriptions through the Codex backend (`chatgpt.com/backend-api/codex`).
 
+use std::borrow::Cow;
+
+use serde::ser::{Serialize, SerializeSeq, Serializer};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tessera_proto::{AssistantPart, ContentPart, PlanLimit, StopReason, ThinkingLevel, Usage};
 use tokio_util::sync::CancellationToken;
 
-use super::body::image_data_url;
+use super::body::{image_data_url, words};
 use super::openai_chat::tool_args_string;
 use super::sse::SseReader;
-use super::{Assembler, ErrorKind, EventTx, LlmError, LlmRequest, LlmResponse, Msg};
+use super::{Assembler, ErrorKind, EventTx, LlmError, LlmRequest, LlmResponse, Said};
 use crate::limits::Snapshot;
 
 pub const OPAQUE_TAG: &str = "openai-responses";
@@ -35,10 +39,10 @@ pub async fn stream(
     tx: &EventTx,
     cancel: &CancellationToken,
 ) -> Result<LlmResponse, LlmError> {
-    let body = build_body(req, ep);
+    let json = request_json(req, ep);
     let url = format!("{}/responses", ep.base_url.trim_end_matches('/'));
     let rb = ep.http.post(&url).header("accept", "text/event-stream");
-    let mut rb = super::body::post(rb, body, &req.messages);
+    let mut rb = super::body::post(rb, json, &req.messages);
     for (k, v) in ep.headers {
         rb = rb.header(k, v);
     }
@@ -348,82 +352,17 @@ fn effort(level: ThinkingLevel, model: &str) -> Option<&'static str> {
     })
 }
 
-pub fn build_body(req: &LlmRequest, ep: &Endpoint<'_>) -> Value {
-    let mut input: Vec<Value> = Vec::new();
-    for msg in &req.messages {
-        match msg {
-            Msg::User(parts) => {
-                input.push(json!({"role": "user", "content": user_parts(parts, ep)}))
-            }
-            Msg::Assistant(parts) => {
-                for p in parts {
-                    match p {
-                        AssistantPart::Text { text } if !text.is_empty() => input.push(json!({
-                            "type": "message", "role": "assistant",
-                            "content": [{"type": "output_text", "text": text}]
-                        })),
-                        AssistantPart::Thinking { opaque: Some(o), .. } if o.get("provider").and_then(Value::as_str) == Some(OPAQUE_TAG) => {
-                            if let Some(item) = o.get("item") {
-                                input.push(item.clone());
-                            }
-                        }
-                        AssistantPart::ToolCall { id, name, arguments } => input.push(json!({
-                            "type": "function_call", "call_id": id, "name": name, "arguments": tool_args_string(arguments)
-                        })),
-                        _ => {}
-                    }
-                }
-            }
-            Msg::ToolResult {
-                call_id,
-                content,
-                is_error,
-                ..
-            } => {
-                let mut text = tessera_proto::plain_text(content);
-                if *is_error && !text.starts_with("Error") {
-                    text = format!("Error: {text}");
-                }
-                input.push(
-                    json!({"type": "function_call_output", "call_id": call_id, "output": text}),
-                );
-                let images: Vec<Value> = content
-                    .iter()
-                    .filter_map(|p| match p {
-                        ContentPart::Image { mime, data } if ep.vision => Some(
-                            json!({"type": "input_image", "image_url": image_data_url(mime, data)}),
-                        ),
-                        _ => None,
-                    })
-                    .collect();
-                if !images.is_empty() {
-                    let mut c = vec![
-                        json!({"type": "input_text", "text": "Image returned by the tool call above:"}),
-                    ];
-                    c.extend(images);
-                    input.push(json!({"role": "user", "content": c}));
-                }
-            }
-        }
-    }
-
+/// The request as it goes out.
+pub(super) fn request_json(req: &LlmRequest, ep: &Endpoint<'_>) -> Vec<u8> {
     let mut body = json!({
         "model": req.model,
         "instructions": req.system,
-        "input": input,
         "stream": true,
         "store": false,
         "tool_choice": if req.no_tool_calls && !req.tools.is_empty() { "none" } else { "auto" },
         "parallel_tool_calls": true,
         "prompt_cache_key": req.cache_key,
     });
-    if !req.tools.is_empty() {
-        body["tools"] = req
-            .tools
-            .iter()
-            .map(|t| json!({"type": "function", "name": t.name, "description": t.description, "parameters": t.parameters, "strict": false}))
-            .collect();
-    }
     if ep.reasoning {
         body["reasoning"] = match effort(req.thinking, &req.model) {
             Some(e) => json!({"effort": e, "summary": "auto"}),
@@ -440,7 +379,171 @@ pub fn build_body(req: &LlmRequest, ep: &Endpoint<'_>) -> Value {
     if let Some(program) = ep.cyber {
         body["access_programs"] = json!({"cyber": program});
     }
-    body
+    let tools = (!req.tools.is_empty()).then(|| Vec::from_iter(req.tools.iter().map(Tool::from)));
+    super::body::json(&body, ("input", Input { req, ep }), tools)
+}
+
+/// [`request_json`], to look into.
+#[cfg(test)]
+pub(crate) fn build_body(req: &LlmRequest, ep: &Endpoint<'_>) -> Value {
+    serde_json::from_slice(&request_json(req, ep)).unwrap()
+}
+
+#[derive(serde::Serialize)]
+struct Tool<'a> {
+    description: &'a str,
+    name: &'a str,
+    parameters: &'a RawValue,
+    strict: bool,
+    r#type: &'static str,
+}
+
+impl<'a> From<&'a super::ToolSpec> for Tool<'a> {
+    fn from(t: &'a super::ToolSpec) -> Self {
+        Self {
+            description: &t.description,
+            name: &t.name,
+            parameters: t.parameters.text(),
+            strict: false,
+            r#type: "function",
+        }
+    }
+}
+
+/// An item of the conversation as it is sent.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Item<'a> {
+    Message {
+        content: Vec<Part<'a>>,
+        role: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        r#type: Option<&'static str>,
+    },
+    /// Reasoning, exactly as it came.
+    Kept(&'a Value),
+    Call {
+        arguments: String,
+        call_id: &'a str,
+        name: &'a str,
+        r#type: &'static str,
+    },
+    Output {
+        call_id: &'a str,
+        output: Cow<'a, str>,
+        r#type: &'static str,
+    },
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Part<'a> {
+    Text {
+        text: &'a str,
+        r#type: &'static str,
+    },
+    Image {
+        image_url: String,
+        r#type: &'static str,
+    },
+}
+
+impl<'a> Part<'a> {
+    fn text(text: &'a str) -> Self {
+        Self::Text {
+            text,
+            r#type: "input_text",
+        }
+    }
+
+    // As the Codex CLI sends them, on both endpoints.
+    fn image(mime: &str, data: &tessera_proto::Picture) -> Self {
+        Self::Image {
+            image_url: image_data_url(mime, data),
+            r#type: "input_image",
+        }
+    }
+}
+
+struct Input<'a> {
+    req: &'a LlmRequest,
+    ep: &'a Endpoint<'a>,
+}
+
+impl Serialize for Input<'_> {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        let mut out = out.serialize_seq(None)?;
+        let user = |content| Item::Message {
+            content,
+            role: "user",
+            r#type: None,
+        };
+        for msg in &self.req.messages {
+            match msg.said() {
+                Said::User(parts) => out.serialize_element(&user(user_parts(parts, self.ep)))?,
+                Said::Assistant(parts) => {
+                    for p in parts {
+                        let item = match p {
+                            AssistantPart::Text { text } if !text.is_empty() => Item::Message {
+                                content: vec![Part::Text {
+                                    text,
+                                    r#type: "output_text",
+                                }],
+                                role: "assistant",
+                                r#type: Some("message"),
+                            },
+                            AssistantPart::Thinking {
+                                opaque: Some(o), ..
+                            } if o.get("provider").and_then(Value::as_str) == Some(OPAQUE_TAG) => {
+                                let Some(item) = o.get("item") else { continue };
+                                Item::Kept(item)
+                            }
+                            AssistantPart::ToolCall {
+                                id,
+                                name,
+                                arguments,
+                            } => Item::Call {
+                                arguments: tool_args_string(arguments),
+                                call_id: id,
+                                name,
+                                r#type: "function_call",
+                            },
+                            _ => continue,
+                        };
+                        out.serialize_element(&item)?;
+                    }
+                }
+                Said::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                    ..
+                } => {
+                    let mut output = words(content);
+                    if is_error && !output.starts_with("Error") {
+                        output = format!("Error: {output}").into();
+                    }
+                    out.serialize_element(&Item::Output {
+                        call_id,
+                        output,
+                        r#type: "function_call_output",
+                    })?;
+                    let mut images = content.iter().filter_map(|p| match p {
+                        ContentPart::Image { mime, data } if self.ep.vision => {
+                            Some(Part::image(mime, data))
+                        }
+                        _ => None,
+                    });
+                    if let Some(first) = images.next() {
+                        let text = Part::text("Image returned by the tool call above:");
+                        let content = [text, first].into_iter().chain(images).collect();
+                        out.serialize_element(&user(content))?;
+                    }
+                }
+            }
+        }
+        out.end()
+    }
 }
 
 /// The plan's usage windows the ChatGPT backend reports with each reply, as
@@ -520,20 +623,15 @@ pub fn routing_hint(req: &LlmRequest, ep: &Endpoint<'_>) -> Option<(&'static str
     })
 }
 
-fn user_parts(parts: &[ContentPart], ep: &Endpoint<'_>) -> Value {
-    Value::Array(
-        parts
-            .iter()
-            .map(|p| match p {
-                ContentPart::Text { text } => json!({"type": "input_text", "text": text}),
-                // As the Codex CLI sends them, on both endpoints.
-                ContentPart::Image { mime, data } if ep.vision => {
-                    json!({"type": "input_image", "image_url": image_data_url(mime, data)})
-                }
-                ContentPart::Image { .. } => json!({"type": "input_text", "text": "[image omitted: this model does not accept images]"}),
-            })
-            .collect(),
-    )
+fn user_parts<'a>(parts: &'a [ContentPart], ep: &Endpoint<'_>) -> Vec<Part<'a>> {
+    let parts = parts.iter().map(|p| match p {
+        ContentPart::Text { text } => Part::text(text),
+        ContentPart::Image { mime, data } if ep.vision => Part::image(mime, data),
+        ContentPart::Image { .. } => {
+            Part::text("[image omitted: this model does not accept images]")
+        }
+    });
+    parts.collect()
 }
 
 /// Reasoning levels (effort, description) and the default one.
@@ -722,7 +820,7 @@ mod daybreak_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::{ErrorKind, LlmEvent};
+    use crate::llm::{ErrorKind, LlmEvent, Msg};
 
     pub(super) fn request(model: &str) -> LlmRequest {
         LlmRequest {
@@ -1224,7 +1322,7 @@ mod tests {
         req.tools = vec![crate::llm::ToolSpec {
             name: "read".into(),
             description: "d".into(),
-            parameters: serde_json::json!({"type": "object"}),
+            parameters: serde_json::json!({"type": "object"}).into(),
         }];
         let open = build_body(&req, &ep);
         assert_eq!(open["tool_choice"], "auto");

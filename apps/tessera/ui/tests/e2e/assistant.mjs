@@ -59,6 +59,9 @@ run(async () => {
       check(spoke && audio.sent===1,`${label}/${theme} actual speech reaches normal agent and answer is spoken`,audio);
       await p.shot(`${SHOTS}/assistant-${label}-${theme}-warm.png`);
       await p.click('[aria-label="End voice conversation"]');
+      // (A chat at work is in use, however long ago it was asked: the story is told to its end first.)
+      const told=await p.waitFor(`__mod('lib/store.ts').then(m=>!m.isBusy(m.state.sessions[${JSON.stringify(first)}].info))`,30000).then(()=>true,()=>false);
+      check(told,`${label}/${theme} the turn comes to its end`);
       await p.eval(`__mod('lib/store.ts').then(m=>m.setState('sessions',${JSON.stringify(first)},'info','updated_at',0));localStorage.setItem('tessera.phone-assistant.srv_mock.recent',JSON.stringify({id:${JSON.stringify(first)},at:Date.now()-301000}));__assist()`);
       await p.waitFor(listening);
       check(await p.eval(sid)!==first,`${label}/${theme} after five minutes opens a fresh chat`);

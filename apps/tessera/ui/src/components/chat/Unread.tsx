@@ -103,7 +103,7 @@ export function Unsent(props: { session: SessionState; paneId: string; message: 
   const timer = setTimeout(setLate, 1000, true);
   /** How much of a big one has left this device, in percent. */
   const [gone, setGone] = createSignal(0);
-  const size = [...m.files, ...m.content].reduce((n, f) => n + ("data" in f ? f.data.length : 0), 0);
+  const size = [...m.files, ...m.content].reduce((n, f) => n + ("data" in f ? (f.data as string).length : 0), 0);
   const watch = size < 200_000 ? undefined : setInterval(async () => {
     const left = m.going ? await native<number>("unsent") ?? backend.unsent?.() : 0;
     setGone((was) => !m.going ? 0 : left ? Math.max(0, Math.floor(100 - 100 * left / size)) : was && 99);

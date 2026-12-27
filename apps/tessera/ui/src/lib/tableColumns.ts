@@ -19,3 +19,22 @@ export function columns(nodes: Node[], tail: Tail) {
     th.style.width = fits && i < heads.length - 1 ? `${cols[i]}px` : "";
   });
 }
+
+/**
+ * Words went on in these cells, or they are new. The columns change only when the table has no room left (then every word
+ * shifts them a little), or when a cell needs a second line or a wider column.
+ */
+export function grown(tail: Tail, cells: HTMLTableCellElement[]) {
+  const wrap = tail.nodes.find((n): n is HTMLElement => n instanceof HTMLElement), { cols = [], wide = 0 } = tail, words = document.createRange();
+  const full = () => cols.reduce((sum, w) => sum + w, 0) > wide - 1;
+  if (wrap?.clientWidth !== wide || full() || cells.some((cell) => {
+    words.selectNodeContents(cell);
+    const lines = [...words.getClientRects()], first = lines[0], last = lines.at(-1), at = cell.cellIndex;
+    if (first && last!.top > first.top + first.height / 2) return true;
+    if (at < cols.length - 1) return cell.getBoundingClientRect().width > cols[at] + 0.5;
+    // The last column has all that is left. What its words need of that is theirs from now on, too.
+    const { paddingLeft, paddingRight } = getComputedStyle(cell);
+    cols[at] = Math.max(cols[at], words.getBoundingClientRect().width + parseFloat(paddingLeft) + parseFloat(paddingRight));
+    return full();
+  })) columns(tail.nodes, tail);
+}

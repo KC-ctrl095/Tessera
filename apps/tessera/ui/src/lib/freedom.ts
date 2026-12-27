@@ -64,4 +64,4 @@ export async function loadNewChatFreedom() {
   else setPrefs("defaultPermission", theirs);
 }
 
-onBootstrapped(() => void loadNewChatFreedom());
+onBootstrapped((again) => again || void loadNewChatFreedom());

@@ -164,8 +164,8 @@ async function gesture(p, ws, label, name, act, { coast = 500, watch = 1600, siz
   return rows;
 }
 
-/** Content growing (and shrinking) above the view moves nothing the reader sees. */
-async function growthAbove(p, label) {
+/** Content growing (and shrinking) above the view moves nothing the reader sees, nor does it in the middle of a scroll of theirs. */
+async function growthAbove(p, label, scrolling = false) {
   await p.eval(WATCH);
   await pickProbe(p);
   const r = await p.eval(`(async () => {
@@ -176,6 +176,10 @@ async function growthAbove(p, label) {
     const rows = [...t.querySelectorAll('.transcript-inner > .item')].filter((e) => e.getBoundingClientRect().bottom < top - 40);
     const row = rows.at(-1);
     if (!row) return null;
+    // (Their wheel goes on turning then, without a pixel of its own.)
+    const turn = () => t.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true }));
+    const hand = ${scrolling} && setInterval(turn, 30);
+    if (hand) { turn(); t.scrollTop -= 4; await frame(); window.__w.ats.length = 0; }
     const at0 = window.__w.el.getBoundingClientRect().top;
     const grow = document.createElement('div');
     grow.style.height = '320px';
@@ -200,10 +204,12 @@ async function growthAbove(p, label) {
     const at4 = window.__w.el.getBoundingClientRect().top;
     pic.remove();
     await frame();
+    clearInterval(hand);
     return { at0, at1, at2, at3, at4, at5: window.__w.el.getBoundingClientRect().top };
   })()`);
   const ats = await p.eval(`window.__w.ats`);
   await stopWatch(p);
+  if (scrolling) label += ", in the middle of a scroll";
   check(!!r, `${label}: there is a row above the view to grow`);
   if (!r) return;
   const worst = Math.max(...["at1", "at2", "at3", "at4", "at5"].map((k) => Math.abs(r[k] - r.at0)));
@@ -244,6 +250,7 @@ async function desktop(p, ws, label) {
   await gesture(p, ws, label, "wheel", (g) => wheel(p, g.x, g.y, -120, 3));
   await p.shot(`${SHOTS}/follow-${label}-wheel.png`);
   await growthAbove(p, label);
+  await growthAbove(p, label, true);
   await backDown(p, label, "wheel down to the end", async () => {
     const g = await geometry(p);
     await wheel(p, g.x, g.y, 2000, 6);
@@ -304,6 +311,7 @@ async function phone(p, ws, label) {
   check(moving >= 4 && went > 150, `${label}: the flick moved the transcript up over ${moving} frames (${went}px)`);
   await p.shot(`${SHOTS}/follow-${label}-fling.png`);
   await growthAbove(p, label);
+  await growthAbove(p, label, true);
   // Back to the end with a finger: a short look back, then strokes down until the end (synthetic
   // touches coast little here; at the pace a model writes, a few strokes catch up).
   await streaming(p, ws, 60000, "model");

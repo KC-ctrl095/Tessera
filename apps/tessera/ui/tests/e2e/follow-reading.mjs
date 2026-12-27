@@ -73,6 +73,8 @@ async function reading(p, ws, tag, mobile, anchoring, id) {
       return { coast: coast.length, writes: w.writes.filter(at => at <= (coast.at(-1)?.at ?? w.released)).length };
     })()`);
     check(fling.coast >= 2 && !fling.writes, `${tag}: no app scroll writes during the drag or native coast`, fling);
+    // (A throw can go on for about as long as that. What is read is only chosen once it is over, lib/follow.ts SETTLE_MS.)
+    await p.waitFor(`performance.now() - (__reading.scrolls.at(-1)?.at ?? 0) > 300`);
   } else {
     await wheel(-500);
     await sleep(250);

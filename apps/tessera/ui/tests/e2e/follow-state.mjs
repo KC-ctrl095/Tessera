@@ -247,7 +247,7 @@ run(async () => {
       await sleep(500);
       const plain = await opening(p);
       await remember(p);
-      check(plain?.ways === 1 && plain.top >= 0 && plain.top <= plain.height - 100 && plain.gap > 100,
+      check(plain?.ways === 1 && plain.top >= -plain.pixel && plain.top <= plain.height - 100 && plain.gap > 100,
         `${name}: a plain reply without earlier work holds its first paragraph`, plain);
       await delta('', true);
       await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);

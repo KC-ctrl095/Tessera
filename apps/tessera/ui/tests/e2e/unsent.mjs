@@ -156,6 +156,12 @@ run(async () => {
   check(now.length === 3 && !now.some((m) => m.waits || /Sending|Waiting/.test(m.under)), 'and look like every other message', now);
   check(!/not sent/.test(await row('sent')), 'and the list says nothing of it any more');
   check(!(await kept(p)).length, 'what arrived is not kept on the device any more', await kept(p));
+  // Both are answered at once, and that answer looks like any other.
+  await p.waitFor(`!document.querySelector('${pane} .send-btn.stop')`, 30000);
+  await sleep(600);
+  const order = await p.eval(`[...document.querySelectorAll('${pane} .transcript-inner > .item:not([hidden])')].map((e) => e.matches('.item-fold') ? 'line' : e.querySelector('.msg-user') ? 'mine' : e.querySelector('.msg-assistant') ? 'answer' : '').filter(Boolean)`);
+  check(order.slice(-4).join() === 'mine,mine,line,answer', 'what the agent did stands above the answer to them, as with every other', order);
+  await shot('answered-together');
 
   // ── the answer to a message got lost ───────────────────────────────────────────────────────────────
   for (const old of [false, true]) {

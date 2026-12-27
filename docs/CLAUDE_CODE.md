@@ -19,7 +19,7 @@ inside](#how-it-works-inside), is for those who run a server for others or want 
 - [More than one Claude account](#more-than-one-claude-account), [fast mode](#fast-mode)
 - [Approvals](#approvals): what asks you, [files with keys](#files-with-passwords-and-keys), [a folder's own
   setup](#a-folders-own-claude-code-setup)
-- [What Claude can use](#what-claude-can-use): Tessera's tools, your MCP servers and connectors, helpers, bots
+- [What Claude can use](#what-claude-can-use): Tessera's tools, MCP servers, helpers, bots
 - [While it works](#while-it-works): your messages, another model, background work, compacting and rewinding
 - [Private chats](#private-chats)
 - [Troubleshooting](#troubleshooting)
@@ -217,19 +217,19 @@ What commands can reach**. With **Strict** it doesn't start there. More: [SECURI
 
 ### Files with passwords and keys
 
-**What Claude Code reads with its own tools reaches Claude before Tessera can take anything out.** So Tessera
-refuses its own Read, Grep, Glob, Bash, PowerShell and NotebookEdit on files that usually hold keys: `.env` and
-`.env.*`, private keys, the login files of package registries, kubeconfig, the logins of cloud tools, and the other
-places for keys that Tessera knows. A project's `.npmrc` or `.pypirc` counts too, without being opened to look. A
-search through a whole folder with Claude Code's own Grep is refused as well, because it can't be relied on to leave
-such files out.
+**What Claude Code reads with its own tools reaches Claude before Tessera can take anything out.** So Claude uses
+Tessera's `read` and `grep`. They ask as usual and take known secrets out before anything goes back. Claude's own
+account files stay refused there too.
 
-Claude then uses Tessera's `read` and `grep`. They ask as usual and take known secrets out before anything goes
-back. Claude's own account files stay refused there too.
+Should Claude Code's own Read, Grep, Glob, Bash, PowerShell or NotebookEdit be used all the same, Tessera refuses them
+on files that usually hold keys: `.env` and `.env.*`, private keys, the login files of package registries, kubeconfig,
+the logins of cloud tools, and the other places for keys that Tessera knows. A project's `.npmrc` or `.pypirc` counts
+too, without being opened to look. A search through a whole folder with its own Grep is refused as well, because it
+can't be relied on to leave such files out.
 
-**This lowers the risk. It doesn't remove it.** An ordinary file can contain a password, a script can choose a path
-indirectly, and an integration can return credentials. Tessera can't change such results before Claude sees them,
-nor take them out of its history. Keep passwords out of ordinary project files.
+**This lowers the risk. It doesn't remove it.** Tessera knows the passwords and keys that are saved in it, and what
+usually looks like one. Any other in an ordinary file, or in what a script prints, reaches Claude and stays in its
+history. Keep passwords out of ordinary project files.
 
 ### A folder's own Claude Code setup
 
@@ -249,8 +249,10 @@ as it does in a terminal. So Tessera asks, once for each folder and content, on 
 
 ## What Claude can use
 
-In a chat on Claude Code, Claude Code does the work with its own tools (Read, Edit, Bash, WebFetch, its helpers and
-so on) and also has Tessera's:
+In a chat on Claude Code, Claude Code works in its own way, with its own plan, helpers and questions. **For files,
+commands, searches and web pages it uses Tessera's tools.** Tessera takes your passwords and keys out of what those
+bring back, before Claude sees it. Claude Code's own (Read, Edit, Bash, WebFetch and so on) would pass it on as it is,
+so they are off as soon as there is anything to hide, and a server always has a key of its own. Tessera's tools are:
 
 | Tool | What it's for |
 |---|---|
@@ -277,21 +279,10 @@ commands.
 
 ### Your own MCP servers and claude.ai connectors
 
-What you set up in Claude Code itself (project instructions, hooks, MCP servers, claude.ai connectors) stays
-available in ordinary chats. Each call to a server that isn't Tessera's is treated as an **external integration**:
-
-| Mode | A call to an external tool |
-|---|---|
-| **Default**, **Ask me** | Asks once, also when Claude Code would approve it by itself. **Allow … in this chat** covers exactly that tool, not another one. |
-| **YOLO** | No card. Claude Code's own checks stay. |
-| **Read-only** | Refused, unless Tessera knows this exact tool as one that only reads, from a server configured in Tessera that matches |
-
-A tool's name, or its own claim that it only reads, is no proof. So a connector only Claude knows stays refused in
-Read-only. Use a mode that can ask, or set the same server up in Tessera. Tessera doesn't look into Claude's
-settings to find out.
-
-Bots and helpers with limited tools, private chats and Tessera's own background runs start without your MCP servers
-and connectors, unless you allowed one for them.
+Those you set up in Claude Code itself don't start in Tessera's chats: what they answer would go straight to Claude,
+before Tessera could take a password or key out of it. **Set the same server up in Tessera**
+([CONFIGURATION.md](CONFIGURATION.md#mcp-servers)). Then every model can use it, each call follows the chat's mode, and
+what it answers is cleaned first. Your project instructions and hooks from Claude Code stay.
 
 ### Helpers on other models
 
@@ -352,7 +343,7 @@ each is told what the other said.
 **Background work.** When Claude leaves something running, such as a helper, a build or a watcher, the chat waits
 for it, quietly. Helpers show in the **Helpers** bar, commands as background commands. When the work ends, Claude
 goes on by itself, and that is a turn like any other: it asks for approvals as usual, and Stop ends it. **The wait
-ends after 12 hours**, and the chat says so.
+ends after 12 hours** in which no helper got on and no command did anything, and the chat says so.
 
 **Compacting.** Claude Code shortens its own conversation when it gets full. **Make room** in the chat's options, or
 `/compact` as a message, asks it to do so now. If the model can't, pick another Claude model, and that one does it.
@@ -369,7 +360,7 @@ If a file changed again after Claude's edit, the preview warns that rewinding ov
 
 A private chat keeps nothing on disk. Claude Code runs in an empty folder without saving its conversation, and
 Tessera brings the conversation so far along with each turn. It has only the web: no files, no memory, no context of
-yours, no MCP servers. If you chose a search service in Tessera, that one is used, else Claude Code's own search.
+yours, no MCP servers. It searches with Tessera's web search.
 
 Claude Code also starts without your or a project's `CLAUDE.md`, hooks, plugins, skills, settings files and
 automatic memory (its safe mode). Of the variables you let agent programs see (`agent.pass_env`) it gets none that
@@ -483,7 +474,7 @@ input reference](https://code.claude.com/docs/en/agent-sdk/typescript.md).
 | PushNotification | `notify` |
 | TodoWrite, TaskCreate, TaskUpdate, TaskGet, TaskList | `task`. What they create and change goes into the chat's one plan in Tessera. |
 | ReportFindings, SendFeedback, SubagentHandback, EndConversation | `task`. Sending feedback asks outside YOLO and is refused in Read-only. |
-| ListMcpResourcesTool, ReadMcpResourceTool, ReadMcpResourceDirTool, RefreshMcpTools, WaitForMcpServers | `read`, plus the rules for [external integrations](#your-own-mcp-servers-and-claudeai-connectors). Default and Ask me ask. |
+| ListMcpResourcesTool, ReadMcpResourceTool, ReadMcpResourceDirTool, RefreshMcpTools, WaitForMcpServers | `read`. Default and Ask me ask. |
 | Artifact, SendUserFile, ShareOnboardingGuide | `share_file`, with its checks of the file and an approval. Listing only reads. |
 | Projects | `note`. Reading and searching only read, changes ask outside YOLO. |
 | ShowOnboardingRolePicker | `skill_manage`. Changes to a profile or instructions ask outside YOLO. |
@@ -495,16 +486,16 @@ missing times or output stay missing.
 
 ### Tessera's tools next to Claude Code's
 
-Claude Code keeps its own loop, tools and compacting. Tessera's tools with similar names are alternatives, not
-replacements: Claude Code's Edit is not Tessera's `edit`, which changes lines Claude was shown before, and its
-WebFetch is not Tessera's reader. Both stay within the same rights. Tools that a bot's preset or Read-only turns off
+Claude Code keeps its own loop, helpers, plan and compacting. Tessera's tools with similar names stand in for its own,
+and work differently: `edit` changes lines Claude was shown before, and `web_fetch` is Tessera's reader. Both kinds stay
+within the same rights. Tools that a bot's preset or Read-only turns off
 are not offered, and a call to one is refused all the same.
 
 - **Loaded from the start** are `bash`, `read`, `edit`, `write`, `grep`, `glob`, `whiteboard`, `memory`, `task` and
   `skill` (Anthropic's `anthropic/alwaysLoad`). Claude Code finds the others by name with its ToolSearch. If tool
   search is off, it may load all of them. Tessera leaves that setting alone.
-- **`web_search`** is offered when a search service is set in Tessera: a chosen one, or Automatic with a SearXNG or
-  a saved key. Claude Code's own WebSearch is then off for that chat. Without one, Claude Code's WebSearch stays.
+- **`web_search`** is Tessera's, with the search service you chose or the one Automatic picks. Claude Code's own
+  WebSearch is off.
 - **`lsp`** is offered when language servers are on and one fits the project.
 - **MCP servers configured in Tessera** come through as `mcp__SERVER__TOOL`, with Tessera's approvals.
 - **`save_secret`** asks you for a password or login on a card. Claude names only what is needed and why, never a
@@ -518,8 +509,35 @@ are not offered, and a call to one is refused all the same.
 
 Starting Claude Code takes a few seconds, against under one for one that is already running. So after a turn Tessera
 keeps a chat's Claude Code for up to 10 minutes, and your next message goes straight to it. At most three are kept,
-and each needs a few hundred MB. The time is `claude_keep_open_minutes` under `[agent]` in `config.toml`. 0 starts a
-new one for every turn.
+and one more waits for a message while you write it. Each needs a few hundred MB. The time is
+`claude_keep_open_minutes` under `[agent]` in `config.toml`. 0 starts a new one for every turn, and none ahead.
+
+What Claude let go of on purpose (`nohup train &`) runs on when its process is closed, as in Claude Code's own terminal.
+Everything else it started ends with it, and stopping the chat's work ends both. On Windows a closed process still takes
+along all it started.
+
+**It starts while you write.** Where none is kept for a chat, one starts with the first letter of your message, the
+first word you speak or the first file you add, and is ready when you send. A new chat's does the same, one at a time
+for each device. Until you send it is given nothing: no model is asked, and nothing of your plan is used. If you choose
+something else before that, it ends and the right one starts. One that gets no message ends five minutes after the last
+sign of writing.
+
+**Your own hooks start with it,** those you set up in Claude Code itself. So a `SessionStart` hook runs with the first
+letter, also for a message you never send, and once more after another choice. The next one starts only when the one
+before has ended, with its `SessionEnd` hook. `claude_keep_open_minutes = 0` turns the early start off.
+
+None starts ahead:
+
+- while a turn of the chat runs, or where Claude Code would go on by itself with work that was stopped,
+- where the folder brings a setup of its own that you haven't said yes to, also in YOLO: there your message starts it,
+- where nobody is signed in, after a Stop on that computer, or while memory is short (known on Linux only),
+- where Tessera can't tell which files Claude Code reads as it starts, for example when a `CLAUDE.md` imports one from
+  Claude's own account folder.
+
+Your message goes to one that started ahead only if a new one would be the same: the same settings and folder, the same
+day, and no change in the project's `CLAUDE.md`, what it imports, `.claude/rules`, commands, agents, skills or setup. What
+Claude Code looks up elsewhere as it starts, such as your own `CLAUDE.md`, the state of git and what a `SessionStart`
+hook says, is as old as that first letter.
 
 A new one starts when the chat's model, thinking, permission mode, fast mode, folder, account, sandbox or context
 changed, after a rewind, and when it was stopped. Changed settings, tools or integrations reach Claude Code between

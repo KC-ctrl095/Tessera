@@ -143,6 +143,36 @@ os.write(1, 'caf\u00e9 \U0001f33b\n'.encode())
     }
 }
 
+/// Whoever replaces a saved password often still has the old one somewhere.
+#[tokio::test]
+async fn a_replaced_value_is_hidden_in_what_a_command_prints_from_then_on() {
+    let h = fixture().await;
+    let s = auto(&h).await;
+    std::fs::write(h.work.join("router.conf"), format!("key = {VALUE}\n")).unwrap();
+    let replace = json!({"method":"set_secret", "params":{"name":"LAB_VALUE", "value":"fixture-value-newer"}});
+    let replace = serde_json::from_value(replace).unwrap();
+    h.engine.handle(replace, None).await.unwrap();
+    h.mock.push(Reply::Tools(vec![(
+        "bash".into(),
+        json!({"command":"cat router.conf; echo \"now $LAB_VALUE\""}),
+    )]));
+    h.mock.push(Reply::Text("done".into()));
+    let mut events = h.engine.subscribe();
+    h.send(&s.id, "Show me the router's settings.").await;
+    h.settle(&s.id).await;
+    let entries = h.entries(&s.id).await;
+    assert_clean(&entries);
+    let hidden = tessera_core::tools::redact_known(VALUE, &vec![VALUE.into()].into());
+    let shown = &tool_results(&entries)[0].2;
+    assert!(shown.starts_with(&format!("key = {hidden}\nnow {hidden}")));
+    while let Ok(event) = events.try_recv() {
+        assert_clean(&event);
+    }
+    for request in h.mock.agent_requests() {
+        assert_clean(&request);
+    }
+}
+
 #[tokio::test]
 async fn background_job_output_does_not_advance_over_an_unfinished_secret() {
     let h = fixture().await;
@@ -235,7 +265,7 @@ until('end')
         h.mock.push(Reply::Text("done".into()));
         let mut events = h.engine.subscribe();
         h.send(&s.id, "Unpack the seeds.").await;
-        let hidden = tessera_core::tools::redact_known(VALUE, &[VALUE.into()]);
+        let hidden = tessera_core::tools::redact_known(VALUE, &vec![VALUE.into()].into());
         let first = "Unpacking the seeds\nThe key is ";
         let then = format!("{first}{hidden}\nUnpack 3 more? [y/n] ");
         let mut printed = String::new();
@@ -658,4 +688,69 @@ async fn memory_hints_still_withhold_entries_matching_the_output_scrub() {
         results[0].1 && results[0].2.contains("[entry text withheld]"),
         "{results:?}"
     );
+}
+
+/// A request that waits for its turn goes out without what was stored meanwhile, also what only the memory had told of.
+#[tokio::test]
+async fn a_value_stored_while_a_request_waits_is_not_in_it() {
+    let value = "door-note-fixture-512";
+    let settings = "[security]\nsandbox = 'off'\nredact_patterns = false";
+    let mut h = harness_agent(vec![Reply::Text("Hello.".into())], 100_000, settings).await;
+    // A server that answers one at a time.
+    let file = h.dir.path().join("config.toml");
+    let config = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, config.replace("parallel = 4", "parallel = 1")).unwrap();
+    h.engine = tessera_core::Engine::open(
+        tessera_core::config::Paths::at(h.dir.path()),
+        tessera_core::EngineOptions { scheduler: false },
+    )
+    .await
+    .unwrap();
+    let ask = async |request: Request| h.engine.handle(request, None).await.unwrap();
+    let profile = |content: String| Request::SetMemory {
+        target: MemoryTarget::User,
+        content,
+    };
+    let moment = || tokio::time::sleep(std::time::Duration::from_millis(20));
+
+    ask(profile("Likes short answers".into())).await;
+    let (waits, busy) = (h.session().await.id, h.session().await.id);
+    // Its instructions stand from here on.
+    h.send(&waits, "Hello").await;
+    h.settle(&waits).await;
+    let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    h.mock.push(Reply::Gate("Slowly.".into(), gate.clone()));
+    h.mock.push(Reply::Text("Here I am.".into()));
+    h.send(&busy, "Something long.").await;
+    let mut tries = 0;
+    while h.mock.agent_requests().len() < 2 {
+        tries += 1;
+        assert!(tries < 500, "the other chat never asked");
+        moment().await;
+    }
+
+    // Something new in the memory, a message, and only then somebody sees that it is a password.
+    ask(profile(format!(
+        "Likes short answers\n\u{a7}\nThe note on the door says {value}"
+    )))
+    .await;
+    h.send(&waits, "And now?").await;
+    while h.info(&waits).await.local_model_wait.is_none() {
+        tries += 1;
+        assert!(tries < 1_000, "it never waited");
+        moment().await;
+    }
+    ask(Request::SetSecret {
+        name: "DOOR_NOTE".into(),
+        value: value.into(),
+    })
+    .await;
+    gate.notify_one();
+    h.settle(&busy).await;
+    h.settle(&waits).await;
+
+    let asked = h.mock.agent_requests();
+    let last = asked.last().unwrap().to_string();
+    assert!(last.contains("And now?") && last.contains("The note on the door says"));
+    assert!(!last.contains(value), "stored before it went out: {last}");
 }

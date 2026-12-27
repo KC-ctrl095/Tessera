@@ -139,10 +139,15 @@ pub(crate) fn resync(app: &AppHandle, generation: u64, client: &Client) {
         } else {
             client.call_as::<Vec<Job>>(Request::ListJobs).await.ok()
         };
-        let sessions = client
-            .call_as::<Vec<SessionInfo>>(Request::ListSessions { archived: false })
-            .await
-            .ok();
+        // A server that words its alerts itself needs no names for them from here.
+        let sessions = if automatic {
+            client.live_chats().await
+        } else {
+            client
+                .call_as(Request::ListSessions { archived: false })
+                .await
+        }
+        .ok();
         // Agents' messages sent while this device was away (servers from
         // before they existed answer with an error: nothing missed).
         let pending = client
@@ -299,7 +304,13 @@ pub(crate) async fn notifications_set(
         let i = n.inner.lock();
         (i.settings().clone(), i.stored.permission_asked)
     };
-    n.apply_settings(settings.clone()).await?;
+    if let Err(error) = n.apply_settings(settings.clone()).await {
+        // Off is off, on a full disk too: without its file the check goes by what it was told last.
+        if !settings.enabled {
+            os::configure_pull(&app, false).await;
+        }
+        return Err(error);
+    }
     if settings.enabled && (!before.enabled || !asked) {
         ensure_permission(&app).await;
     }

@@ -56,6 +56,8 @@ struct BgJob {
     alone: AtomicBool,
     /// Calls that wait for its end (`job wait`): they hear of it themselves.
     awaited: AtomicUsize,
+    /// Its agent was asked once whether it goes on when this ends (`left_running`).
+    left: AtomicBool,
     /// Set only when handed off, not when a foreground Stop keeps a cleanup record.
     background: OnceLock<super::BackgroundJobUpdate>,
     done: tokio::sync::Notify,
@@ -130,7 +132,13 @@ impl MachineEnd {
     fn status(&self) -> String {
         match self {
             Self::Exit(code) => format!("exited with {code}"),
-            Self::NoExit(reason) => format!("ended without an exit code: {reason}"),
+            Self::NoExit(reason) => {
+                let longer = match reason.starts_with("the time limit") {
+                    true => format!(". {}", super::machines::OUTLIVE),
+                    false => String::new(),
+                };
+                format!("ended without an exit code: {reason}{longer}")
+            }
             Self::Unknown(reason) => {
                 format!("result unknown: the machine did not answer. {reason}")
             }
@@ -161,6 +169,7 @@ impl BgJob {
             by_person: Default::default(),
             alone: Default::default(),
             awaited: Default::default(),
+            left: Default::default(),
             background: OnceLock::new(),
             done: tokio::sync::Notify::new(),
             kill: CancellationToken::new(),
@@ -258,6 +267,17 @@ impl BgJob {
     /// It is one of the chat's in the background, and hasn't ended.
     fn goes_on(&self, session: &str) -> bool {
         self.session == session && self.background.get().is_some() && self.end.lock().is_none()
+    }
+
+    fn in_background(&self) -> BackgroundJob {
+        BackgroundJob {
+            id: self.id.clone(),
+            call: self.call.clone(),
+            command: self.command.clone(),
+            about: self.about.clone(),
+            since: self.since.load(Relaxed),
+            waits: self.held.lock().clone(),
+        }
     }
 
     /// While this lives a call hears of its end by itself.
@@ -378,7 +398,7 @@ pub(crate) fn waiting_for_job(session: &str, wake: &JobWake) -> bool {
         JobCondition::Exit { job } | JobCondition::Output { job, .. } => {
             own_job(job, session, wake.actor.as_deref()).is_some_and(|j| j.end.lock().is_none())
         }
-        _ => false,
+        JobCondition::File { .. } | JobCondition::After { .. } => true,
     }
 }
 
@@ -496,7 +516,8 @@ pub(crate) struct ChatPulse(Pulse);
 impl ChatPulse {
     /// `used`: the processor time of its whole process tree so far, in seconds.
     pub(crate) fn works(&mut self, used: Option<f64>, listens: impl FnOnce() -> bool) -> bool {
-        self.0.works(used, 0, listens)
+        let now = tokio::time::Instant::now().into_std();
+        self.0.works_at(now, used, 0, listens)
     }
 }
 
@@ -573,15 +594,21 @@ pub(crate) fn background_commands(session: &str) -> Vec<BackgroundJob> {
         .lock()
         .values()
         .filter(|j| j.goes_on(session))
-        .map(|j| BackgroundJob {
-            id: j.id.clone(),
-            call: j.call.clone(),
-            command: j.command.clone(),
-            about: j.about.clone(),
-            since: j.since.load(Relaxed),
-            waits: j.held.lock().clone(),
-        })
+        .map(|j| j.in_background())
         .collect()
+}
+
+/// The commands an agent leaves running at the end of its turn, each of them
+/// once. A server has no end to wait for.
+pub(crate) fn left_running(session: &str, actor: Option<&str>) -> Vec<BackgroundJob> {
+    let new: Vec<_> = {
+        let jobs = jobs().lock();
+        let own = jobs.values().filter(|j| j.belongs_to(session, actor));
+        let left = own.filter(|j| j.goes_on(session) && !j.left.swap(true, Relaxed));
+        left.cloned().collect()
+    };
+    let has_an_end = new.iter().filter(|j| !j.listens());
+    has_an_end.map(|j| j.in_background()).collect()
 }
 
 /// What the person sees of what they have printed so far, by call: the end of
@@ -750,7 +777,11 @@ pub(crate) fn strip_ansi(s: &str) -> String {
         )
         .unwrap()
     });
-    let clean = re.replace_all(s, "").replace("\r\n", "\n");
+    let clean = re.replace_all(s, "");
+    if !clean.contains('\r') {
+        return clean.into_owned();
+    }
+    let clean = clean.replace("\r\n", "\n");
     if !clean.contains('\r') {
         return clean;
     }
@@ -986,6 +1017,14 @@ impl ChildTree {
     pub(crate) fn used(&self) -> Option<f64> {
         self.tree.as_ref()?.try_lock()?.used()
     }
+    /// Whether anything of it still runs. (True while that is being looked at.)
+    pub(crate) fn runs(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        let ended = (self.tree.as_ref()).and_then(|tree| Some(tree.try_lock()?.ended()));
+        #[cfg(not(target_os = "linux"))]
+        let ended = None;
+        !ended.unwrap_or(false)
+    }
     /// Something in it waits for connections. False too where that can't be seen.
     #[cfg(target_os = "linux")]
     pub(crate) fn listens(&self) -> bool {
@@ -1016,6 +1055,37 @@ impl ChildTree {
         {
             tracing::warn!("external process cleanup not checked: cleanup worker failed");
         }
+    }
+
+    /// What was let go of in here on purpose (`nohup train &`), while `first`, its program, still runs.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn let_go(&self, first: u32) -> Vec<(i32, u64)> {
+        let Some(tree) = self.tree.clone() else {
+            return Vec::new();
+        };
+        let look = move || tree.lock().let_go(first as i32);
+        tokio::task::spawn_blocking(look).await.unwrap_or_default()
+    }
+
+    /// The program is over: end what belonged to it, but not what it let go of. That is left in here for a Stop.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn stop_unreaped_but(
+        self,
+        child: &tokio::process::Child,
+        let_go: Vec<(i32, u64)>,
+    ) -> Option<Self> {
+        let Some(tree) = self.tree.clone().filter(|_| !let_go.is_empty()) else {
+            self.stop_unreaped(child).await;
+            return None;
+        };
+        let stop = move || (tree.lock()).stop_but(&let_go, Duration::from_millis(1500));
+        let (left, stopped) = tokio::task::spawn_blocking(stop).await.ok()?;
+        if stopped.incomplete || !stopped.left.is_empty() {
+            tracing::warn!(
+                "external process cleanup incomplete; some processes could not be checked or stopped"
+            );
+        }
+        left.then_some(self)
     }
 
     /// Drop can run after the runtime has gone away. Keep the owning Child
@@ -1489,7 +1559,7 @@ struct Start {
     chat: String,
     admission: super::admission::ActionAdmission,
     cwd: super::file_object::ProcessDirectory,
-    secrets: Vec<String>,
+    secrets: super::redaction::Known,
     env: Vec<(String, String)>,
     sandbox: Option<crate::sandbox::Prepared>,
     progress: Option<Progress>,
@@ -1812,22 +1882,25 @@ pub(crate) fn process_match_hint(
     pid: u32,
     output: &str,
 ) -> Option<&'static str> {
-    // `pgrep -f` can succeed and include the invoking shell in its results.
-    // Compare the first column, not substrings of other PIDs.
-    let self_listed = code == 0
-        && pid > 0
-        && output.lines().any(|line| {
-            line.split_whitespace()
-                .next()
-                .and_then(|p| p.parse::<u32>().ok())
-                == Some(pid)
-        });
-    if !self_listed && !matches!(code, -1 | 1 | 129..=143) {
+    if !matches!(code, -1..=1 | 129..=143) {
         return None;
     }
+    // `pgrep -f` can succeed and include the invoking shell in its results.
+    // Compare the first column, not substrings of other PIDs. (Last of all:
+    // the output can be large.)
+    let self_listed = || {
+        pid > 0
+            && output.lines().any(|line| {
+                line.split_whitespace()
+                    .next()
+                    .and_then(|p| p.parse::<u32>().ok())
+                    == Some(pid)
+            })
+    };
     static MATCH: OnceLock<regex::Regex> = OnceLock::new();
-    MATCH.get_or_init(|| regex::Regex::new(r"(?:^|[\s;|&(])(?:[^\s;|&()]+/)?(?:pkill|pgrep)\s+(?:-[^\s]+\s+)*(?:--full|-[a-zA-Z]*f[a-zA-Z]*)\s").unwrap())
-        .is_match(command).then_some("A full-command process match can include the shell running this command. Check exact PIDs first and signal only the ones you started.")
+    let matches = MATCH.get_or_init(|| regex::Regex::new(r"(?:^|[\s;|&(])(?:[^\s;|&()]+/)?(?:pkill|pgrep)\s+(?:-[^\s]+\s+)*(?:--full|-[a-zA-Z]*f[a-zA-Z]*)\s").unwrap())
+        .is_match(command);
+    (matches && (code != 0 || self_listed())).then_some("A full-command process match can include the shell running this command. Check exact PIDs first and signal only the ones you started.")
 }
 
 /// What the sandbox says when a command changes one of the files it keeps
@@ -2057,6 +2130,17 @@ fn job_state(job: &BgJob, elapsed: bool) -> String {
     })
 }
 
+/// How its agent goes on when a command ends, where the chat may wake itself: said when it is needed.
+fn then_go_on(job: &BgJob, ctx: &ToolCtx) -> String {
+    if job.end.lock().is_some() || !ctx.host.may_wake(&ctx.session_id) {
+        return String::new();
+    }
+    format!(
+        " To go on by yourself when it ends, send `job` {{\"action\":\"wake\",\"when\":\"exit\",\"id\":\"{}\",\"for\":\"what the user waits for\"}} and end your turn.",
+        job.id
+    )
+}
+
 fn hand_off(job: &Arc<BgJob>, ctx: &ToolCtx, timeout: Duration) -> ToolOutput {
     {
         let output = job.output.lock();
@@ -2066,8 +2150,8 @@ fn hand_off(job: &Arc<BgJob>, ctx: &ToolCtx, timeout: Duration) -> ToolOutput {
     let mut out = format_result(job, ctx);
     out.is_error = false;
     out.content.push(tessera_proto::ContentPart::text(format!(
-        "The command is still running after {}s and continues as background job `{}`. Use `job` to wait for it, read new output, or kill it.",
-        timeout.as_secs(), job.id
+        "The command is still running after {}s and continues as background job `{}`. Use `job` to wait for it, read new output, or kill it.{}",
+        timeout.as_secs(), job.id, then_go_on(job, ctx)
     )));
     let details = out.details.get_or_insert_with(|| json!({}));
     details["job_id"] = json!(job.id);
@@ -2263,7 +2347,7 @@ async fn machine_job_with(
             String::new()
         };
         return Err(ToolOutput::text(format!(
-            "Still running on {name}: no result yet\nThe command continues as background job `{}`. Use `job` to wait, read new output, or stop it.{why}", job.id
+            "Still running on {name}: no result yet\nThe command continues as background job `{}`. Use `job` to wait, read new output, or stop it.{}{why}", job.id, then_go_on(&job, ctx)
         )).with_details(json!({"job_id": job.id, "background": true})));
     };
     live.lock().take();
@@ -2325,11 +2409,7 @@ fn read_risk(cmd: &str, cwd: &std::path::Path, ctx: &ToolCtx, uncertain_asks: bo
                 Risk::Ask { .. } => fine = false,
                 Risk::None => {}
             }
-            if super::files::authorize_file(&opened.path, ctx, false).is_err()
-                || within.is_some_and(|folder| !opened.path.starts_with(folder))
-            {
-                fine = false;
-            }
+            fine &= within.is_none_or(|folder| opened.path.starts_with(folder));
         }
         Ok(fine)
     };
@@ -2576,6 +2656,7 @@ fn command_risk(cmd: &str, args: &Value, ctx: &ToolCtx, uncertain_reads: bool) -
     if !matches!(policy, Risk::Block { .. })
         && let Some(home) = dirs::home_dir()
     {
+        let startup = std::cell::LazyCell::new(super::files::startup_places);
         for word in cmd.split(|c: char| c.is_whitespace() || "\"';|&<>=()".contains(c)) {
             let word = word
                 .replace("${HOME}", &home.to_string_lossy())
@@ -2584,7 +2665,7 @@ fn command_risk(cmd: &str, args: &Value, ctx: &ToolCtx, uncertain_reads: bool) -
                 continue;
             }
             let path = cwd.join(crate::util::expand_home(&word));
-            if path.exists() && super::files::startup_path(&path) {
+            if path.exists() && startup(&path) {
                 policy = Risk::Ask {
                     reason: "Uses a file that runs when you sign in or open a terminal\nIt may do so through a link.".into(),
                     key: super::exact_part("exact", &format!("{}\n{cmd}", cwd.display())),
@@ -2837,10 +2918,11 @@ async fn run_bash(args: Value, ctx: &ToolCtx) -> ToolOutput {
             "running"
         };
         return ToolOutput::text(format!(
-            "Started background job `{}` ({state}). First output:\n{}\nUse `job` with id=\"{}\" to read output, wait, or kill.",
+            "Started background job `{}` ({state}). First output:\n{}\nUse `job` with id=\"{}\" to read output, wait, or kill.{}",
             job.id,
             crate::util::truncate(early.trim_end(), 4000),
-            job.id
+            job.id,
+            then_go_on(&job, ctx)
         )).with_details(json!({"job_id": job.id, "background": true}));
     }
     let done = job.done.notified();
@@ -3333,6 +3415,10 @@ pub struct JobWake {
     #[serde(default)]
     pub(crate) actor: Option<String>,
     pub(crate) condition: JobCondition,
+    /// What it waits for, in the agent's words ("the training"): the person
+    /// reads it for as long as the chat waits.
+    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
+    pub(crate) what: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -3355,7 +3441,10 @@ impl JobWake {
 
 pub(crate) fn wake_result(session: &str, wake: &JobWake, now: u64) -> Option<String> {
     match &wake.condition {
-        JobCondition::After { at } => (now >= *at).then(|| "The timer elapsed.".into()),
+        JobCondition::After { at } => (now >= *at).then(|| match &wake.what {
+            Some(what) => format!("The timer for {what} elapsed."),
+            None => "The timer elapsed.".into(),
+        }),
         JobCondition::File { path } => path
             .is_file()
             .then(|| format!("File appeared: {}", path.display())),
@@ -3407,6 +3496,33 @@ pub(crate) fn wake_result(session: &str, wake: &JobWake, now: u64) -> Option<Str
     }
 }
 
+/// What a chat waits for as it stands behind "Waiting for": without those
+/// words, when an agent wrote them too, and small where it begins with one that
+/// only has its capital from there ("The training").
+fn awaited(what: &str) -> Option<String> {
+    let what = crate::util::one_line(what.trim(), 100);
+    let words: Vec<&str> = what.split_whitespace().collect();
+    let small = |at: usize| words.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
+    let said = match (&*small(0), &*small(1)) {
+        ("waiting" | "wait", "for") => 2,
+        ("for", _) => 1,
+        _ => 0,
+    };
+    let (first, rest) = words.get(said..)?.split_first()?;
+    let lower = first.to_lowercase();
+    let article = [
+        "the", "a", "an", "my", "your", "our", "its", "this", "that", "all", "both",
+    ];
+    let first = if article.contains(&&*lower) {
+        &lower
+    } else {
+        *first
+    };
+    let what = [&[first], rest].concat().join(" ");
+    let what = what.trim_end_matches(['.', '…', ' ']);
+    (!what.is_empty()).then(|| what.into())
+}
+
 fn no_job(id: &str) -> String {
     format!("No job `{id}`. Use action=list.")
 }
@@ -3418,9 +3534,9 @@ impl Tool for Job {
         "job"
     }
     fn description(&self) -> String {
-        "Manage background commands from `bash` or `machines`. `list`: this chat's IDs. By `id`: `output` since your last read, \
-         `wait` up to `timeout` seconds, `kill` stops. Regular chats can resume later without polling: \
-         {\"action\":\"wake\",\"when\":\"after\",\"timeout\":60}. End the turn. `docs scheduling`."
+        "Background commands of `bash` and `machines`: `list`, `output` since your last read, `wait` up to `timeout` seconds, \
+         `kill`. To go on by yourself later: {\"action\":\"wake\",\"when\":\"exit\",\"for\":\"the build\"} or `after` `timeout`, \
+         then end the turn. `docs scheduling`."
             .into()
     }
     fn schema(&self) -> Value {
@@ -3431,6 +3547,7 @@ impl Tool for Job {
                 "id": {"type": "string"},
                 "timeout": {"type": "integer"},
                 "when": {"enum": ["exit", "output", "file", "after"]},
+                "for": {"type": "string"},
                 "pattern": {"type": "string"},
                 "path": {"type": "string"}
             },
@@ -3503,21 +3620,44 @@ impl Tool for Job {
                 }
                 let condition = match opt_str(&args, "when") {
                     Some("exit" | "output") => {
-                        let Some(job) = opt_str(&args, "id") else {
-                            return ToolOutput::error("Name a background job in this chat.");
+                        // Without a name it is the only one that runs.
+                        let running = || {
+                            let all = jobs().lock();
+                            let own = all.values().filter(|j| {
+                                j.goes_on(&ctx.session_id)
+                                    && j.belongs_to(&ctx.session_id, actor.as_deref())
+                            });
+                            own.map(|j| j.id.clone()).collect::<Vec<_>>()
                         };
-                        if own_job(job, &ctx.session_id, actor.as_deref()).is_none() {
-                            return ToolOutput::error(no_job(job));
+                        let job = match opt_str(&args, "id").filter(|id| !id.is_empty()) {
+                            Some(job) => job.to_owned(),
+                            None => match &running()[..] {
+                                [job] => job.clone(),
+                                [] => {
+                                    return ToolOutput::error(
+                                        "No background command of `bash` or `machines` runs in this chat. (Your own tools' bring you back by themselves.) Use `after`, or see `list`.",
+                                    );
+                                }
+                                more => {
+                                    return ToolOutput::error(format!(
+                                        "Name one by `id`: `{}`.",
+                                        more.join("`, `")
+                                    ));
+                                }
+                            },
+                        };
+                        if own_job(&job, &ctx.session_id, actor.as_deref()).is_none() {
+                            return ToolOutput::error(no_job(&job));
                         }
                         if opt_str(&args, "when") == Some("exit") {
-                            JobCondition::Exit { job: job.into() }
+                            JobCondition::Exit { job }
                         } else {
                             let pattern = opt_str(&args, "pattern").unwrap_or("");
                             if let Err(e) = crate::jobs::check_regex(pattern) {
                                 return ToolOutput::error(e.to_string());
                             }
                             JobCondition::Output {
-                                job: job.into(),
+                                job,
                                 pattern: pattern.into(),
                             }
                         }
@@ -3552,6 +3692,7 @@ impl Tool for Job {
                     id: crate::util::new_id(),
                     actor,
                     condition,
+                    what: opt_str(&args, "for").and_then(awaited),
                 };
                 return match ctx.host.arm_job_wake(&ctx.session_id, wake, &ctx.cancel) {
                     Ok(()) => ToolOutput::text(
@@ -3775,7 +3916,7 @@ pub(crate) mod tests {
             chat: session.into(),
             admission: admission.clone(),
             cwd,
-            secrets: vec![],
+            secrets: Default::default(),
             env: vec![],
             sandbox,
             progress: None,
@@ -4682,6 +4823,7 @@ pub(crate) mod tests {
             condition: JobCondition::Exit {
                 job: "wait-for-own-command".into(),
             },
+            what: None,
         };
         assert!(waiting_for_job("command-chat", &wake));
         assert!(!waiting_for_job("other-chat", &wake));
@@ -5141,6 +5283,7 @@ pub(crate) mod tests {
                         id: "watch".into(),
                         actor: actor.map(str::to_string),
                         condition,
+                        what: None,
                     };
                     assert_eq!(
                         wake_result(&ctx.session_id, &wake, 0)
@@ -5185,14 +5328,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_job_description_gives_a_timer_wake_example() {
+    fn the_job_description_gives_a_wake_example() {
         let text = Job.description();
         for phrase in [
-            "background commands from `bash` or `machines`",
+            "Background commands of `bash` and `machines`",
             "since your last read",
             "up to `timeout` seconds",
-            "`kill` stops",
-            "resume later without polling",
+            "go on by yourself later",
+            "then end the turn",
         ] {
             assert!(text.contains(phrase), "{text}");
         }
@@ -5200,8 +5343,27 @@ pub(crate) mod tests {
         let example: Value = serde_json::from_str(&text[start..=end]).unwrap();
         assert_eq!(
             example,
-            json!({"action":"wake", "when":"after", "timeout":60})
+            json!({"action":"wake", "when":"exit", "for":"the build"})
         );
+    }
+
+    #[test]
+    fn what_a_chat_waits_for_reads_on_after_waiting_for() {
+        for (said, reads) in [
+            ("the training", "the training"),
+            ("The training.", "the training"),
+            (
+                "Waiting for the training to finish",
+                "the training to finish",
+            ),
+            ("for A build", "a build"),
+            ("Theo's answer", "Theo's answer"),
+            ("GitHub's checks", "GitHub's checks"),
+        ] {
+            assert_eq!(awaited(said).as_deref(), Some(reads), "{said}");
+        }
+        assert_eq!(awaited("  "), None);
+        assert_eq!(awaited("waiting for "), None);
     }
 
     #[test]
@@ -5212,6 +5374,7 @@ pub(crate) mod tests {
             id: crate::util::new_id(),
             actor: None,
             condition,
+            what: None,
         };
         let exit = make(JobCondition::Exit {
             job: job.id.clone(),
@@ -5382,6 +5545,7 @@ pub(crate) mod tests {
                     id: "test".into(),
                     actor: None,
                     condition,
+                    what: None,
                 },
                 0,
             )

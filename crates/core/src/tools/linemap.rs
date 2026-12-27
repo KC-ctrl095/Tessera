@@ -42,6 +42,8 @@ impl LineMap {
     }
 
     pub fn from_lines(old: &[&str], new: &[&str]) -> Self {
+        #[cfg(test)]
+        crate::platform::counted::note_here("texts compared");
         let ops = similar::TextDiff::configure()
             .algorithm(Algorithm::Myers)
             .timeout(std::time::Duration::from_millis(400))

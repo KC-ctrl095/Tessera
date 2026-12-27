@@ -87,7 +87,7 @@ async fn chat_time_limit_closes_waiting_cards_without_a_decline() {
     tokio::time::resume();
     h.settle(&s.id).await;
     let entries = h.entries(&s.id).await;
-    assert!(entries.iter().any(|e| matches!(&e.body, EntryBody::Notice {text,..} if text.contains("Paused after 1 hours"))), "{entries:?}");
+    assert!(entries.iter().any(|e| matches!(&e.body, EntryBody::Notice {text,..} if text.contains("Paused after 1 hour without"))), "{entries:?}");
     assert!(
         h.engine
             .handle(
@@ -101,6 +101,61 @@ async fn chat_time_limit_closes_waiting_cards_without_a_decline() {
             .await
             .is_err()
     );
+}
+
+/// A night's work was cut off after twelve hours in the middle of a step,
+/// with all that ran beside it (Dec 26 2026). Only a standstill ends a turn.
+#[tokio::test]
+async fn a_chat_that_moves_goes_on_for_longer_than_its_hours() {
+    let mut script: Vec<Reply> = (0..4)
+        .map(|i| {
+            Reply::Tools(vec![(
+                "bash".into(),
+                json!({"command":format!("echo sudo part {i}")}),
+            )])
+        })
+        .collect();
+    script.push(Reply::Text("All parts are there.".into()));
+    let h = harness_agent(script, 200_000, "chat_max_hours = 1").await;
+    let s = h.session().await;
+    let mut rx = h.engine.subscribe();
+    h.send(&s.id, "Do the four parts.").await;
+    for i in 0..4 {
+        let next = async {
+            loop {
+                if let Event::ApprovalRequested { request, .. } = rx.recv().await.unwrap() {
+                    break request.id;
+                }
+            }
+        };
+        let request_id = tokio::time::timeout(Duration::from_secs(20), next)
+            .await
+            .unwrap_or_else(|_| panic!("part {i} never came: the turn is over"));
+        // Each part takes 25 minutes: 100 in all.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(25 * 60)).await;
+        tokio::time::resume();
+        h.engine
+            .handle(
+                Request::RespondApproval {
+                    session_id: s.id.clone(),
+                    request_id,
+                    decision: ApprovalDecision::Allow,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    h.settle(&s.id).await;
+    let entries = h.entries(&s.id).await;
+    assert!(
+        !entries
+            .iter()
+            .any(|e| matches!(&e.body, EntryBody::Notice { .. })),
+        "{entries:?}"
+    );
+    assert_eq!(tool_results(&entries).len(), 4);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

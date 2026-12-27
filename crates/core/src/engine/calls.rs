@@ -1082,7 +1082,7 @@ mod tests {
         let spec = |name: &str, parameters: Value| ToolSpec {
             name: name.into(),
             description: String::new(),
-            parameters,
+            parameters: parameters.into(),
         };
         vec![
             spec(
@@ -1321,7 +1321,7 @@ mod tests {
         let specs = [ToolSpec {
             name: "fixture".into(),
             description: String::new(),
-            parameters: schema,
+            parameters: schema.into(),
         }];
         for (given, want) in [
             ("write>\n", "write"),

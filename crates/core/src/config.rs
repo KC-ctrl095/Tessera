@@ -225,7 +225,8 @@ pub struct AgentConfig {
     pub max_steps: u32,
     /// Outer chat-turn ceiling in progress-check rounds. At least one.
     pub chat_max_rounds: u32,
-    /// Outer chat-turn time ceiling. Helpers retain their own budgets.
+    /// A chat turn in which nothing new came for so long is paused, however
+    /// long it runs otherwise. Helpers retain their own budgets.
     pub chat_max_hours: u32,
     /// Seconds before a foreground shell command is moved to the background.
     pub bash_timeout: u64,
@@ -1497,6 +1498,24 @@ impl Config {
 
 /// Write via temp file + rename so readers never see a partial file.
 pub fn write_atomic(path: &Path, data: &[u8], private: bool) -> Result<()> {
+    write_whole(path, data, private, true)
+}
+
+/// The same for what is worth nothing after a power cut (how a running
+/// program is doing): nobody sees a partial file either, but nothing waits
+/// until the disk has it, which takes a hard disk or a memory card tens of
+/// milliseconds each time. (On Windows it waits as above.)
+pub fn write_passing(path: &Path, data: &[u8], private: bool) -> Result<()> {
+    write_whole(path, data, private, false)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread waited for the disk.
+    pub(crate) static WAITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn write_whole(path: &Path, data: &[u8], private: bool, lasting: bool) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         #[cfg(windows)]
         if private {
@@ -1509,6 +1528,7 @@ pub fn write_atomic(path: &Path, data: &[u8], private: bool) -> Result<()> {
     }
     #[cfg(windows)]
     {
+        let _ = lasting;
         crate::platform::atomic_write::write(path, data)?;
         Ok(())
     }
@@ -1531,7 +1551,11 @@ pub fn write_atomic(path: &Path, data: &[u8], private: bool) -> Result<()> {
             use std::io::Write;
             let mut f = opts.open(&tmp)?;
             f.write_all(data)?;
-            f.sync_all()?;
+            if lasting {
+                f.sync_all()?;
+                #[cfg(test)]
+                WAITED.with(|n| n.set(n.get() + 1));
+            }
         }
         std::fs::rename(&tmp, path)?;
         Ok(())

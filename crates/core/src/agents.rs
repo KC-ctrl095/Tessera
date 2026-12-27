@@ -87,26 +87,37 @@ pub struct HelperRequest {
     pub source_seq: u64,
 }
 
+/// What a request for helpers looks like: how many there shall be, on which
+/// model, and that there shall be none. Every match has a word that
+/// [`HelperRequest::spoken_of`] looks for.
+const HOW_MANY: &str = r"(?i)(?:^|[.!?;:]\s*|,\s+)(?:please\s+)?(?:use|start|launch|run|spawn)\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:\w+[- ]?){0,2}(?:helpers?|subagents?)\b";
+const ON_WHICH: &str = r"(?i)(?:^|[.!?;:]\s*|,\s+|\band\s+)(?:please\s+)?use\s+`?([@a-z0-9][a-z0-9_./-]{0,79})`?\s+(?:for\s+(?:the\s+)?(?:them|helpers?|subagents?)|(?:helpers?|subagents?))\b";
+const NONE_AT_ALL: &str =
+    r"(?i)^(?:please\s+)?(?:don['’]t use|do not use|no)\s+(?:helpers?|subagents?)\b";
+
 impl HelperRequest {
+    /// Whether a message has a word for them at all. Without one the patterns
+    /// needn't even be made: that took a tenth of all a short answer needs.
+    /// (A pattern without case takes "ſ" for "s" as well.)
+    fn spoken_of(text: &str) -> bool {
+        let low = text.to_ascii_lowercase();
+        ["helper", "ubagent", "them"]
+            .iter()
+            .any(|w| low.contains(w))
+    }
+
     pub(crate) fn update(slot: &mut Option<Self>, seq: u64, text: &str) {
+        use regex::Regex;
         use std::sync::LazyLock;
-        static COUNT: LazyLock<regex::Regex> = LazyLock::new(|| {
-            regex::Regex::new(
-            r"(?i)(?:^|[.!?;:]\s*|,\s+)(?:please\s+)?(?:use|start|launch|run|spawn)\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:\w+[- ]?){0,2}(?:helpers?|subagents?)\b"
-        ).unwrap()
-        });
-        static MODEL: LazyLock<regex::Regex> = LazyLock::new(|| {
-            regex::Regex::new(
-            r"(?i)(?:^|[.!?;:]\s*|,\s+|\band\s+)(?:please\s+)?use\s+`?([@a-z0-9][a-z0-9_./-]{0,79})`?\s+(?:for\s+(?:the\s+)?(?:them|helpers?|subagents?)|(?:helpers?|subagents?))\b"
-        ).unwrap()
-        });
-        static CLEAR: LazyLock<regex::Regex> = LazyLock::new(|| {
-            regex::Regex::new(
-                r"(?i)^(?:please\s+)?(?:don['’]t use|do not use|no)\s+(?:helpers?|subagents?)\b",
-            )
-            .unwrap()
-        });
+        static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(HOW_MANY).unwrap());
+        static MODEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(ON_WHICH).unwrap());
+        static CLEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(NONE_AT_ALL).unwrap());
         let text = text.trim();
+        if !Self::spoken_of(text) {
+            return;
+        }
+        #[cfg(test)]
+        tests::ASKED.with(|n| n.set(n.get() + 1));
         if CLEAR.is_match(text) {
             *slot = None;
             return;
@@ -630,6 +641,39 @@ fn validate_at(schema: &Value, v: &Value, path: &str, errs: &mut Vec<String>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    thread_local! {
+        /// How often a message was held against the patterns.
+        pub(super) static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The quick look before the patterns never keeps one from a match.
+    #[test]
+    fn whoever_asks_for_helpers_has_a_word_for_them() {
+        for pattern in [HOW_MANY, ON_WHICH, NONE_AT_ALL] {
+            for text in crate::tools::samples::matching(pattern, 300) {
+                assert!(HelperRequest::spoken_of(&text), "{pattern}: {text}");
+            }
+        }
+        let after = |text: &str| {
+            ASKED.set(0);
+            let mut slot = None;
+            HelperRequest::update(&mut slot, 1, text);
+            (
+                ASKED.get(),
+                slot.map(|r: HelperRequest| (r.remaining, r.model)),
+            )
+        };
+        assert_eq!(after("hi"), (0, None));
+        assert_eq!(
+            after("Use 3 of the pictures, no colours please."),
+            (0, None)
+        );
+        assert_eq!(after("Use 3 helpers"), (1, Some((3, None))));
+        let small = || Some("small".to_string());
+        assert_eq!(after("and use small for them"), (1, Some((1, small()))));
+        assert_eq!(after("Start two ſubagents."), (1, Some((2, None))));
+    }
 
     #[test]
     fn builtins_parse_with_their_settings() {

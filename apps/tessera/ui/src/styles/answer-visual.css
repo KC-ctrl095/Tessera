@@ -97,7 +97,7 @@
 
 }
 .answer-parts > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: baseline; }
-.answer-parts > div + div { border-top: var(--hair) solid var(--hairline); }
+.answer-parts > div:not(:first-child) { border-top: var(--hair) solid var(--hairline); }
 .answer-parts > div > * { padding-block: 4.5px; }
 .answer-parts span:first-of-type { overflow-wrap: anywhere; }
 .answer-part-value { color: var(--text); text-align: right; font-weight: 550; }

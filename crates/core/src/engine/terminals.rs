@@ -1515,7 +1515,19 @@ async fn relay_loop(
     sink: Arc<Mutex<Option<Sink>>>,
     queued: Arc<AtomicUsize>,
 ) {
-    while let Some(out) = rx.recv().await {
+    let mut next = None;
+    loop {
+        if next.is_none() {
+            next = rx.recv().await;
+        }
+        let Some(mut out) = next.take() else {
+            return;
+        };
+        while next.is_none()
+            && let Ok(more) = rx.try_recv()
+        {
+            next = out.join(more);
+        }
         let len = match &out {
             Out::Output { data, .. } => data.len(),
             Out::Exit { .. } => 0,

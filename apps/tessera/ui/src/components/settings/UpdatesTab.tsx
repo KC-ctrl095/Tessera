@@ -163,6 +163,8 @@ const LATELY = 45 * 86_400_000;
 
 function Where() {
   const [devices, { refetch }] = createResource(() => state.ready, () => api.listDevices().catch(() => []));
+  // (While the server is away nothing comes: the page says so at once.)
+  pageWaitsFor(() => state.conn.state === "connected" && devices.loading);
   onCleanup(onMachinesChanged(() => void refetch()));
   const machines = () => status()?.computers ?? [];
   const latest = () => status()?.latest;

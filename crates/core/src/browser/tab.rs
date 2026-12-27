@@ -450,6 +450,17 @@ struct ViewerState {
 }
 
 impl ViewerState {
+    /// The newest of its input that a picture captured then shows.
+    fn shown_in(&self, captured: Option<(f64, (u64, u64))>) -> Option<u32> {
+        let (at, document) = captured?;
+        // Don't count commands queued adjacent to the compositor snapshot.
+        self.input_stamps
+            .iter()
+            .rev()
+            .find(|stamp| stamp.document == document && stamp.unix_seconds + 0.040 <= at)
+            .map(|stamp| stamp.seq)
+    }
+
     fn new(takes: Takes) -> Self {
         Self {
             takes,
@@ -866,6 +877,8 @@ pub(crate) struct TabState {
 struct PageSize {
     key: Option<PageSizeKey>,
     size: Option<(u32, u32)>,
+    /// It changed since the last picture said it.
+    news: bool,
     asked: Option<Instant>,
     loaded: bool,
     pending: bool,
@@ -2817,14 +2830,7 @@ impl Tab {
             height: source.height,
             scroll_x: source.scroll.map(|s| s.0),
             scroll_y: source.scroll.map(|s| s.1),
-            input_seq: source.captured.and_then(|(at, document)| {
-                // Don't count commands queued adjacent to the compositor snapshot.
-                v.input_stamps
-                    .iter()
-                    .rev()
-                    .find(|stamp| stamp.document == document && stamp.unix_seconds + 0.040 <= at)
-                    .map(|stamp| stamp.seq)
-            }),
+            input_seq: v.shown_in(source.captured),
             key,
             page_w: page.map(|p| p.0),
             page_h: page.map(|p| p.1),
@@ -3146,7 +3152,9 @@ impl Tab {
                             .filter(|n| *n > 0.0)
                             .map(|n| n.ceil() as u32)
                     };
-                    st.page_size.size = px("width").zip(px("height"));
+                    let size = px("width").zip(px("height"));
+                    st.page_size.news |= st.page_size.size != size;
+                    st.page_size.size = size;
                 }
             });
         }
@@ -3178,10 +3186,29 @@ impl Tab {
             let off = |css: u32, got: u32| ((css as f64 / zoom).round() - got as f64).abs() > 1.0;
             off(v.width, width) || off(v.height, height)
         });
+        let captured = meta["timestamp"]
+            .as_f64()
+            .map(|at| (at, (link.generation, st.network_navigation)));
         let stilling = st.motion.taking || st.still.is_some();
-        let same = stilling && st.latest.as_ref().is_some_and(|f| f.data == data);
+        // The page painted, and what it shows is what it showed (something
+        // moves behind something else, a canvas is drawn again): no device
+        // gets the same picture twice, and the page counts as still. Unless
+        // it says something else that is new.
+        let same = st.latest.as_ref().is_some_and(|last| {
+            let news = || {
+                last.scroll != scroll
+                    || st.page_size.news
+                    || (st.viewers.values())
+                        .any(|v| v.shown_in(captured) != v.shown_in(last.captured))
+            };
+            last.data == data && (stilling || !news())
+        });
         if st.streaming.is_none() || st.stream_stale || st.viewers.is_empty() || other_size || same
         {
+            if same && !stilling {
+                st.restarted = None;
+                self.request_page_size(link, &mut st, (width, height), false);
+            }
             drop(st);
             link.cdp
                 .send(s, "Page.screencastFrameAck", json!({"sessionId": ack}));
@@ -3205,6 +3232,7 @@ impl Tab {
         st.seq = seq;
         let no_still = repeat && (st.motion.taking || st.still.is_some());
         let was_held = st.motion.last_held;
+        st.page_size.news = false;
         st.latest = Some(Arc::new(Frame {
             seq,
             data,
@@ -3212,9 +3240,7 @@ impl Tab {
             width,
             height,
             scroll,
-            captured: meta["timestamp"]
-                .as_f64()
-                .map(|at| (at, (link.generation, st.network_navigation))),
+            captured,
             no_still,
             still: false,
         }));

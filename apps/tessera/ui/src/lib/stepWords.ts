@@ -37,6 +37,9 @@ function files(o: Args): string {
   return all.length > 3 ? `${all.slice(0, 2).map(file).join(", ")} and ${all.length - 2} more` : all.map(file).join(", ");
 }
 
+/** What a chat waits for, as its own line has it (`awaited` in crates/core/src/tools/bash.rs). */
+const awaited = (v: unknown) => str(v).replace(/^(?:wait(?:ing)? )?for /i, "").replace(/^(?:The|An?|My|Your|Our|Its|This|That|All|Both)\b/, s => s.toLowerCase()).replace(/[.…]+$/, "");
+
 /** While it runs, and once it has: the words before what it is about. */
 const VERBS: Readonly<Record<string, readonly [now: string, done: string, what: (o: Args) => string]>> = {
   read: ["Reading", "Read", files],
@@ -61,6 +64,7 @@ const VERBS: Readonly<Record<string, readonly [now: string, done: string, what: 
   "job:wait": ["Waiting for", "Waited for", o => str(o.job)],
   "job:output": ["Checking", "Checked", o => str(o.job)],
   "job:kill": ["Stopping", "Stopped", o => str(o.job)],
+  "job:wake": ["Setting up the wait for", "Waits for", o => awaited(o.for) || (o.when === "after" ? "" : o.when === "file" ? "a file" : str(o.job) || "a running task")],
   "agents:message": ["Messaging", "Messaged", o => str(o.name)],
   "agents:report": ["Reading the report of", "Read the report of", o => str(o.name)],
   "agents:stop": ["Stopping", "Stopped", o => str(o.name)],

@@ -62,9 +62,11 @@ for (const end of ["pointerup", "pointercancel", "dragstart"]) addEventListener(
 }, true);
 
 // Without the mouse: the keyboard, "Select all", the handles on a touch screen. And begun beside the tiles.
-document.addEventListener("selectionchange", () => {
+document.addEventListener("selectionchange", (e) => {
+  // (Every key typed tells of one too, by its text field. Nothing of the page is marked then, and to ask makes the browser lay it all out.)
+  if (home || e.target !== document) return;
   const marked = getSelection()!;
-  if (home || marked.isCollapsed || !marked.rangeCount) return;
+  if (marked.isCollapsed || !marked.rangeCount) return;
   const from = homeOf(marked.anchorNode), to = homeOf(marked.focusNode), range = marked.getRangeAt(0);
   const forward = range.startContainer === marked.anchorNode && range.startOffset === marked.anchorOffset;
   if (from) {

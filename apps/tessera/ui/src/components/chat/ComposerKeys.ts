@@ -1,13 +1,16 @@
 // What the message box does with a few keys besides writing. Escape in the empty box of a chat that works, and once more:
 // it stops. The arrow up in the empty box brings back what one wrote last in this chat, then what was before it, and the
-// arrow down goes the other way. "@" is ./ComposerAt.tsx, "/" ./ComposerSlash.tsx. Comes once the app has settled, at the
-// latest with the first focus of a box.
+// arrow down goes the other way. "@" is ./ComposerAt.tsx, "/" ./ComposerSlash.tsx. With the first letter what answers here
+// gets ready. Comes once the app has settled, at the latest with the first focus of a box.
 import { createSignal } from "solid-js";
 import { unwrap } from "solid-js/store";
 import type { ContentPart } from "../../proto/ContentPart";
+import { paneSettings } from "../../lib/actions";
+import { connectionGeneration } from "../../lib/connectionGeneration";
 import { typedText } from "../../lib/images";
 import { namesOf, type Names } from "../../lib/named";
-import type { SessionState } from "../../lib/store";
+import { call, isBusy, state, type SessionState } from "../../lib/store";
+import { isPrivatePane, paneReplacement, workspace } from "../../lib/workspace";
 import { atNames, keep, namedIn } from "./ComposerAt";
 import { slashCommands } from "./ComposerSlash";
 
@@ -28,6 +31,32 @@ export interface Box {
   submit: () => void;
 }
 export type BoxKeys = ReturnType<typeof boxKeys>;
+
+/** What was said to the server of a chat, or of a tile's new one: when, of which message, and for which settings. */
+const told = new Map<string, { at: number; of: string; as: string }>(), TOLD = 4 * 60_000;
+/** Someone writes, speaks or adds a file here. Where Claude Code answers and none is open, the server starts it meanwhile
+ *  and the answer begins sooner. Said once for a message, and again after another choice (`chosen`: only that), over a new
+ *  connection or after a long while (the server waits five minutes for it). Nothing of what is written goes with it. */
+export const writes = (paneId: string, s: SessionState | undefined, chosen = false) => {
+  const c = workspace.panes[paneId]?.content, tile = c?.type === "chat" ? c : undefined;
+  // (A chat that is still loading is no new one: the next letter says it.)
+  if (!state.server?.gets_ready || (s ? s.info.private || isBusy(s.info) : tile?.sessionId || isPrivatePane(paneId))) return;
+  const set = paneSettings(paneId);
+  if (!state.providers.some((p) => p.id === set.model?.provider && p.kind === "claude_code")) return;
+  // (Each new chat of a tile has a message of its own.)
+  const which = s ? s.entries[s.entries.length - 1]?.seq : paneReplacement(workspace.panes[paneId]);
+  const id = s?.info.id ?? paneId, now = Date.now(), last = told.get(id), of = `${connectionGeneration()} ${which}`, as = JSON.stringify(set);
+  const known = last?.of === of && now - last.at < TOLD;
+  if (known ? last.as === as : chosen) return;
+  for (const [chat, { at }] of told) if (now - at > TOLD) told.delete(chat);
+  told.set(id, { at: now, of, as });
+  // A new chat is made with its first message, from the same (lib/outbox.ts `open`).
+  const draft = tile?.draft;
+  void call(s ? { method: "get_ready", params: { session_id: id } } : { method: "get_new_chat_ready", params: {
+    cwd: draft?.cwd || null, model: draft?.model ?? null, bot_id: draft?.botId ?? null, permission: set.permission,
+    thinking: draft?.thinking ? set.thinking : null, fast: set.fast, subagents: set.subagents,
+  } }).catch(() => { /* the message starts it, as ever */ });
+};
 
 export function boxKeys(box: Box) {
   /** Escape was pressed: the next one stops. Not for long. */

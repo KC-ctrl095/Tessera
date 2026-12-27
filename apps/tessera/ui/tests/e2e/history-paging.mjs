@@ -112,7 +112,7 @@ run(async () => {
           await sleep(150);
         }
         await p.waitFor('window.__pageStarted');
-        await p.eval(`(() => { const t=document.querySelector('.pane.focused .transcript'), r=t.getBoundingClientRect(); const el=[...t.querySelectorAll('.transcript-inner > .item')].find(e=>e.querySelector('.msg-assistant') && e.getBoundingClientRect().top>r.top+35); window.__pageAnchor={el,top:el?.getBoundingClientRect().top}; })()`);
+        await p.eval(`(() => { const t=document.querySelector('.pane.focused .transcript'), r=t.getBoundingClientRect(); const el=[...t.querySelectorAll(':is(.transcript-inner, .item-page) > .item')].find(e=>e.querySelector('.msg-assistant') && e.getBoundingClientRect().top>r.top+35); window.__pageAnchor={el,top:el?.getBoundingClientRect().top}; })()`);
         check(await p.eval(`document.querySelector('.load-more [disabled]')?.textContent.includes('Loading earlier')`), `${label} ${theme} shows quiet loading feedback`);
         check(await p.eval(`document.documentElement.scrollWidth <= innerWidth+1 && !!document.querySelector('.pane.focused .composer textarea')`), `${label} ${theme} keeps paged chat usable`);
         await p.shot(`${SHOTS}/history-paging-${label}-${theme}-${anchoring}.png`);
@@ -129,7 +129,7 @@ run(async () => {
         // Grow a mounted row above the retained anchor in separate layouts.
         // This covers late images and the same deferred code-colouring path as chat.
         await p.eval(`(async () => {
-          const host = __pageAnchor.el.previousElementSibling;
+          const host = __pageAnchor.el.previousElementSibling ?? __pageAnchor.el.closest('.item-page').previousElementSibling.lastElementChild;
           host.style.contentVisibility = 'visible';
           const box = document.createElement('div'); box.className = 'md';
           box.innerHTML = '<pre><code class="language-js">const ready = true;\\nconsole.log(ready);</code></pre>';
@@ -198,13 +198,46 @@ run(async () => {
   await p.waitFor(`!!document.querySelector('.pane.focused [data-seq="1"].flash')`,30000);
   check(countBeforeJump<=120 && await p.eval(`!!document.querySelector('.pane.focused [data-seq="1"].flash')`), 'search and recall jumps fetch missing pages before locating the target');
   await p.eval(`__mod('lib/store.ts').then(s=>s.loadSession('${id}',false))`);
-  await p.eval(`document.querySelector('.pane.focused .composer textarea').focus()`);
-  await p.key('f','KeyF',2,70);
-  await p.waitFor(`document.querySelector('[aria-label="Find in chat"]')`);
-  await p.eval(`(() => {const i=document.querySelector('[aria-label="Find in chat"]');i.value='Read these synthetic project files';i.dispatchEvent(new Event('input',{bubbles:true}));i.closest('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));})()`);
-  await p.waitFor(`/^1 of 1/.test(document.querySelector('.find-count')?.textContent)&&!!document.querySelector('.pane.focused [data-seq="1"]')`,30000);
+  const find = async () => {
+    await p.eval(`document.querySelector('.pane.focused .composer textarea').focus()`);
+    await p.key('f','KeyF',2,70);
+    await p.waitFor(`document.querySelector('[aria-label="Find in chat"]')`);
+    await p.eval(`(() => {const i=document.querySelector('[aria-label="Find in chat"]');i.value='Read these synthetic project files';i.dispatchEvent(new Event('input',{bubbles:true}));i.closest('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));})()`);
+    await p.waitFor(`/^1 of 1/.test(document.querySelector('.find-count')?.textContent)&&!!document.querySelector('.pane.focused [data-seq="1"]')`,30000);
+  };
+  await find();
   check(await p.eval(`(()=>{const r=[...CSS.highlights.get('find-at')][0]?.getBoundingClientRect(),v=document.querySelector('.pane.focused .transcript').getBoundingClientRect();return !!r&&r.top>=v.top&&r.bottom<=v.bottom})()`), 'in-chat find reaches a message outside the opened page');
-  await p.eval(`document.querySelector('[aria-label="Close find"]').click()`);
+  const close = () => p.eval(`document.querySelector('[aria-label="Close find"]').click()`);
+  // Once more: the page of the hit is there now, and out of view.
+  await close(); await p.eval(`(() => { const t = document.querySelector('.pane.focused .transcript'); t.scrollTop = t.scrollHeight; })()`); await sleep(400);
+  await find(); await close(); await sleep(400);
+  const drawn = await p.eval(`[document.querySelectorAll('.pane.focused .item-page').length, document.querySelectorAll('.pane.focused .item-page:not(.settled)').length]`);
+  check(drawn[0] > 0 && drawn[1] === 0, 'after the search every page of earlier messages may be skipped again', drawn);
+  // The part that draws earlier messages can't be had (no network, or the server was updated under an open page): one goes on
+  // scrolling, hears why nothing more comes, and the next try asks for it anew.
+  const rich = (await probe.rpc('mock_transcript_perf', { turns: 60 })).result.id;
+  await mock('/__mock/mosaics/reset');
+  const q = await device(), wanted = [];
+  await q.viewport(1440, 900);
+  q.on('Fetch.requestPaused', (e) => { wanted.push(e.request.url); void q.send(q.refuse ? 'Fetch.failRequest' : 'Fetch.continueRequest', { requestId: e.requestId, ...(q.refuse && { errorReason: 'Failed' }) }); });
+  await q.send('Network.enable'); await q.send('Network.setCacheDisabled', { cacheDisabled: true });
+  await q.send('Fetch.enable', { patterns: [{ urlPattern: '*/chat/TranscriptHistory.ts*', requestStage: 'Request' }] });
+  await signIn(q, 'History part');
+  await q.eval(`__mod('lib/workspace.ts').then(m => m.openSession('${rich}', { pane: m.workspace.focused() }))`);
+  await q.waitFor(`document.querySelector('.pane.focused .load-more button')`, 15000); await sleep(600);
+  q.refuse = true;
+  const T = '.pane.focused .transcript', rows = () => q.eval(`document.querySelectorAll('${T} .item').length`), before = await rows();
+  const scrolled = await q.eval(`(async () => { const t = document.querySelector('${T}'), was = t.scrollTop; t.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true })); t.scrollTop -= 400; await new Promise(r => setTimeout(r, 400)); return Math.round(was - t.scrollTop); })()`);
+  check(wanted.length && scrolled === 400, 'without the part for earlier messages one still scrolls', { asked: wanted.length, scrolled });
+  const press = async () => { await q.eval(`document.querySelector('${T} .load-more button').click()`); await sleep(900); };
+  await press();
+  const words = await q.eval(`[...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ')`);
+  check(/Could not load earlier messages/.test(words) && await rows() === before, 'what was asked for by hand says that it could not be loaded', words);
+  q.refuse = false;
+  await press(); await q.waitFor(`document.querySelectorAll('${T} .item').length > ${before}`, 8000).catch(() => {});
+  check(await rows() > before, 'the next try fetches the part anew and the earlier messages come', { before, after: await rows(), wanted: wanted.map((u) => u.replace(/^.*\//, '')) });
+  check(!q.errors.length, 'and nothing fails unheard', q.errors);
+  await q.close();
   check(!p.errors.length, 'history paging has no uncaught browser errors', p.errors);
   probe.close(); await p.close(); finish();
 });

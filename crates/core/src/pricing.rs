@@ -258,7 +258,8 @@ impl Catalog {
             self.with(|s| s.miss_at = Some(now_ms()));
         }
         match self.download().await {
-            Ok(()) => true,
+            // A look for a missing price that brings nothing new is no news.
+            Ok(new) => new || !missing,
             Err(e) => {
                 let (status, category) = match e {
                     CatalogError::InvalidUrl => (None, "invalid_url"),
@@ -274,7 +275,8 @@ impl Catalog {
         }
     }
 
-    async fn download(&self) -> Result<(), CatalogError> {
+    /// Whether the list is another one now.
+    async fn download(&self) -> Result<bool, CatalogError> {
         let url = url::Url::parse(&self.url).map_err(|_| CatalogError::InvalidUrl)?;
         if url.scheme() != "https"
             || !url.username().is_empty()
@@ -307,7 +309,7 @@ impl Catalog {
                 st.failed_at = None;
                 self.save(&st.cached);
             });
-            return Ok(());
+            return Ok(false);
         }
         if res.status() != reqwest::StatusCode::OK {
             return Err(CatalogError::Status(res.status()));
@@ -361,7 +363,7 @@ impl Catalog {
             st.revalidated = true;
             st.failed_at = None;
         });
-        Ok(())
+        Ok(true)
     }
 
     fn save(&self, cached: &Cached) {
@@ -881,7 +883,8 @@ mod tests {
         let c = Catalog::with_http(dir.path(), url, http.clone());
         assert!(c.refresh(false).await);
         reply.store(1, Ordering::SeqCst);
-        assert!(c.refresh(true).await);
+        // An open Usage page looks once a minute: that must not send every device for the models again.
+        assert!(!c.refresh(true).await);
         let good = std::fs::read(&c.file).unwrap();
         for n in 2..=5 {
             reply.store(n, Ordering::SeqCst);

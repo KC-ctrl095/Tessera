@@ -200,6 +200,8 @@ pub(crate) struct Note {
     pub server_scope: String,
     pub notification_id: Option<u64>,
     pub private: bool,
+    /// The server told of a chat that waits, and whether it is private.
+    waits: bool,
     /// Opened when the notification is tapped.
     pub session: Option<String>,
     pub kind: Kind,
@@ -248,6 +250,7 @@ impl Note {
             server_scope: String::new(),
             notification_id: None,
             private: false,
+            waits: false,
             session: session.map(str::to_string),
             kind,
             title: title.to_string(),
@@ -331,6 +334,7 @@ impl Note {
         };
         let mut note = Self {
             private: w.private,
+            waits: true,
             ..Self::new(&w.session_id, Some(&w.session_id), Kind::Approval, &name, says)
         };
         if w.private {
@@ -534,6 +538,30 @@ fn is_busy(s: SessionStatus) -> bool {
     )
 }
 
+/// Whether an alert, or the connection of an app nobody looks at, can hang on
+/// it. The words and outputs of chats at work, nearly all a server sends,
+/// would only go through every chat and wake the clock.
+fn matters(e: &Event) -> bool {
+    match e {
+        Event::EntryAdded { entry, .. } => {
+            matches!(entry.body, EntryBody::User { .. } | EntryBody::Notice { .. })
+        }
+        Event::SessionUpdated { .. }
+        | Event::SessionRemoved { .. }
+        | Event::StreamStarted { .. }
+        | Event::ApprovalRequested { .. }
+        | Event::ApprovalResolved { .. }
+        | Event::BoardUpdated { .. }
+        | Event::BoardRemoved { .. }
+        | Event::JobUpdated { .. }
+        | Event::JobRemoved { .. }
+        | Event::Notice { .. }
+        | Event::Notification { .. }
+        | Event::NotificationsSeen { .. } => true,
+        _ => false,
+    }
+}
+
 /// Subagents and scheduled jobs report through their own notifications.
 fn user_facing(kind: SessionKind) -> bool {
     matches!(kind, SessionKind::Chat | SessionKind::Channel)
@@ -621,8 +649,14 @@ impl BackgroundVisit {
         if front { self.left_at = None; }
         else { self.left_at.get_or_insert(now); }
     }
-    fn expired(&self, now: u64, busy: bool) -> bool {
-        self.left_at.is_some_and(|left| now.saturating_sub(left) >= if busy { 300_000 } else { 30_000 })
+    /// The limits are the Kotlin side's (`BackgroundBudget`), which ends a visit by its own clock.
+    fn expired(&self, now: u64, service: Option<Service>) -> bool {
+        let limit = match service {
+            Some(s) if s.run && s.signing_in => 900_000,
+            Some(s) if s.run => 300_000,
+            _ => 30_000,
+        };
+        self.left_at.is_some_and(|left| now.saturating_sub(left) >= limit)
     }
 }
 
@@ -784,6 +818,10 @@ impl Inner {
     }
 
     fn event(&mut self, now: Instant, e: &Event) -> Vec<Action> {
+        // What is read below must be on that list: whoever adds to one adds to the other.
+        if !matters(e) {
+            return Vec::new();
+        }
         self.mark_busy(now);
         let mut out = Vec::new();
         match e {
@@ -1273,18 +1311,16 @@ impl Inner {
         })
     }
 
+    fn hides(&self, note: &Note) -> bool {
+        // Typed server messages carry their privacy bit. Local fallback
+        // events need hydration before showing previews.
+        let told = note.notification_id.is_some() || note.waits;
+        let known = |id: &String| self.sessions.get(id).map_or(!told, |s| s.private);
+        note.private || !self.settings().previews || note.session.as_ref().is_some_and(known)
+    }
+
     fn post(&mut self, now: Instant, mut note: Note) -> Option<Action> {
-        if note.private
-            || !self.settings().previews
-            || note
-                .session
-                .as_ref()
-                .is_some_and(|s| {
-                    // Typed server messages carry their privacy bit. Local
-                    // fallback events need hydration before showing previews.
-                    self.sessions.get(s).map_or(note.notification_id.is_none(), |s| s.private)
-                })
-        {
+        if self.hides(&note) {
             note.generic();
         }
         if !note.test && ((self.foreground && !note.server_policy) || !self.wants(note.kind)) {
@@ -1307,17 +1343,7 @@ impl Inner {
             queued.absorb(note);
             note = queued;
         }
-        if note.private
-            || !self.settings().previews
-            || note
-                .session
-                .as_ref()
-                .is_some_and(|s| {
-                    // Typed server messages carry their privacy bit. Local
-                    // fallback events need hydration before showing previews.
-                    self.sessions.get(s).map_or(note.notification_id.is_none(), |s| s.private)
-                })
-        {
+        if self.hides(&note) {
             note.generic();
         }
         if let Some(id) = note.notification_id {
@@ -1374,6 +1400,9 @@ impl Inner {
     }
 
     fn service_want(&mut self, now: Instant) -> Service {
+        // Over: a deadline that stays in the past would let the clock run
+        // without a pause for as long as anything else needs the service.
+        self.busy_until = self.busy_until.filter(|t| now < *t);
         let off = Service {
             run: false,
             eager: false,
@@ -1814,6 +1843,9 @@ impl Notifier {
     }
 
     pub fn event(&self, generation: u64, e: &Event) {
+        if !matters(e) {
+            return;
+        }
         self.with(|i, now| {
             if i.generation != generation || !i.attached || !i.link {
                 return Vec::new();
@@ -1910,7 +1942,7 @@ impl Notifier {
     #[cfg(target_os = "android")]
     pub fn background_expired(&self) -> bool {
         let i = self.inner.lock();
-        i.background.expired(boottime_ms(), i.service.is_some_and(|s| s.run))
+        i.background.expired(boottime_ms(), i.service)
     }
 
     #[cfg_attr(not(mobile), allow(dead_code))]

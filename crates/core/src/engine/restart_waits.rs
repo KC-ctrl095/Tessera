@@ -103,10 +103,10 @@ impl Inner {
     /// The bots at work for `chat` that this start continues.
     pub(super) fn bots_going_on(&self, chat: &str) -> Vec<String> {
         let going = self.going_on.lock().clone();
-        self.asked
-            .lock()
-            .iter()
-            .filter(|(dm, a)| !a.done && a.work.session_id == chat && going.contains(dm))
+        let mut asked = self.asked.lock().clone();
+        asked.retain(|(dm, a)| !a.done && a.work.session_id == chat && going.contains(dm));
+        // (Reading a chat may list another one here.)
+        (asked.iter())
             .filter_map(|(dm, _)| self.store.get_session(dm).ok().flatten())
             .map(|(info, _)| self.bot_name(info.bot_id.as_deref()))
             .collect()

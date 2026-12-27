@@ -157,6 +157,7 @@ run(async () => {
   await change(p, '');
 
   // ── files changed since ──
+  const own = (await other.rpc('fork_session', { session_id: HEALTH })).result.id;
   await open(p, HEALTH);
   await edit(p, 'readiness probe');
   await change(p, 'Add a liveness probe instead');
@@ -177,6 +178,21 @@ run(async () => {
   await p.waitFor(`${msg('liveness')} && !${msg('readiness probe')}`, 8000);
   await sleep(500);
   check((await toasts(p)).some((t) => /^1 file restored · 1 new file removed · the earlier version is in the archive/.test(t)), 'sent: the files are back, and one line says so', await toasts(p));
+  await idle(p);
+
+  // ── somebody writes in one of them while that is asked ──
+  await open(p, own);
+  await edit(p, 'readiness probe');
+  await change(p, 'Add a liveness probe instead');
+  await send(p);
+  await p.waitFor(`document.querySelector('.rewind-dialog .rewind-group')`, 8000);
+  await sleep(300);
+  await other.rpc('mock_by_hand', { session_id: own, path: 'crates/server/src/router.rs' });
+  await p.clickText('.rewind-foot button', 'Undo the changes');
+  await p.waitFor(`${msg('liveness')} && !${msg('readiness probe')}`, 8000);
+  await sleep(500);
+  check((await toasts(p)).some((t) => /^router\.rs stays as it is: changed meanwhile, by a command or by hand · 1 new file removed · the earlier version is in the archive/.test(t)), 'that one stays, and the line says which and why', await toasts(p));
+  await p.shot(`${SHOTS}/edit-files-by-hand-dark.png`);
   await idle(p);
 
   // ── a goal is a message too: changed, it is the goal ──

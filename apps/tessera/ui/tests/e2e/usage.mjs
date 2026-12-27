@@ -3,7 +3,7 @@
 // with each model last. A column tapped or clicked stays picked, and all of it is then about that day, until × or
 // Escape, or another column, is chosen; hovering with a mouse names a column. Desktop, a folded phone (344 px), an
 // unfolded one, light and dark.
-import { MOCK, SHOTS, check, device, finish, run, signIn, sleep, wsClient } from "./cdp.mjs";
+import { MOCK, SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
 import { DATE, hair, inView, settle } from "./usage-cols.mjs";
 
 const MIN = 60_000;
@@ -368,6 +368,48 @@ run(async () => {
   check(rows.length > 3 && rows.every((r) => r.lines === 1 && r.under && Math.abs(r.left) < 1 && r.beside <= 1 && r.clear >= 12 && r.inside >= 12), "by model on the open Fold: a model's numbers are one line under its name, inside the card, its cost beside the name", rows);
   await m.shot(`${SHOTS}/usage-by-model-fold.png`);
   await m.close();
+
+  // ── what costs nothing, and what nobody knows the price of: the same word in every table, and the total says what isn't in it ──
+  await mock("/__mock/reset?usage=rows");
+  const noon = (back) => { const d = new Date(); d.setDate(d.getDate() - back); d.setHours(12, 0, 0, 0); return d.getTime(); };
+  const add = (rows) => fetch(MOCK + "/__mock/usage-row", { method: "POST", body: JSON.stringify(rows) });
+  const home = { provider: "local", model: "qwen3-32b", input: 40_000, output: 9000 }, passed = { ...home, model: "claude-opus-5-6" };
+  await add([{ ...home, ts: Date.now() - 1000 }, { ...passed, ts: noon(1) }, { ts: noon(2), provider: "openai-codex", model: "gpt-6.2-astra", input: 10_000, output: 2000 }, { ...home, ts: noon(3) }, { ...passed, ts: noon(3) }]);
+  const c = await device();
+  await c.viewport(1233, 1974, true, 1);
+  // (The page looks every half minute: here that moment comes when it is called.)
+  await c.send("Page.addScriptToEvaluateOnNewDocument", { source: `{ const real = setInterval; window.__beats = new Set(); window.setInterval = (f, ms, ...a) => (ms === 30000 && __beats.add(f), real(f, ms, ...a)); }` });
+  await signIn(c, "Counter");
+  await open(c);
+  await c.clickText(".usage-ranges button", "1W");
+  await sleep(700);
+  await c.click(".usage-days > summary");
+  await sleep(300);
+  const says = await c.eval(`(() => { const last = (sel) => [...document.querySelectorAll(sel)].map((r) => r.lastElementChild.textContent.trim()); return {
+    days: last('.usage-days tbody tr'), models: Object.fromEntries([...document.querySelectorAll('.usage-table-models tbody tr')].map((r) => [r.querySelector('.usage-model-name').textContent.trim(), r.lastElementChild.textContent.trim()])),
+    total: [...document.querySelectorAll('.usage .kpi')].at(-1).innerText.split('\\n').slice(1), note: document.querySelector('.usage-unpriced-line')?.textContent ?? '' }; })()`);
+  check(says.days.length === 4 && says.days[0] === "Free" && says.days[1] === "Unknown" && /^\$0\.\d/.test(says.days[2]) && says.days[3] === "Unknown", "per day: a day of a model at home is free, one with a model that is only passed on from home is unknown", says);
+  check(says.models["Qwen3 32B"] === "Free" && says.models["Opus 5.6"] === "Unknown", "by model: the same words", says);
+  check(says.total[0] === says.days[2] && says.total[1] === "Known prices only" && says.note.includes("No price known for Opus 5.6."), "the total says that a price is missing in it, and which", says);
+  await c.eval(`document.querySelector('.usage-days').scrollIntoView({ block: 'start' })`);
+  await c.shot(`${SHOTS}/usage-words-dark.png`);
+
+  // ── left open while something is used, here or on another device ──
+  const requests = () => c.eval(`document.querySelector('.usage .kpi .kpi-value').textContent`);
+  /** Half a minute is over: whether the page asks. */
+  const beat = () => c.eval(`(() => { __beats.forEach((f) => f()); return !!document.querySelector('.usage-bar .icon-btn.spin'); })()`);
+  check((await requests()) === "5" && !(await beat()), "nothing was used since: it doesn't ask again");
+  const chat = (await ws.rpc("create_session", { title: "On the phone" })).result.id;
+  await ws.rpc("send", { session_id: chat, content: [{ type: "text", text: "hello" }] });
+  for (let i = 0; i < 60 && (await ws.rpc("get_session", { session_id: chat })).result.info.status !== "idle"; i++) await sleep(250);
+  await add({ ...home, ts: Date.now() - 500 });
+  await sleep(300);
+  const before = await requests(), asks = await beat();
+  await c.waitFor(`document.querySelector('.usage .kpi .kpi-value').textContent === '6'`, 5000).catch(() => {});
+  check(before === "5" && asks && (await requests()) === "6", "an answer on another device: it is in the open page half a minute later", { before, asks, now: await requests() });
+  check(!(await beat()), "…and then it rests again");
+  check(c.errors.length === 0, "left open: no errors", c.errors);
+  await c.close();
   ws.close();
   check(Date.now() - t < 600_000, "ran in time");
   finish();

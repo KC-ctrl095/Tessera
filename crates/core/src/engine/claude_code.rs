@@ -10,6 +10,7 @@
 //! approvals, refusals, credential and machine rules apply unchanged.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -19,12 +20,15 @@ use super::*;
 use crate::claude_code::{self as cc, Link};
 use crate::config::VerifyCheck;
 use crate::llm::ToolSpec;
-use crate::tools::bash::queue;
+use crate::tools::bash::{ChildTree, queue};
 
 pub mod folder;
 mod limits;
 #[cfg(test)]
 mod native_tests;
+mod start;
+
+use start::{Ahead, Set, Start, goes_on, hooks_taken};
 
 /// How long a stopped turn may take to wind down before it is killed.
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(8);
@@ -61,6 +65,7 @@ fn gone_quiet(tasks_left: bool, silent: std::time::Duration, carry_on_expected: 
 /// (upgrades, builds, subagents) are normal, and closing its input while
 /// that work runs breaks what Claude Code does when it ends. The chat shows
 /// as idle meanwhile, so even a dev server left running costs nothing.
+/// Helpers that get on and commands that do something are waited for beyond it.
 const BACKGROUND_MAX: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
 /// Whether a turn's run still waits for what Claude Code left running in the
 /// background, keeping its input open meanwhile. Closing it too early is
@@ -201,6 +206,12 @@ impl BackgroundWait {
     /// Waited too long (see [`BACKGROUND_MAX`]).
     fn expired(&self) -> bool {
         self.since.is_some_and(|s| s.elapsed() >= BACKGROUND_MAX)
+    }
+
+    /// Its time is up: it counts from when a helper last got on.
+    fn again(&mut self, moved: tokio::time::Instant) -> bool {
+        self.since = self.since.map(|since| since.max(moved));
+        !self.expired()
     }
 }
 
@@ -411,6 +422,19 @@ impl Inner {
         }
     }
 
+    /// The models Claude Code tells of in its answer to `initialize`.
+    fn claude_models_told(&self, model: &ModelRef, fast: bool, reply: &Value) {
+        if !reply.get("models").is_some_and(Value::is_array) {
+            return;
+        }
+        let models = cc::models_from_init(reply, &model.provider);
+        if self.providers.set_discovered(&model.provider, models) {
+            self.save_cli_model_facts(&model.provider);
+        }
+        self.providers
+            .catalog_miss(model, fast, &self.config.read());
+    }
+
     fn save_cli_model_facts(&self, provider: &str) {
         if let Some(list) = self.providers.cli_facts(provider)
             && let Ok(json) = serde_json::to_string(&list)
@@ -425,26 +449,45 @@ impl Inner {
     /// `machines` once there is one…), less what Claude Code has itself.
     /// Private chats expose only the chosen search provider, never local tools.
     pub(super) fn claude_bridge_tools(&self, st: &RtState) -> Vec<ToolSpec> {
-        let protected = !self.redaction_secrets().is_empty();
-        let search = self.claude_tessera_search() || protected;
+        let bridged = self.claude_bridged(st);
         self.callable_tools(st)
             .into_iter()
-            // Private CLI chats use their built-ins, with only an explicitly
-            // selected public search bridged. Preserve that narrower contract
-            // even when callable_tools offers a public reader to native chats.
-            .filter(|t| {
-                (!st.info.private || t.name == "web_search" || (protected && t.name == "web_fetch"))
-                    && (cc::bridged(&t.name) || (t.name == "web_search" && search))
-            })
+            .filter(|t| bridged(&t.name))
             .map(|mut t| {
                 t.description = cc::bridge_description(&t.name, &t.description);
                 if t.name == "save_secret" {
                     t.description = "List names or ask the user for a key or login. Never send values here. Never collect Claude sign-in credentials.".into();
-                    t.parameters = crate::tools::secrets::entry_schema();
+                    t.parameters = crate::tools::secrets::entry_schema().into();
                 }
                 t
             })
             .collect()
+    }
+
+    /// Their names, which is all a call is checked against (`can`: those of all
+    /// this chat may use).
+    fn claude_bridge_names(&self, st: &RtState, can: &[String]) -> Vec<String> {
+        // (On its way to another model, which may be offered fewer.)
+        if !self.runs_claude_code(st) {
+            let tools = self.claude_bridge_tools(st);
+            return tools.into_iter().map(|t| t.name).collect();
+        }
+        let bridged = self.claude_bridged(st);
+        can.iter().filter(|name| bridged(name)).cloned().collect()
+    }
+
+    /// Which of the tools a chat may use Claude Code gets from Tessera.
+    fn claude_bridged(&self, st: &RtState) -> impl Fn(&str) -> bool + use<> {
+        let protected = !self.redaction_secrets().is_empty();
+        let search = self.claude_tessera_search() || protected;
+        let private = st.info.private;
+        // Private CLI chats use their built-ins, with only an explicitly
+        // selected public search bridged. Preserve that narrower contract
+        // even when callable_tools offers a public reader to native chats.
+        move |name| {
+            (!private || name == "web_search" || (protected && name == "web_fetch"))
+                && (cc::bridged(name) || (name == "web_search" && search))
+        }
     }
 
     /// An explicit provider choice, or an installed provider in Auto. Default
@@ -467,6 +510,13 @@ impl Inner {
     /// knowledge and contacts, the credentials it may use, the user's own
     /// instructions. Scanned like the native prompt; findings are reported.
     fn claude_context(&self, st: &mut RtState, tools: &[ToolSpec]) -> String {
+        let (text, findings) = self.claude_context_scanned(st, tools);
+        self.report_findings(st, findings);
+        text
+    }
+
+    /// The same, with what was found in it.
+    fn claude_context_scanned(&self, st: &RtState, tools: &[ToolSpec]) -> (String, Vec<String>) {
         let names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
         let has = |n: &str| names.iter().any(|t| t == n);
         let speaker = self.speaker_bot(st);
@@ -547,9 +597,9 @@ impl Inner {
         {
             blocks.push(format!("# The user's instructions\n{}", extra.trim()));
         }
-        self.report_findings(st, findings);
         let persona = speaker.as_ref().map(crate::bots::persona);
-        crate::prompt::redact_saved(&cc::context(&names, persona.as_deref(), &blocks), &secrets)
+        let text = cc::context(&names, persona.as_deref(), &blocks);
+        (crate::prompt::redact_saved(&text, &secrets), findings)
     }
 
     /// The Claude Code conversation the session (or, in a channel, the bot
@@ -599,6 +649,7 @@ impl Inner {
         );
         tokio::pin!(work);
         let mut ticks = tokio::time::interval(Duration::from_secs(1));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 result = &mut work => return result,
@@ -626,6 +677,10 @@ impl Inner {
         cancel: &CancellationToken,
         moved: &mut bool,
     ) -> Outcome {
+        let sid = rt.st.lock().info.id.clone();
+        // This turn goes on with what its kept process started by itself
+        // (taken at once: a turn that ends early must not leave it behind).
+        let mut resumed = self.claude.resumed.lock().remove(&sid);
         if let Err(why) = self.check_actor(&rt.st.lock()) {
             return Outcome::Failed(why.into());
         }
@@ -643,6 +698,12 @@ impl Inner {
             return Outcome::Failed(format!("Could not save an approval's answer: {e}"));
         }
         self.asked_before_is_over(rt);
+        // Before anything is looked at that a start goes by: the folder and
+        // the permission may be chosen anew while it waits. (Once is enough:
+        // none is started ahead for a chat whose turn runs.)
+        if !self.claude.started(&sid, cancel).await {
+            return Outcome::Aborted;
+        }
         loop {
             let (here, left) = {
                 let mut st = rt.st.lock();
@@ -660,7 +721,6 @@ impl Inner {
             // The user picked another model meanwhile: that one goes on from
             // here, in Claude Code (maybe on another account) or outside it.
             if std::mem::take(&mut switched) || left {
-                let sid = rt.st.lock().info.id.clone();
                 // Asked again as it is of a Claude model, and of no other.
                 let compact = self.store.history(&sid).is_ok_and(|h| asked_to_compact(&h));
                 if compact && left {
@@ -703,13 +763,30 @@ impl Inner {
             let mut tries = 0;
             let rejected = std::mem::take(&mut retry_rejected);
             let (outcome, limit) = loop {
+                // Where nobody knows yet whether `claude` works here, it is
+                // asked now: that can take seconds, and what is chosen meanwhile
+                // counts.
+                let provider = self.effective_model(&rt.st.lock()).provider;
+                if let Ok(account) = self.claude_account(&provider) {
+                    self.claude_check(&account).await;
+                }
                 // Looked at anew for every start: it may just have changed.
+                // (Nothing may wait between this and the attempt: which folder
+                // and which permission the chat has is read there once more.)
                 let Some(folder) = self.claude_folder(rt, cancel, &here).await else {
                     switched = !cancel.is_cancelled() && here.is_cancelled();
                     break (Outcome::Aborted, None);
                 };
+                let goes_on = std::mem::take(&mut resumed);
                 match self
-                    .claude_code_attempt(rt, (cancel, &here), &mut binding, rejected, &folder)
+                    .claude_code_attempt(
+                        rt,
+                        (cancel, &here),
+                        &mut binding,
+                        rejected,
+                        &folder,
+                        goes_on,
+                    )
                     .await
                 {
                     Ok(r) => break r,
@@ -869,11 +946,8 @@ impl Inner {
         binding: &mut Option<(String, cc::Account)>,
         retry_rejected: bool,
         folder: &folder::Use,
+        resumed: bool,
     ) -> Result<(Outcome, Option<limits::Hit>), Retry> {
-        // This turn goes on with what its kept process started by itself
-        // (taken at once: a run that fails early must not leave it behind).
-        let chat_id = rt.st.lock().info.id.clone();
-        let resumed = self.claude.resumed.lock().remove(&chat_id);
         if cancel.is_cancelled() {
             return Ok((Outcome::Aborted, None));
         }
@@ -907,17 +981,11 @@ impl Inner {
         if *provider != model.provider || *expected != account {
             return failed(ACCOUNT_UNAVAILABLE.into());
         }
-        if self.providers.claude_code(&account.key()).is_none()
-            || self
-                .providers
-                .claude_check_due(&account.key(), std::time::Duration::from_secs(15 * 60))
+        if self.claude_check(&account).await
+            && (self.effective_model(&rt.st.lock()).provider != model.provider
+                || self.claude_account(&model.provider).ok().as_ref() != Some(&account))
         {
-            self.claude_code_detect(&account).await;
-            if self.effective_model(&rt.st.lock()).provider != model.provider
-                || self.claude_account(&model.provider).ok().as_ref() != Some(&account)
-            {
-                return failed(ACCOUNT_UNAVAILABLE.into());
-            }
+            return failed(ACCOUNT_UNAVAILABLE.into());
         }
         let Some(path) = self.claude_path(&account) else {
             self.claude_code_known(&account.key(), cc::Detection::default());
@@ -934,24 +1002,12 @@ impl Inner {
         if let Err(e) = self.refresh_environment(rt) {
             return failed(e.to_string());
         }
-        // Continue Claude Code's conversation only if it is this chat's, in
-        // the same folder (it keeps them by folder) and on the same account
-        // (each keeps its own), and nothing it saw was rewound since. A
-        // helper starts afresh each time.
-        //
-        // An edited, moved or sorted profile entry does not end it: only what
-        // it is told about the profile is renewed (`profile_current` below).
-        // It does end when this chat has just lost the personal shelf: that
-        // conversation was held with those entries in view. A link from
-        // before the shelves (`None`) continues like any other.
+        // Continue Claude Code's conversation only if it is this chat's here
+        // ([`goes_on`]) and nothing it saw was rewound since. A helper starts
+        // afresh each time.
         let profile_scope = self.memory_for(&rt.st.lock()).profile_scope();
-        let link = link.filter(|l| {
-            !helper
-                && !lost_personal(l.profile_scope, profile_scope)
-                && l.owner == sid
-                && l.dir == dir_key(&cwd)
-                && l.on_account(&model.provider)
-        });
+        let link =
+            link.filter(|l| !helper && goes_on(l, &sid, &cwd, &model.provider, profile_scope));
         // Then the end of the chat is enough, from the turn on that it saw
         // last. (A long chat is some hundred MB.)
         let from = link.as_ref().filter(|_| !retry_rejected).map_or(0, |l| {
@@ -1063,44 +1119,35 @@ impl Inner {
             Ok(d) => d,
             Err(e) => return failed(e),
         };
-        // Tessera's context is absent in private chats (search can still be bridged).
-        let (tools, context) = {
-            let mut st = rt.st.lock();
-            // The model's own window from the start of the turn (an older Tessera could
-            // have stored another model's).
-            if let Some(i) = self.providers.model_info(&model) {
-                st.info.context.window = i.context_window;
-            }
-            let tools = self.claude_bridge_tools(&st);
-            // The context its conversation started with, while the tools are
-            // the same (see `Link::context`).
-            let names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
-            let context = (!private && !helper).then(|| {
-                link.as_ref()
-                    .and_then(|l| l.context.clone())
-                    .filter(|_| profile_current)
-                    .filter(|c| c.distinct && (c.tools == names || st.internal.claude_secure_entry))
-                    .map(|mut c| {
-                        c.tools = names.clone();
-                        // The stored values may have changed since this context was frozen.
-                        c.text = crate::prompt::redact_saved(&c.text, &self.redaction_secrets());
-                        c
-                    })
-                    .unwrap_or_else(|| cc::FrozenContext {
-                        text: self.claude_context(&mut st, &tools),
-                        tools: names,
-                        distinct: true,
-                    })
-            });
-            (tools, context)
+        let place = directory.identity();
+        // The model's own window from the start of the turn (an older Tessera could
+        // have stored another model's).
+        if let Some(i) = self.providers.model_info(&model) {
+            rt.st.lock().info.context.window = i.context_window;
+        }
+        let set = Set {
+            account: account.clone(),
+            model: model.clone(),
+            mode,
+            thinking,
+            fast,
+            private,
+            helper,
+            dir: dir.clone(),
         };
+        let known_context =
+            (link.as_ref().filter(|_| profile_current)).and_then(|l| l.context.clone());
+        let (start, findings) =
+            self.claude_start(rt, &sid, set, known_context, folder.clone(), context_epoch);
+        self.report_findings(&mut rt.st.lock(), findings);
+        let (key, hooks, fast) = (start.key(), start.hooks, start.set.fast);
         let (ledger_version, ledger_update) = ledger_context(rt.st.lock().info.task.as_ref());
+        let knows_ledger = link
+            .as_ref()
+            .is_some_and(|l| l.ledger_version == ledger_version);
         if !private && !helper {
-            let update = if link
-                .as_ref()
-                .is_some_and(|l| l.ledger_version == ledger_version)
-            {
-                crate::tools::meta::unchanged_ledger(&ledger_version)
+            let update = if knows_ledger {
+                known_ledger(&ledger_version)
             } else {
                 ledger_update
             };
@@ -1108,7 +1155,8 @@ impl Inner {
         }
         if !helper
             && !room
-            && !context
+            && !start
+                .context
                 .as_ref()
                 .is_some_and(|c| c.text.contains(crate::prompt::PUBLIC_FIRST))
         {
@@ -1136,88 +1184,37 @@ impl Inner {
             let part = prompt.remove(i);
             prompt.push(part);
         }
-        let limits = {
-            let st = rt.st.lock();
-            let mut limits = cc::limits_for(Some(&self.claude_capabilities(&st)));
-            if st.depth > 0 {
-                limits.only.retain(|tool| *tool != "Workflow");
-                limits.deny.push("Workflow");
-            }
-            limits.own_mcp_off = !self.claude_external_allowed(&st, None);
-            if self.claude_tessera_search() {
-                limits.only.retain(|tool| *tool != "WebSearch");
-                limits.deny.push("WebSearch");
-            }
-            if !self.redaction_secrets().is_empty() {
-                limits.protect_secrets();
-            }
-            limits
-        };
-        // The command sandbox, as for the agent's commands: Tessera's data and
-        // credentials hidden, `~/.claude` and the network left as they are.
-        // Where commands share a process namespace, Claude Code has one apart
-        // from its chat's: they can't look at the one that speaks for the chat.
-        let sandbox = Self::claude_sandbox(self.session_sandbox(&sid)).map(|(mut spec, strict)| {
-            spec.group.push_str(" Claude Code");
-            (spec, strict)
-        });
-        let (verify, keep_open) = {
-            let cfg = self.config.read();
-            (
-                cfg.agent.verify_check != VerifyCheck::Off,
-                cfg.agent.claude_keep_open_minutes,
-            )
-        };
-        // Tessera's hooks: copies of files before Claude Code changes them (for
-        // rewind) and the verification note. Not in private chats (nothing is
-        // kept) or Tessera's own helpers (no tools of Claude Code's).
-        let hooks = !private && !helper;
-        let fast = fast && !helper && self.providers.model_info(&model).is_some_and(|i| i.fast);
-        let uploads = self.paths.uploads_dir().join(&sid);
-        let mut launch = cc::Launch {
-            model: &model.model,
-            effort: cc::effort(thinking),
-            fast,
-            mode,
-            resume: None,
-            private,
-            add_dirs: uploads.is_dir().then_some(uploads).into_iter().collect(),
-            bridge: !tools.is_empty(),
-            context: None,
-            limits,
-            helper,
-            own_only: folder.own_only,
-        };
-        // A process kept open after an earlier turn takes this one only if it
-        // would be started exactly the same way now: same flags, folder,
-        // sandbox, context and hooks, same Claude Code conversation.
-        let key = format!(
-            "{}\u{1e}{}\u{1e}{}\u{1e}{:?}\u{1e}{}\u{1e}{}\u{1e}{}\u{1e}{}\u{1e}{}",
-            account.key(),
-            cc::args(&launch).join("\u{1f}"),
-            dir.display(),
-            sandbox,
-            context.as_ref().map_or("", |c| c.text.as_str()),
-            hooks && verify,
-            serde_json::to_string(&tools).expect("tool specs serialize"),
-            context_epoch,
-            folder.agreed.as_deref().unwrap_or(""),
-        );
+        let keep_open = self.config.read().agent.claude_keep_open_minutes;
         let (mut carried, mut carried_closed) = (false, false);
+        let read = match self.claude.has_ahead(&sid) {
+            true => {
+                let (instructions, _) = self.claude_folder_instructions(&start);
+                tokio::select! {
+                    read = self.claude_read(&start.set, &instructions) => read,
+                    _ = cancel.cancelled() => return Ok((Outcome::Aborted, None)),
+                }
+            }
+            false => None,
+        };
+        let now = Now {
+            session: link.as_ref().map(|l| l.session.as_str()),
+            key: &key,
+            place,
+            read: read.as_ref(),
+            secure_entry,
+        };
         let kept = match self.claude.take(&sid) {
-            Some(p)
-                if link.as_ref().is_some_and(|l| l.session == p.session)
-                    && (p.key == key
-                        || (secure_entry && same_launch_with_new_tool_schemas(&p.key, &key))) =>
-            {
+            Some(p) if p.fits(&now) => {
                 carried = p.carried();
                 p.resume().await
             }
             // Started another way than it would be now (settings changed):
             // never continue under the old ones, even what it started itself.
+            // And never two at once: what the person's own hooks and servers
+            // put away when one ends, the next may need.
             Some(p) => {
                 carried_closed = p.carried();
-                p.close().await;
+                let _ = p.rest(&sid, &self.claude.left).await;
                 None
             }
             None => None,
@@ -1240,45 +1237,16 @@ impl Inner {
         let mut proc = match kept {
             Some(p) => p,
             None => {
-                let scratch = match context
-                    .as_ref()
-                    .map(|c| match folder.own_only {
-                        // The frozen context stays as it is: this part comes
-                        // and goes with the answer about the folder.
-                        true => RunFiles::with_context(&format!(
-                            "{}{}",
-                            c.text,
-                            self.claude_folder_instructions(rt)
-                        )),
-                        false => RunFiles::with_context(&c.text),
-                    })
-                    .transpose()
-                {
-                    Ok(s) => s,
-                    Err(e) => return failed(format!("Could not prepare Claude Code's run: {e}")),
-                };
-                launch.resume = link.as_ref().map(|l| l.session.as_str());
-                launch.context = scratch.as_ref().map(|s| s.context.as_path());
-                let args = cc::args(&launch);
-                let init = cc::initialize_line("init", hooks, verify);
-                match Proc::spawn(
-                    &path,
-                    &self.root_session(&sid),
-                    &account,
-                    args,
-                    directory,
-                    sandbox.as_ref(),
-                    scratch,
-                    init,
-                    &self.config.read().agent.pass_env,
-                    private,
-                    &sid,
-                ) {
+                let (instructions, findings) = self.claude_folder_instructions(&start);
+                self.report_findings(&mut rt.st.lock(), findings);
+                let resume = link.as_ref().map(|l| l.session.as_str());
+                match self.claude_spawn(&sid, &path, &start, &instructions, resume, directory) {
                     Ok(p) => p,
                     Err(e) => return failed(e),
                 }
             }
         };
+        let Start { tools, context, .. } = start;
         let wtx = proc.wtx.take().expect("a process has its input");
         // No user work enters a fresh CLI until it accepts the hook registration.
         let mut initial_prompt = Some(prompt);
@@ -1317,7 +1285,8 @@ impl Inner {
             .unwrap_or_default();
         t.last = link.as_ref().map(|l| (l.seq, l.ts));
         let initial_boundary = entries.last().map(|e| (e.seq, e.ts));
-        let initial_ledger = (!private && !helper).then_some(ledger_version);
+        rt.st.lock().ledger_steps.clear();
+        let initial_ledger = (!private && !helper && !knows_ledger).then_some(ledger_version);
         // A report saved just before the pipe closed may precede the new
         // user message. Renew only when the CLI accepts the resent input.
         let initial_report = link.is_some() && entries.iter().rev().take_while(|e| e.seq > seen).any(|e| {
@@ -1347,9 +1316,12 @@ impl Inner {
                 initial_prompt = None;
             }
         }
-        // A kept process already accepted this handshake on its first turn.
-        t.hooks_ready = warm;
-        if warm && let Some(prompt) = initial_prompt.take() {
+        // A kept process already accepted this handshake on its first turn (one
+        // got ready for this message may still be on its way there).
+        t.hooks_ready = proc.ready;
+        if t.hooks_ready
+            && let Some(prompt) = initial_prompt.take()
+        {
             let _ = send_initial(&mut t, &wtx, &prompt);
         }
         t.snapshots = hooks;
@@ -1365,14 +1337,12 @@ impl Inner {
             .unwrap_or_default();
         if !tools.is_empty() {
             t.bridge = Some(Bridge {
-                tools,
                 done: Default::default(),
                 cancel: cancel.child_token(),
                 pending: Default::default(),
             });
         }
-        let inventory = serde_json::to_string(&self.claude_bridge_tools(&rt.st.lock()))
-            .expect("tool specs serialize");
+        let inventory = serde_json::to_string(&tools).expect("tool specs serialize");
         let helpers = self.helpers_offered(&rt.st.lock());
         let helpers_changed = || helpers != self.helpers_offered(&rt.st.lock());
         // The user picked another model for this chat: that one goes on from the
@@ -1420,17 +1390,14 @@ impl Inner {
         let mut stopping = false;
         // The turn ended cleanly and the process stays open for the next one.
         let mut parking = false;
-        let can_park = |t: &Turn| {
-            keep_open > 0
-                && !private
-                && !helper
-                && !room
-                && t.finished
+        let at_rest = |t: &Turn| {
+            t.finished
                 && t.failure.is_none()
                 && !t.retain_background()
                 && t.taken >= t.sent
                 && t.claude_session.is_some()
         };
+        let can_park = |t: &Turn| keep_open > 0 && !private && !helper && !room && at_rest(t);
         let deadline = tokio::time::sleep(STOP_GRACE);
         tokio::pin!(deadline);
         // Take all updates together, but never combine two explicit follow-ups.
@@ -1461,9 +1428,10 @@ impl Inner {
                 let steer = how != Sent::NextTurn;
                 let (version, update) = ledger_context(rt.st.lock().info.task.as_ref());
                 let mut content = Vec::new();
+                let knows_ledger = t.knows_ledger(&version);
                 if !private && !helper {
-                    let update = if t.inputs_confirmed() && version == t.ledger_version {
-                        crate::tools::meta::unchanged_ledger(&version)
+                    let update = if knows_ledger {
+                        known_ledger(&version)
                     } else {
                         update
                     };
@@ -1572,7 +1540,7 @@ impl Inner {
                 if t.send_input(
                     tx,
                     &content,
-                    (!private && !helper).then_some(version),
+                    (!private && !helper && !knows_ledger).then_some(version),
                     boundary,
                     how == Sent::Now,
                 ) {
@@ -1597,6 +1565,9 @@ impl Inner {
         // as plain text says why a run ended, when nothing else does).
         let (mut lines_in, mut stray) = (0usize, Vec::<String>::new());
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        // A server that stood still (or a computer that slept) has nothing to
+        // make up for, second by second and in every chat.
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut changes = self.events.subscribe();
         // What the user says mid-turn is read within seconds, and stops
         // nothing that runs. Beside a running tool it is written to Claude
@@ -1769,20 +1740,10 @@ impl Inner {
                             "Claude Code goes on without approvals or Tessera's tools. Stop it, or send a message to continue with them.",
                         );
                     }
-                    if !t.hooks_ready && v.get("type").and_then(Value::as_str) == Some("control_response")
-                        && v.pointer("/response/request_id").and_then(Value::as_str) == Some("init") {
-                        if v.pointer("/response/subtype").and_then(Value::as_str) != Some("success")
-                            || v.pointer("/response/response/hooks_applied").and_then(Value::as_bool) == Some(false)
-                        {
+                    if !t.hooks_ready && let Some(taken) = hooks_taken(&v) {
+                        if let Err(why) = taken {
                             init_refused = true;
-                            t.failure = Some("Claude Code refused Tessera's permission hooks. No user work was sent. Update Claude Code in Settings, Models, then try again.".into());
-                            break;
-                        }
-                        // One that doesn't know `onFailure` would let an action run when
-                        // Tessera's answer to it fails.
-                        if v.pointer("/response/response/hook_on_failure_supported").and_then(Value::as_bool) != Some(true) {
-                            init_refused = true;
-                            t.failure = Some("Claude Code is too old here to wait for Tessera's permission every time. No user work was sent. Update Claude Code in Settings, Models, then try again.".into());
+                            t.failure = Some(why.into());
                             break;
                         }
                         // It has read the folder by now. Nothing of the chat
@@ -1791,6 +1752,7 @@ impl Inner {
                             folder_changed = true;
                             break;
                         }
+                        proc.ready = true;
                         t.hooks_ready = true;
                         rt.st.lock().got_going = None;
                         self.show_waiting(rt, None);
@@ -1915,6 +1877,7 @@ impl Inner {
                         }
                         _ => {
                             self.claude_close(&mut t);
+                            proc.before_its_end().await;
                             wtx = None;
                             waiting.stop();
                         }
@@ -1926,9 +1889,7 @@ impl Inner {
                 }
                 _ = tick.tick(), if !stopping && !refreshing => {
                     pace.set(!self.winding.holds(&sid) || {
-                        // (With more than one, a port says nothing about the others.)
-                        let listens = || t.background_count() == 1 && proc.listens();
-                        let quiet = t.retain_background() && !pulse.works(proc.used(), listens);
+                        let quiet = t.retain_background() && !t.background_works(&proc, &mut pulse);
                         !t.rests(&self.winding.resting(&sid), quiet)
                     });
                     self.check_budget(rt);
@@ -1967,12 +1928,18 @@ impl Inner {
                     // Expiry is independent of the frozen context. Closing input
                     // also starts the bounded process cleanup when settings changed.
                     let changed = context_changed() || rt.st.lock().internal.claude_secure_entry;
-                    let background_tick = waiting.tick(changed);
+                    let mut background_tick = waiting.tick(changed);
+                    if background_tick == BackgroundTick::Expired && !changed
+                        && (waiting.again(self.last_moved(rt)) || t.background_works(&proc, &mut pulse))
+                    {
+                        background_tick = BackgroundTick::Current;
+                    }
                     if background_tick == BackgroundTick::Expired {
                         tracing::info!("session {sid}: stopped waiting for Claude Code's background work");
                         self.notice(rt, NoticeLevel::Warning,
-                            "Work in the background was ended after 12 hours. Send a message to continue.");
+                            "Work in the background was ended after 12 hours without anything new. Send a message to continue.");
                         self.claude_close(&mut t);
+                        proc.before_its_end().await;
                         wtx = None;
                         waiting.stop();
                         break;
@@ -2000,6 +1967,7 @@ impl Inner {
                         {
                             tracing::info!("session {sid}: Claude Code went quiet after its answer; the run ends");
                             self.claude_close(&mut t);
+                            proc.before_its_end().await;
                             wtx = None;
                             waiting.stop();
                         }
@@ -2030,14 +1998,9 @@ impl Inner {
                         parking = true;
                         break;
                     }
-                    if quiet || waiting.expired() {
-                        if !quiet {
-                            tracing::info!(
-                                "session {sid}: stopped waiting for Claude Code's background work after {} h",
-                                BACKGROUND_MAX.as_secs() / 3600
-                            );
-                        }
+                    if quiet {
                         self.claude_close(&mut t);
+                        proc.before_its_end().await;
                         wtx = None;
                         waiting.stop();
                     }
@@ -2060,6 +2023,7 @@ impl Inner {
                 _ = &mut deadline, if stopping || refreshing => break,
             }
         }
+        let rests = at_rest(&t);
         for (_, a) in t.approvals.drain() {
             a.cancel();
         }
@@ -2075,7 +2039,12 @@ impl Inner {
             (Some(proc), Ended::default())
         } else {
             drop(wtx);
-            (None, proc.close().await)
+            let all = stopping || private || self.stopping.load(Ordering::SeqCst);
+            let ended = match all {
+                true => proc.close().await,
+                false => close_quietly(proc, &sid, &self.claude.left).await,
+            };
+            (None, ended)
         };
         if private {
             let _ = std::fs::remove_dir_all(&dir);
@@ -2127,7 +2096,7 @@ impl Inner {
                 Some(why),
             );
         }
-        {
+        let waited = {
             let mut st = rt.st.lock();
             st.claude_coupled_work = false;
             st.claude_commands = 0;
@@ -2140,6 +2109,10 @@ impl Inner {
             if let Some(s) = st.streaming.as_mut() {
                 s.running_tools.clear();
             }
+            std::mem::take(&mut st.claude_wakes) > 0
+        };
+        if waited {
+            self.save(rt);
         }
         self.background_jobs_changed(&sid);
         // Link writes and secure-entry invalidation share the same state lock;
@@ -2162,13 +2135,19 @@ impl Inner {
                         context: context.filter(|_| {
                             !t.compacted && context_epoch == st.internal.claude_context_epoch
                         }),
+                        rests: rests && !stopping,
                     };
                     self.set_claude_link(&mut st, Some(link));
                     true
                 } else if t.compacted
                     && let Some(l) = self.claude_link(&st)
                 {
-                    self.set_claude_link(&mut st, Some(Link { context: None, ..l }));
+                    let link = Link {
+                        ledger_version: String::new(),
+                        context: None,
+                        ..l
+                    };
+                    self.set_claude_link(&mut st, Some(link));
                     true
                 } else {
                     false
@@ -2287,7 +2266,14 @@ impl Inner {
                 p.close().await;
                 return Ok((Outcome::Done, None));
             }
-            self.claude_park(&sid, p, key, session, keep_open);
+            let kept = Kept {
+                key,
+                session: Some(session),
+                place,
+                wait: Duration::from_secs(u64::from(keep_open) * 60),
+                ahead: None,
+            };
+            self.claude_park(&sid, p, kept);
         }
         Ok((Outcome::Done, None))
     }
@@ -2435,13 +2421,19 @@ impl Inner {
                     if let Some(note) = self.verify_note(rt, &mut t.guard, t.turn_from) {
                         notes.push(note);
                     }
-                    if notes.is_empty()
-                        && t.inputs_confirmed()
+                    // What runs for it brings it back by itself.
+                    let rests = t.inputs_confirmed()
                         && t.tasks.is_empty()
                         && !t
                             .agents
                             .values()
-                            .any(|a| !a.done && (a.background || a.requested_background))
+                            .any(|a| !a.done && (a.background || a.requested_background));
+                    if rests && t.crons == 0 {
+                        let runs_on = t.guard.runs_on.as_ref();
+                        notes.extend(self.come_back_note(rt, t.turn_from, runs_on));
+                    }
+                    if notes.is_empty()
+                        && rests
                         && let Some(note) = self.completion_check_after_work(
                             rt,
                             t.turn_from,
@@ -2503,13 +2495,21 @@ impl Inner {
     }
 
     /// CLI task tools only alter the plan inside the same durable ledger.
-    fn claude_task_result(&self, rt: &Rt, name: &str, args: &Value, message: &Value) {
+    /// Returns the step from the work state before to the one after.
+    fn claude_task_result(
+        &self,
+        rt: &Rt,
+        name: &str,
+        args: &Value,
+        message: &Value,
+    ) -> Option<(String, String)> {
         if !matches!(name, "TaskCreate" | "TaskUpdate" | "TodoWrite") {
-            return;
+            return None;
         }
-        let changed = {
+        let step = {
             let mut st = rt.st.lock();
             let RtState { info, internal, .. } = &mut *st;
+            let before = info.task.clone();
             let ledger = info.task.get_or_insert_with(TaskLedger::default);
             let changed = cc::task_result(
                 &mut ledger.plan,
@@ -2521,11 +2521,12 @@ impl Inner {
             if changed {
                 ledger.updated_at = crate::util::now_ms();
             }
-            changed
+            changed.then(|| own_step(before.as_ref(), ledger)).flatten()
         };
-        if changed {
+        if step.is_some() {
             self.save(rt);
         }
+        step
     }
 
     /// Use native observational bookkeeping, without replacing Claude's loop.
@@ -2733,40 +2734,75 @@ impl Inner {
         Handoff::Started
     }
 
-    /// Keep a finished turn's process open for the chat's next turn, for
-    /// `minutes` at most (see [`ClaudeProcs`]).
-    fn claude_park(
-        self: &Arc<Self>,
-        sid: &str,
-        proc: Proc,
-        key: String,
-        session: String,
-        minutes: u32,
-    ) {
+    /// Keep a process open for the chat's next turn, for `wait` at most (see
+    /// [`ClaudeProcs`]): a finished turn's, or one got ready `ahead` of it.
+    fn claude_park(&self, sid: &str, proc: Proc, kept: Kept) {
+        let Kept {
+            key,
+            session,
+            place,
+            wait,
+            ahead,
+        } = kept;
         let cancel = CancellationToken::new();
         let id = new_id();
         let carried = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let until = Arc::new(Mutex::new(tokio::time::Instant::now() + wait));
+        let read = ahead.as_ref().map(|a| a.read.clone());
         let task = {
-            let (cancel, me, sid, id, carried) = (
+            let (cancel, until, me, sid, id, carried, left) = (
                 cancel.clone(),
+                until.clone(),
                 self.me.clone(),
                 sid.to_string(),
                 id.clone(),
                 carried.clone(),
+                self.claude.left.clone(),
             );
             tokio::spawn(async move {
-                let mut proc = proc;
-                let idle = tokio::time::sleep(std::time::Duration::from_secs(minutes as u64 * 60));
+                let (mut proc, mut ahead) = (proc, ahead);
+                let idle = tokio::time::sleep(wait);
                 tokio::pin!(idle);
                 let why = loop {
                     tokio::select! {
                         // Taken back or closed (a rewind) first, before any line.
                         biased;
                         _ = cancel.cancelled() => return Some(proc),
-                        _ = &mut idle => break "idle",
+                        _ = &mut idle => {
+                            // Someone writes to it meanwhile.
+                            let until = *until.lock();
+                            if until <= tokio::time::Instant::now() {
+                                break "idle";
+                            }
+                            idle.as_mut().reset(until);
+                        }
                         line = proc.lines.next_line() => {
                             let Ok(Some(line)) = line else { break "it exited" };
                             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                            // A new setup of its folder needs a yes here as well.
+                            if v.pointer("/request/callback_id").and_then(Value::as_str) == Some(cc::HOOK_FOLDER) {
+                                let Some(me) = me.upgrade() else { break "the server is stopping" };
+                                let rt = ahead.as_ref().map(|a| a.rt.clone()).or_else(|| me.live_session(&sid));
+                                let id = v.get("request_id").and_then(Value::as_str);
+                                let (Some(rt), Some(id), Some(tx)) = (rt, id, proc.wtx.clone()) else {
+                                    break "its chat isn't open";
+                                };
+                                if me.claude_folder_changed_at_rest(&rt, id, tx).await {
+                                    continue;
+                                }
+                                // (It has the answer before its input ends.)
+                                proc.before_its_end().await;
+                                proc.wtx = None;
+                                let said = &mut proc.writer;
+                                let _ = tokio::time::timeout(Duration::from_secs(1), said).await;
+                                break "its folder's setup changed";
+                            }
+                            if let Some(ahead) = &mut ahead {
+                                match ahead.heard(&me, &mut proc, &v).await {
+                                    Ok(()) => continue,
+                                    Err(why) => break why,
+                                }
+                            }
                             if parked_line(&v, proc.wtx.as_ref()) == ParkedLine::Quiet {
                                 continue;
                             }
@@ -2785,7 +2821,7 @@ impl Inner {
                 if let Some(me) = me.upgrade() {
                     me.claude.forget(&sid, &id);
                 }
-                proc.close().await;
+                close_quietly(proc, &sid, &left).await;
                 None
             })
         };
@@ -2793,29 +2829,39 @@ impl Inner {
             id,
             key,
             session,
+            place,
             since: std::time::Instant::now(),
+            until,
             cancel,
             task,
             carried,
+            ahead: read,
         };
         let mut gone = Vec::new();
         {
             let mut all = self.claude.parked.lock();
-            gone.extend(all.insert(sid.to_string(), parked));
-            // A few at most: each holds a few hundred MB.
+            let before = all.insert(sid.to_string(), parked);
+            gone.extend(before.map(|p| (sid.to_string(), p)));
+            // A few at most: each holds a few hundred MB. Those nobody has sent
+            // anything go first, all but the last of them: what is only being
+            // written closes none that is kept from a turn.
             while all.len() > MAX_PARKED {
-                let Some(oldest) = all
-                    .iter()
+                let ahead = (all.values()).filter(|p| p.ahead.is_some()).count();
+                if ahead == 1 && all.len() == MAX_PARKED + 1 {
+                    break;
+                }
+                let Some(oldest) = (all.iter())
+                    .filter(|(_, p)| p.ahead.is_some() == (ahead > 1))
                     .min_by_key(|(_, p)| p.since)
                     .map(|(k, _)| k.clone())
                 else {
                     break;
                 };
-                gone.extend(all.remove(&oldest));
+                gone.extend(all.remove_entry(&oldest));
             }
         }
-        for p in gone {
-            tokio::spawn(p.close());
+        for (sid, p) in gone {
+            p.rest(&sid, &self.claude.left);
         }
     }
 
@@ -2825,6 +2871,7 @@ impl Inner {
         let changed = {
             let mut st = rt.st.lock();
             st.claude_commands = t.background_commands();
+            st.claude_wakes = t.crons;
             if let Some(now) = self.claude_background(t, &st.claude_background) {
                 st.claude_background = now;
             }
@@ -3007,6 +3054,8 @@ impl Inner {
                     // Tessera's subagents), and as progress on its card for
                     // clients from before that.
                     self.claude_flush(rt, t);
+                    // (In a private chat it has no session that would say so.)
+                    rt.st.lock().moved = tokio::time::Instant::now();
                     let parent = s(&v, "parent_tool_use_id").unwrap_or_default();
                     for p in &parts {
                         if let AssistantPart::ToolCall {
@@ -3222,8 +3271,15 @@ impl Inner {
                         is_error,
                         details: details.clone(),
                     };
-                    if !is_error && let Some(args) = t.call_args.get(&call_id) {
-                        self.claude_task_result(rt, &name, args, &v);
+                    let mut step = rt.st.lock().ledger_steps.remove(&call_id);
+                    if let Some(args) = t.call_args.get(&call_id).filter(|_| !is_error) {
+                        step = step.or(self.claude_task_result(rt, &name, args, &v));
+                    }
+                    if let Some((from, to)) = step.filter(|_| !is_error && !failed)
+                        && t.ledger_version == from
+                    {
+                        // It made the new one itself, and has read that it is saved.
+                        t.ledger_version = to;
                     }
                     self.claude_observe(t, &call_id, &name, &out);
                     // Result text is not provenance: execution can return the
@@ -3356,14 +3412,7 @@ impl Inner {
                         );
                     }
                 }
-                if reply.get("models").is_some_and(Value::is_array) {
-                    let models = cc::models_from_init(reply, &t.model.provider);
-                    if self.providers.set_discovered(&t.model.provider, models) {
-                        self.save_cli_model_facts(&t.model.provider);
-                        self.providers
-                            .catalog_miss(&t.model, t.fast, &self.config.read());
-                    }
-                }
+                self.claude_models_told(&t.model, t.fast, reply);
             }
             "rate_limit_event" => self.claude_rate_limit(rt, t, &v),
             "result" if !terminal_result(&v) => t.unrecognized("result subtype"),
@@ -3711,10 +3760,15 @@ impl Inner {
                 );
                 self.set_status(rt, SessionStatus::Running);
                 let (_, update) = ledger_context(rt.st.lock().info.task.as_ref());
+                // It may read this only after its next steps.
+                let update = update.replacen('\n', AS_OF_SUMMARY, 1);
                 if let Some(tx) = wtx {
                     let _ = tx.send(cc::context_line(&update));
                     self.claude_context_request(t, tx, true);
                 }
+                // What it was told before is in a summary now, and this line may
+                // end with its process: the next message brings all of it.
+                t.ledger_version.clear();
                 t.compacted = true;
             }
             Some(
@@ -3999,8 +4053,11 @@ impl Inner {
             return;
         };
         // A rare settings change trades cache stability for an honest list.
-        bridge.tools = self.claude_bridge_tools(&rt.st.lock());
-        let (id, name, arguments, call) = match cc::mcp_request(&msg, &bridge.tools) {
+        let tools = match msg.get("method").and_then(Value::as_str) {
+            Some("tools/list") => self.claude_bridge_tools(&rt.st.lock()),
+            _ => Vec::new(),
+        };
+        let (id, name, arguments, call) = match cc::mcp_request(&msg, &tools) {
             cc::Rpc::Reply(v) => {
                 let _ = tx.send(cc::mcp_line(&request_id, v));
                 return;
@@ -4019,7 +4076,11 @@ impl Inner {
             cc::mcp_line(&request_id, cc::mcp_result(&id, content, is_error))
         };
         // Offered tools only, and only while the turn is on.
-        let offered: Vec<&str> = bridge.tools.iter().map(|s| s.name.as_str()).collect();
+        let (offered, can) = {
+            let st = rt.st.lock();
+            let can = self.claude_capabilities(&st);
+            (self.claude_bridge_names(&st, &can), can)
+        };
         if name == "save_secret"
             && arguments.as_object().is_none_or(|a| {
                 a.keys()
@@ -4029,11 +4090,9 @@ impl Inner {
             let _ = tx.send(reply(&[ContentPart::text("Use the secure entry card. Credential values are not accepted as Claude tool arguments.")], true));
             return;
         }
-        let tool = offered
-            .contains(&name.as_str())
-            .then(|| self.claude_capabilities(&rt.st.lock()).contains(&name))
-            .filter(|ok| *ok)
-            .and_then(|_| self.registry.read().get(&name));
+        let tool = (offered.contains(&name) && can.contains(&name))
+            .then(|| self.registry.read().get(&name))
+            .flatten();
         let actor = self.check_actor(&rt.st.lock());
         let refusal = if let Err(why) = actor {
             Some(why.into())
@@ -4042,7 +4101,7 @@ impl Inner {
         } else if tool.is_none() {
             let st = rt.st.lock();
             Some(if st.info.kind == SessionKind::Subagent {
-                self.unavailable_tool(&st, &name, &self.claude_capabilities(&st))
+                self.unavailable_tool(&st, &name, &can)
             } else {
                 format!(
                     "Unknown tool `{name}`. Tessera's tools here: {}.",
@@ -4064,6 +4123,10 @@ impl Inner {
         };
         // Its card is in the transcript before it runs (and asks).
         self.claude_flush(rt, t);
+        if let Some(why) = cc::guessed(&name, &arguments, || tool.schema()) {
+            let _ = tx.send(reply(&[ContentPart::text(why)], true));
+            return;
+        }
         // Transcript cards are presentation, never authorization.
         let main = t.open.iter().any(|(c, _)| *c == call_id);
         if name == "schedule"
@@ -5636,16 +5699,20 @@ impl Inner {
         if st.no_tool_calls {
             return Vec::new();
         }
-        self.base_tool_specs(st)
-            .into_iter()
-            .map(|t| t.name)
-            .collect()
+        let mut names: Vec<_> = (self.permitted(st).iter())
+            .map(|t| t.name().to_string())
+            .collect();
+        // (As `terminal_tools` does.)
+        if st.info.lean {
+            names.retain(|n| crate::profiles::LEAN_TOOLS.contains(&n.as_str()));
+        }
+        names
     }
 
     /// CLI-owned integrations are capabilities of unrestricted chats. Narrow
     /// actors need an explicit native MCP-tool entry in every ceiling. No
     /// schema/tool-name guess is authority to widen a bot or report-only run.
-    fn claude_external_allowed(&self, st: &RtState, tool: Option<&str>) -> bool {
+    pub(super) fn claude_external_allowed(&self, st: &RtState, tool: Option<&str>) -> bool {
         if !self.redaction_secrets().is_empty() {
             return false;
         }
@@ -5663,7 +5730,9 @@ impl Inner {
                 .iter()
                 .any(|n| n.starts_with("mcp__") && !n.starts_with(cc::PREFIX)),
         };
-        if let Some(only) = &st.tools_only {
+        // (A helper's role is still its own when it is loaded again.)
+        let role = || self.child_tools(st.internal.subagent.as_ref()?);
+        if let Some(only) = st.tools_only.clone().or_else(role) {
             let names: Vec<_> = only.iter().map(|n| n.to_string()).collect();
             if !admits(&names) {
                 return false;
@@ -6988,6 +7057,11 @@ struct Proc {
     /// Lines read while it was kept between turns, for the turn that takes
     /// it up (it carried on by itself, see [`Parked`]).
     backlog: std::collections::VecDeque<String>,
+    /// It accepted Tessera's hooks: only then a message goes in.
+    ready: bool,
+    /// What it let go of on purpose (`nohup train &`), looked up before its input closed.
+    #[cfg(target_os = "linux")]
+    let_go: Option<Vec<(i32, u64)>>,
     /// What it and its commands take from the processor counts for its chat.
     _in_line: queue::Ticket,
 }
@@ -7134,6 +7208,9 @@ impl Proc {
             err_tail,
             scratch,
             backlog: Default::default(),
+            ready: false,
+            #[cfg(target_os = "linux")]
+            let_go: None,
             _in_line: ticket,
         })
     }
@@ -7147,18 +7224,50 @@ impl Proc {
         self.lines.next_line().await
     }
 
+    /// Its input closes now or soon: what it let go of can be told apart from
+    /// what belongs to it only while it runs.
+    async fn before_its_end(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let (None, Some(tree), Some(pid)) = (&self.let_go, &self.tree, self.child.id()) {
+            self.let_go = Some(tree.let_go(pid).await);
+        }
+    }
+
     /// Close its input and let it end (killed if it doesn't within a few
-    /// seconds): what it wrote to stderr last, and how it ended.
+    /// seconds), and with it everything it started: what it wrote to stderr
+    /// last, and how it ended.
     async fn close(mut self) -> Ended {
-        self.wtx = None;
-        self.writer.abort();
         #[cfg(target_os = "linux")]
         {
-            crate::tools::bash::wait_unreaped(&self.child, std::time::Duration::from_secs(5)).await;
-            if let Some(tree) = self.tree.take() {
-                tree.stop_unreaped(&self.child).await;
-            }
+            self.let_go = Some(Vec::new());
         }
+        self.end().await.0
+    }
+
+    /// The same when nobody stopped it: it isn't needed any more, or starts
+    /// again another way. What it let go of on purpose runs on, as in its own
+    /// terminal, and is the second.
+    async fn rest(mut self) -> (Ended, Option<ChildTree>) {
+        self.before_its_end().await;
+        self.end().await
+    }
+
+    async fn end(mut self) -> (Ended, Option<ChildTree>) {
+        self.wtx = None;
+        self.writer.abort();
+        #[cfg(not(target_os = "linux"))]
+        let left = None;
+        #[cfg(target_os = "linux")]
+        let left = {
+            crate::tools::bash::wait_unreaped(&self.child, std::time::Duration::from_secs(5)).await;
+            match self.tree.take() {
+                Some(tree) => {
+                    let let_go = self.let_go.take().unwrap_or_default();
+                    tree.stop_unreaped_but(&self.child, let_go).await
+                }
+                None => None,
+            }
+        };
         let status =
             tokio::time::timeout(std::time::Duration::from_secs(5), self.child.wait()).await;
         let how = match &status {
@@ -7190,7 +7299,7 @@ impl Proc {
             .ok()
             .and_then(Result::ok)
             .unwrap_or_default();
-        Ended { stderr, how }
+        (Ended { stderr, how }, left)
     }
 }
 
@@ -7236,19 +7345,87 @@ fn exit_how(s: &std::process::ExitStatus) -> Option<String> {
 /// Tessera's tools, Stop and the completion check work as in any turn.
 /// Scheduled wake-ups keep it from being kept. At most [`MAX_PARKED`] are
 /// kept, the longest idle goes first.
+///
+/// A chat that has none gets one ready while its next message is being
+/// written (`start.rs`), kept and taken the same way. Those go first, and the
+/// last of them may be one more.
 #[derive(Default)]
 pub(super) struct ClaudeProcs {
     parked: Mutex<HashMap<String, Parked>>,
+    /// Chats for which one is being started ahead of the message, each until
+    /// that is over.
+    starting: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    /// Held by the one that is starting, until it is up.
+    alone: Arc<tokio::sync::Mutex<()>>,
+    /// Chats that don't exist yet, whose first message is being written.
+    new_chats: Mutex<Vec<start::NewChat>>,
+    /// Tests: whether memory is free, whatever is on this computer.
+    pub(super) memory_for_test: Mutex<Option<bool>>,
     /// `Agent` calls and commands the user stopped alone, by chat.
     stops: Mutex<HashMap<String, Vec<String>>>,
     /// Chats whose next turn continues what their kept process started by
     /// itself: there is nothing new to send it.
     resumed: Mutex<std::collections::HashSet<String>>,
+    left: Arc<Mutex<LeftRunning>>,
+}
+
+/// What a chat's Claude Code let go of on purpose (`nohup train &`) and what
+/// ran on when it was closed. Stopping all of the chat's work ends it.
+#[derive(Default)]
+struct LeftRunning {
+    trees: Vec<(String, ChildTree)>,
+    /// Chats whose process is being closed right now, and whether all of
+    /// their work was stopped meanwhile.
+    closing: Vec<(String, Arc<AtomicBool>)>,
+}
+
+/// Close a chat's process that nobody stopped (see [`Proc::rest`]).
+async fn close_quietly(proc: Proc, sid: &str, left: &Mutex<LeftRunning>) -> Ended {
+    let stopped = Arc::new(AtomicBool::new(false));
+    left.lock().closing.push((sid.into(), stopped.clone()));
+    let (ended, tree) = proc.rest().await;
+    let mut left = left.lock();
+    left.closing.retain(|(_, own)| !Arc::ptr_eq(own, &stopped));
+    left.trees.retain(|(_, tree)| tree.runs());
+    // (Dropped, a tree is stopped.)
+    let tree = tree.filter(|_| !stopped.load(Ordering::SeqCst));
+    left.trees.extend(tree.map(|tree| (sid.into(), tree)));
+    ended
 }
 
 impl ClaudeProcs {
+    /// All of the chat's work is stopped: also what its Claude Code let go of.
+    pub(super) fn end_left(&self, sid: &str) {
+        let mut left = self.left.lock();
+        for (_, stopped) in left.closing.iter().filter(|(of, _)| of == sid) {
+            stopped.store(true, Ordering::SeqCst);
+        }
+        // (Dropped, a tree is stopped.)
+        left.trees.retain(|(of, _)| of != sid);
+    }
+
+    /// The chat isn't open any more, or isn't held in memory: close the
+    /// process kept for it.
+    pub(super) fn rest_for(&self, sid: &str) {
+        self.unwanted(sid);
+        if let Some(p) = self.take(sid) {
+            p.rest(sid, &self.left);
+        }
+    }
+
     fn take(&self, sid: &str) -> Option<Parked> {
         self.parked.lock().remove(sid)
+    }
+
+    /// One that was started ahead waits for this chat's message.
+    fn has_ahead(&self, sid: &str) -> bool {
+        (self.parked.lock().get(sid)).is_some_and(|p| p.ahead.is_some())
+    }
+
+    /// A chat's turn is over, whether it ever came to Claude Code or not: the
+    /// next one doesn't go on with what this one was started for.
+    pub(super) fn turn_over(&self, sid: &str) {
+        self.resumed.lock().remove(sid);
     }
 
     /// A kept process ended by itself.
@@ -7261,6 +7438,7 @@ impl ClaudeProcs {
 
     /// Close the process kept for a chat (its conversation was rewound).
     pub(super) fn close_for(&self, sid: &str) {
+        self.unwanted(sid);
         if let Some(p) = self.take(sid) {
             tokio::spawn(p.close());
         }
@@ -7271,21 +7449,69 @@ impl ClaudeProcs {
 /// chat's turn to take it over before it is closed.
 const HANDOFF_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The folder a process works in, whatever its name leads to later
+/// ([`crate::tools::file_object::ProcessDirectory::identity`]).
+type Place = Option<(u64, u64)>;
+
+/// How a process is kept ([`Inner::claude_park`]).
+struct Kept {
+    /// How it was started ([`Start::key`]).
+    key: String,
+    /// The Claude Code conversation it holds (none: it has yet to begin one).
+    session: Option<String>,
+    place: Place,
+    wait: Duration,
+    ahead: Option<Ahead>,
+}
+
 /// A process kept between turns; a task reads it meanwhile.
 struct Parked {
     id: String,
-    /// How it was started (see `claude_code_attempt`).
     key: String,
-    /// The Claude Code conversation it holds.
-    session: String,
+    session: Option<String>,
+    place: Place,
     since: std::time::Instant,
+    /// When it closes, unless it is taken before.
+    until: Arc<Mutex<tokio::time::Instant>>,
     cancel: CancellationToken,
     task: tokio::task::JoinHandle<Option<Proc>>,
     /// It took a turn up by itself; what it said so far waits in its backlog.
     carried: Arc<std::sync::atomic::AtomicBool>,
+    /// Started ahead of the message, and nothing was said to it: what it found.
+    ahead: Option<start::Read>,
+}
+
+/// What a turn would start now ([`Parked::fits`]).
+struct Now<'a> {
+    session: Option<&'a str>,
+    key: &'a str,
+    place: Place,
+    /// Looked up where one was started ahead. (`None` there: it can't be told.)
+    read: Option<&'a start::Read>,
+    secure_entry: bool,
 }
 
 impl Parked {
+    /// Whether a turn takes it: only if it would start the same one, on the
+    /// same conversation and in the same folder: not one that was moved away
+    /// and has another in its place. One that nobody has spoken to yet also
+    /// has to know everything as it is now. (One kept from the last turn has
+    /// that from its own start, as in Claude Code's terminal.)
+    fn fits(&self, now: &Now) -> bool {
+        self.session.as_deref() == now.session
+            && self.place == now.place
+            && (self.key == now.key
+                || (now.secure_entry && same_launch_with_new_tool_schemas(&self.key, now.key)))
+            && (self.ahead.as_ref()).is_none_or(|read| Some(read) == now.read)
+    }
+
+    /// Someone writes to its chat: it is there for `wait` more at least.
+    fn stays(&mut self, wait: Duration) {
+        self.since = std::time::Instant::now();
+        let mut until = self.until.lock();
+        *until = (*until).max(tokio::time::Instant::now() + wait);
+    }
+
     fn carried(&self) -> bool {
         self.carried.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -7300,6 +7526,16 @@ impl Parked {
         if let Some(p) = self.resume().await {
             p.close().await;
         }
+    }
+
+    /// The same when nobody stopped it (see [`Proc::rest`]).
+    fn rest(self, sid: &str, left: &Arc<Mutex<LeftRunning>>) -> tokio::task::JoinHandle<()> {
+        let (sid, left) = (sid.to_string(), left.clone());
+        tokio::spawn(async move {
+            if let Some(p) = self.resume().await {
+                close_quietly(p, &sid, &left).await;
+            }
+        })
     }
 }
 
@@ -7324,11 +7560,13 @@ enum ParkedLine {
     Work,
 }
 
+/// What a process that nobody has given a turn is told of an action it asks for.
+const NO_TURN: &str = "This chat has no active turn, so the action did not run. Carry on with what you were doing, or wait for the user's next message.";
+
 fn parked_line(v: &Value, wtx: Option<&mpsc::UnboundedSender<String>>) -> ParkedLine {
     if v.get("type").and_then(Value::as_str) == Some("control_request") {
-        const IDLE: &str = "This chat has no active turn, so the action did not run. Carry on with what you were doing, or wait for the user's next message.";
         if let Some(tx) = wtx {
-            let _ = tx.send(cc::decline_request(v, IDLE));
+            let _ = tx.send(cc::decline_request(v, NO_TURN));
         }
         return ParkedLine::Quiet;
     }
@@ -7477,16 +7715,17 @@ fn claude_models_key(provider: &str) -> String {
 
 /// A secure-card-only save refreshes bridge schemas on the next turn while
 /// keeping a safe warm CLI. Flags, sandbox, account, frozen context and epoch
-/// must still match exactly. The key ends with schemas then context epoch.
+/// must still match exactly. The key ends with the schemas, the epoch and the
+/// folder's setup.
 fn same_launch_with_new_tool_schemas(a: &str, b: &str) -> bool {
     // Compare borrowed slices only; these keys contain metadata, never values.
-    let (Some((a, ae)), Some((b, be))) = (a.rsplit_once('\u{1e}'), b.rsplit_once('\u{1e}')) else {
-        return false;
+    let but_schemas = |key| {
+        let mut parts = str::rsplitn(key, 4, '\u{1e}');
+        let (folder, epoch) = (parts.next(), parts.next());
+        parts.next()?;
+        Some((folder, epoch, parts.next()?))
     };
-    let (Some((a, _)), Some((b, _))) = (a.rsplit_once('\u{1e}'), b.rsplit_once('\u{1e}')) else {
-        return false;
-    };
-    a == b && ae == be
+    but_schemas(a).is_some_and(|a| Some(a) == but_schemas(b))
 }
 
 /// The saved passwords and keys as they are now, for a conversation whose
@@ -7695,7 +7934,6 @@ impl DelegationAdmissions {
 
 /// Tessera's tools in this turn (see the module docs).
 struct Bridge {
-    tools: Vec<ToolSpec>,
     /// What bridged calls of the main conversation returned, by call id,
     /// for their transcript entries.
     done: Arc<Mutex<HashMap<String, ToolOutput>>>,
@@ -8234,6 +8472,15 @@ impl Turn {
         self.crons + calls.len() + self.tasks.values().filter(|(c, _)| c.is_empty()).count()
     }
 
+    /// What it left running in the background does something, instead of
+    /// standing by as a server does.
+    fn background_works(&self, proc: &Proc, pulse: &mut crate::tools::bash::ChatPulse) -> bool {
+        // (With more than one, a port says nothing about the others.)
+        pulse.works(proc.used(), || {
+            self.background_count() == 1 && proc.listens()
+        })
+    }
+
     /// Commands (not agents) it runs in the background, counted with
     /// Tessera's own.
     fn background_commands(&self) -> u32 {
@@ -8463,6 +8710,14 @@ impl Turn {
         self.pending_inputs.is_empty() && !self.input_uncertain
     }
 
+    /// Whether the model knows this work state once it has read what it was
+    /// sent, in order: from the last full one, or as it left it itself.
+    fn knows_ledger(&self, version: &str) -> bool {
+        let sent = self.pending_inputs.iter().rev();
+        let last = sent.filter_map(|p| p.ledger_version.as_ref()).next();
+        !self.input_uncertain && last.unwrap_or(&self.ledger_version) == version
+    }
+
     fn delivered_ledger_version(&self) -> String {
         if self.inputs_confirmed() {
             self.ledger_version.clone()
@@ -8514,11 +8769,15 @@ impl Turn {
             );
             return false;
         }
+        let command =
+            matches!(content.last(), Some(ContentPart::Text { text }) if text.starts_with('/'));
         self.pending_inputs.push_back(PendingInput {
             uuid,
             fingerprint: Some(fingerprint),
-            command: matches!(content.last(), Some(ContentPart::Text { text }) if text.starts_with('/')),
-            ledger_version,
+            command,
+            // (`/compact` sums up what stands before it, a skill comes back
+            // without it: that is told again.)
+            ledger_version: ledger_version.filter(|_| !command),
             boundary,
             completion_dependency: false,
             human: Vec::new(),
@@ -8715,6 +8974,30 @@ fn ledger_context(ledger: Option<&TaskLedger>) -> (String, String) {
         crate::tools::meta::render_ledger(&ledger)
     );
     (version, text)
+}
+
+/// The line instead of the whole when the model knows the work state.
+fn known_ledger(version: &str) -> String {
+    // Comparison/persistence uses the full hash; display only its short id.
+    format!(
+        "[Tessera work state unchanged (version {version:.12}), apart from what you changed yourself]"
+    )
+}
+
+/// After the first line of the work state that follows a compaction.
+const AS_OF_SUMMARY: &str =
+    "\nAs of the summary just made: what you changed with `task` since then is newer.\n";
+
+/// The versions before and after a change the agent made itself. None when old
+/// entries went to the archive with it: it was only told how many.
+pub(super) fn own_step(
+    before: Option<&TaskLedger>,
+    after: &TaskLedger,
+) -> Option<(String, String)> {
+    let version = crate::tools::meta::ledger_version;
+    before
+        .is_none_or(|b| b.archived == after.archived)
+        .then(|| (version(before), version(Some(after))))
 }
 
 /// Said once when a continued conversation gets a rebuilt profile.
@@ -9033,6 +9316,22 @@ fn transfer(entries: &[&Entry], label: &dyn Fn(&str) -> String) -> Vec<ContentPa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_saved_on_a_card_keeps_a_process_with_older_tool_schemas_only() {
+        let key = |tools: &str, epoch: &str, folder: &str| {
+            let parts = [
+                "account", "args", "dir", "sandbox", "context", "true", tools, epoch, folder,
+            ];
+            parts.join("\u{1e}")
+        };
+        let had = key("[1]", "3", "agreed");
+        let same = |now: String| same_launch_with_new_tool_schemas(&had, &now);
+        assert!(same(key("[2]", "3", "agreed")));
+        assert!(!same(key("[1]", "4", "agreed")));
+        assert!(!same(key("[1]", "3", "another")));
+        assert!(!same(had.replacen("args", "others", 1)));
+    }
 
     #[tokio::test]
     async fn claude_progress_only_hides_saved_values() {
@@ -9672,7 +9971,7 @@ mod tests {
     }
 
     /// A command comes back taken apart: its id counts then, for a message
-    /// that was one.
+    /// that was one. The work state before it doesn't count as told.
     #[tokio::test]
     async fn a_command_echoed_taken_apart_counts_as_taken() {
         for (text, taken) in [("/compact keep the names", 1), ("compact, please", 0)] {
@@ -9690,6 +9989,7 @@ mod tests {
             t.accept_input(&echo);
             t.accept_input(&echo);
             assert_eq!(t.taken, taken, "{text}");
+            assert_eq!(t.ledger_version, "V1", "{text}");
         }
     }
 
@@ -9719,6 +10019,74 @@ mod tests {
         assert_eq!(t.taken, 2);
         assert_eq!(t.last, Some((30, 300)));
         assert_eq!(t.delivered_ledger_version(), "V2");
+    }
+
+    /// What the agent changed itself it isn't told again, but only when it
+    /// knew the work state before and has read that its change is saved.
+    #[tokio::test]
+    async fn only_its_own_saved_changes_count_as_known_work_state() {
+        let (engine, _home, rt) = super::super::test_support::engine().await;
+        let mut t = delivery_turn();
+        t.sid = rt.st.lock().info.id.clone();
+        for (call, from, to, child, failed, known) in [
+            ("its own", "V1", "V2", None, false, "V2"),
+            ("a refused one", "V2", "V3", None, true, "V2"),
+            ("its helper's", "V2", "V4", Some("helper"), false, "V2"),
+            ("after its helper's", "V4", "V5", None, false, "V2"),
+        ] {
+            rt.st
+                .lock()
+                .ledger_steps
+                .insert(call.into(), (from.into(), to.into()));
+            t.open.push((call.into(), "mcp__tessera__task".into()));
+            let done = json!({"type": "user", "parent_tool_use_id": child, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": call, "is_error": failed, "content": "Ledger saved."}]}});
+            engine
+                .0
+                .claude_message(&rt, &mut t, done, None, &CancellationToken::new());
+            assert_eq!(t.ledger_version, known, "{call}");
+        }
+        assert!(t.knows_ledger("V2") && !t.knows_ledger("V5"));
+        // Told in full, it knows it by the time it reads the next message.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let whole = [ContentPart::text("V5 in full")];
+        assert!(t.send_input(&tx, &whole, Some("V5".into()), Some((20, 200)), false));
+        assert!(t.knows_ledger("V5") && !t.knows_ledger("V2"));
+        // Not if that message may never have arrived.
+        t.input_uncertain = true;
+        assert!(!t.knows_ledger("V5") && !t.knows_ledger("V2"));
+        t.input_uncertain = false;
+        t.accept_input(&replay(&rx.recv().await.unwrap()));
+        assert_eq!(t.delivered_ledger_version(), "V5");
+        // A short line carries no version: it confirms what was known.
+        assert!(t.send_input(
+            &tx,
+            &[ContentPart::text("line")],
+            None,
+            Some((30, 300)),
+            false
+        ));
+        t.accept_input(&replay(&rx.recv().await.unwrap()));
+        assert_eq!(t.delivered_ledger_version(), "V5");
+    }
+
+    #[test]
+    fn a_change_that_archived_something_is_told_in_full() {
+        let before = TaskLedger {
+            goal: "Ship it".into(),
+            ..Default::default()
+        };
+        let mut after = before.clone();
+        after.notes.push("One more".into());
+        let (from, to) = own_step(Some(&before), &after).unwrap();
+        assert_eq!(from, ledger_context(Some(&before)).0);
+        assert_eq!(to, ledger_context(Some(&after)).0);
+        let kept = tessera_proto::LedgerArchive {
+            count: 1,
+            artifact: "a".into(),
+        };
+        after.archived.insert("notes".into(), kept);
+        assert_eq!(own_step(Some(&before), &after), None);
     }
 
     #[test]
@@ -10261,11 +10629,14 @@ mod tests {
                 .unwrap();
         // Keep the leader unreaped and alive while the spawn-time observer
         // retains its setsid child; then close lets the fake exit politely.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert_eq!(
-            unsafe { (libc::getpgid(descendant), libc::getsid(descendant)) },
-            (descendant, descendant)
-        );
+        let its_own = || unsafe { (libc::getpgid(descendant), libc::getsid(descendant)) };
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if its_own() == (descendant, descendant) {
+                break;
+            }
+        }
+        assert_eq!(its_own(), (descendant, descendant));
         let ended = tokio::time::timeout(std::time::Duration::from_secs(12), proc.close())
             .await
             .unwrap();
@@ -10276,6 +10647,78 @@ mod tests {
         );
         crate::tools::bash::tests::reaped_disappearance(&[leader, descendant]);
     }
+    /// As in its own terminal: what was let go of on purpose runs on when it
+    /// is closed because nobody needs it. All else of it ends, and Stop ends
+    /// that too, also while it is being closed.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn what_it_let_go_of_runs_on_until_it_is_stopped() {
+        if !crate::tools::bash::tests::cleanup_fixture(
+            "engine::claude_code::tests::what_it_let_go_of_runs_on_until_it_is_stopped",
+        ) {
+            return;
+        }
+        let runs = |pid: i32| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            stat.rsplit(')')
+                .next()
+                .is_some_and(|s| !s.is_empty() && !s.starts_with(" Z"))
+        };
+        let gone = async |pid: i32| {
+            for _ in 0..200 {
+                if !runs(pid) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            false
+        };
+        // Its shell is over, so the first is nobody's; the second is its own.
+        // (Without groups it has to be seen while that shell runs.)
+        let script = "read init; sh -c 'nohup setsid sleep 3041 >/dev/null 2>&1 & echo $!; sleep 1'; \
+            setsid sleep 3042 & echo $!; read finish || :";
+        for how in ["kept", "stopped later", "stopped meanwhile", "closed"] {
+            let mut proc = speaks(script, "init".into());
+            let mut pid = async || -> i32 { next(&mut proc).await.unwrap().parse().unwrap() };
+            let (let_go, own) = (pid().await, pid().await);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(runs(let_go) && runs(own), "{how}");
+            let procs = ClaudeProcs::default();
+            if how == "closed" {
+                proc.close().await;
+                assert!(gone(let_go).await && gone(own).await, "{how}");
+                continue;
+            }
+            if how == "stopped meanwhile" {
+                let left = procs.left.clone();
+                let closing = tokio::spawn(async move { close_quietly(proc, "c", &left).await });
+                while procs.left.lock().closing.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                procs.end_left("other");
+                procs.end_left("c");
+                closing.await.unwrap();
+                assert!(gone(let_go).await && gone(own).await, "{how}");
+                continue;
+            }
+            assert!(close_quietly(proc, "c", &procs.left).await.how.is_none());
+            assert!(gone(own).await, "{how}");
+            procs.end_left("other");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(runs(let_go), "{how}");
+            if how == "kept" {
+                // Over by itself, it is forgotten with the next one closed.
+                unsafe { libc::kill(let_go, libc::SIGKILL) };
+                assert!(gone(let_go).await);
+                close_quietly(speaks("read init", "init".into()), "d", &procs.left).await;
+                assert!(procs.left.lock().trees.is_empty());
+            } else {
+                procs.end_left("c");
+                assert!(gone(let_go).await, "{how}");
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn full_claude_launcher_enters_the_verified_object_after_a_name_swap() {
@@ -10418,7 +10861,6 @@ mod tests {
                 let tools = engine.0.claude_bridge_tools(&rt.st.lock());
                 assert!(tools.iter().any(|tool| tool.name == name), "{name}");
                 turn.bridge = Some(Bridge {
-                    tools,
                     done: Default::default(),
                     cancel: CancellationToken::new(),
                     pending: Default::default(),
@@ -11018,6 +11460,38 @@ mod tests {
             .0
             .claude_hook(&rt, &mut t, "replay".into(), &parent, Some(&tx));
         assert!(!t.carry_on_expected, "zero-to-zero is not a new completion");
+    }
+
+    /// A helper works for hours without a word in its chat, which counts as
+    /// getting on all the same.
+    #[tokio::test]
+    async fn a_helper_that_gets_on_is_its_chat_getting_on() {
+        let (engine, _home, rt) = super::super::test_support::engine().await;
+        let helper = {
+            let st = rt.st.lock();
+            let title = Some("Its own".into());
+            let made = engine.0.create_session(
+                None,
+                None,
+                title,
+                SessionKind::Subagent,
+                Some(&st),
+                None,
+                None,
+            );
+            made.unwrap()
+        };
+        engine.0.set_status(&helper, SessionStatus::Running);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        let now = tokio::time::Instant::now();
+        assert!(engine.0.last_moved(&rt) < now);
+        {
+            // Whoever holds the chat meanwhile keeps no helper waiting.
+            let _busy = rt.st.lock();
+            engine.0.notice(&helper, NoticeLevel::Info, "One step on.");
+        }
+        assert_eq!(engine.0.last_moved(&rt), now);
     }
 
     #[tokio::test(start_paused = true)]

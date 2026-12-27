@@ -216,7 +216,8 @@ function watch() {
     if (p) setPlan({ ...p, page: tab === "updates" });
   }, { defer: true }));
   let first: { server: string | null; version: string } | undefined;
-  onBootstrapped(() => {
+  onBootstrapped((again) => {
+    if (again) return; // (After lost events it is asked for below.)
     const now = { server: thisServer(), version: state.server!.version };
     if (first?.server === now.server && first.version !== now.version && !isTauri && (backend.sameOrigin || webAccess)) reloadPage();
     first ??= now;

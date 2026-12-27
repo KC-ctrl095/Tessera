@@ -1,6 +1,6 @@
 // Named optional chunks share one repair path. Rollup also emits the bootstrap's
 // helper URL directly, so even a URL-less failed helper import can be retried.
-const sources = { RecallCard: '/components/chat/RecallCard.tsx', Rewind: '/components/chat/Rewind.tsx', voice: '/lib/voice/conversation.ts', TileOptions: '/components/chat/TileOptions.tsx', NotesListViews: '/components/notes/NotesListViews.tsx', SidebarExtras: '/components/SidebarExtras.tsx' };
+const sources = { RecallCard: '/components/chat/RecallCard.tsx', Rewind: '/components/chat/Rewind.tsx', voice: '/lib/voice/conversation.ts', TileOptions: '/components/chat/TileOptions.tsx', NotesListViews: '/components/notes/NotesListViews.tsx', SidebarExtras: '/components/SidebarExtras.tsx', TranscriptHistory: '/components/chat/TranscriptHistory.ts', Approval: '/components/chat/Approval.tsx', ModelMenu: '/components/chat/ModelMenu.tsx' };
 export function recoverableParts() {
   let build = false, helper;
   return {
@@ -15,7 +15,7 @@ export function recoverableParts() {
     },
     generateBundle(_options, bundle) {
       const chunks = Object.values(bundle).filter(out => out.type === 'chunk');
-      const parts = { entry: chunks.find(out => out.isEntry && /\/(?:index.html|src\/main.tsx)$/.test(out.facadeModuleId ?? ''))?.fileName, helper: this.getFileName(helper) };
+      const parts = { entry: chunks.find(out => out.moduleIds?.some(id => id.replaceAll('\\', '/').endsWith('/src/main.tsx')))?.fileName, helper: this.getFileName(helper) };
       for (const [name, source] of Object.entries(sources)) {
         const entry = chunks.find(out => out.facadeModuleId?.replaceAll('\\', '/').endsWith(source));
         if (!entry) this.error(`Missing recoverable ${name} chunk`);

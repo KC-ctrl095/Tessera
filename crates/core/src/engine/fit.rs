@@ -42,17 +42,21 @@ impl RtState {
             folder: Default::default(),
             prompt_helpers: self.prompt_helpers,
             prompt_personal: self.prompt_personal,
+            prompt_before: self.prompt_before.clone(),
+            ledger_steps: Default::default(),
             internal: self.internal.clone(),
             running: false,
             cancel: None,
             foreground_helper_batches: 0,
             claude_coupled_work: false,
             claude_commands: 0,
+            claude_wakes: 0,
             claude_background: Vec::new(),
             claude_ended: Vec::new(),
             held_calls: None,
             awaits: Vec::new(),
             got_going: None,
+            moved: tokio::time::Instant::now(),
             in_line: None,
             turn_stops: StopMarks::default(),
             next_turn_stops: None,
@@ -87,6 +91,7 @@ impl RtState {
             work_span: None,
             now: Default::default(),
             rewinding: false,
+            files_shown: Default::default(),
             voice_link_epoch: CancellationToken::new(),
         }
     }
@@ -220,7 +225,7 @@ impl Inner {
             .request
             .messages
             .iter()
-            .filter(|m| matches!(m, Msg::User(_)))
+            .filter(|m| matches!(m.said(), Said::User(_)))
             .map(|m| {
                 (context::estimate_request("", &[], std::slice::from_ref(m)) as f64 * cal) as u64
             })
@@ -400,16 +405,18 @@ impl Inner {
     }
 
     fn count_copy(&self, mut st: RtState) -> Result<u64> {
-        let entries = self.store.context_history(&st.info.id)?;
         if self.runs_claude_code(&st) {
+            // (It is given some of what stands before a checkpoint, too.)
+            let entries = self.store.history(&st.info.id)?;
             return Ok(self.claude_would_get(&mut st, &entries));
         }
+        let entries = self.store.context_history(&st.info.id)?;
         let p = self.request_of(&mut st, &entries);
         Ok(p.estimate.calibrated(st.internal.calibration(&p.model)))
     }
 
     /// The request a copy's chat would send now.
-    pub(super) fn request_of(&self, st: &mut RtState, entries: &[Entry]) -> Prepared {
+    pub(super) fn request_of(&self, st: &mut RtState, entries: &Arc<Vec<Entry>>) -> Prepared {
         if st.internal.ledger_shown.is_none() {
             compaction::history_edited(st);
         }

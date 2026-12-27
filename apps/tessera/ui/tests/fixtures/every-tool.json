@@ -6,7 +6,7 @@
   "glob": { "pattern": "**/*.md", "path": "src/in", "limit": 41 },
   "bash": { "command": "make all\nmake more", "description": "Build it", "timeout": 41, "background": true, "cwd": "sub/dir" },
   "bash_readonly": { "command": "ls -la", "description": "Look around", "timeout": 41, "cwd": "sub/dir" },
-  "job": { "action": ["list", "output", "wait", "kill", "wake"], "id": "job_41", "timeout": 42, "when": "output", "pattern": "ready", "path": "logs/one.log" },
+  "job": { "action": ["list", "output", "wait", "kill", "wake"], "id": "job_41", "timeout": 42, "when": "output", "pattern": "ready", "path": "logs/one.log", "for": "the training" },
   "web_fetch": { "url": "https://example.com/a?b=c", "prompt": "What does it cost?", "offset": 41, "max_chars": 42 },
   "web_search": { "query": "garden hoses", "limit": 41 },
   "task": { "goal": "Build a shed", "plan": [{ "text": "Buy wood", "status": "pending" }], "constraints": ["no nails"], "decisions": ["red paint"], "done_criteria": ["it stands"], "artifacts": ["shed.txt"], "notes": ["bring gloves"], "open_questions": ["how high?"], "add_decisions": ["blue door"], "add_artifacts": ["door.txt"], "add_notes": ["bring tape"], "update": [{ "index": 41, "status": "done" }], "remove": { "notes": [42] }, "verify": [{ "index": 43, "status": "met", "evidence": "I looked" }] },

@@ -6,7 +6,7 @@ import DOMPurify from "dompurify";
 type Hl = typeof import("./highlight");
 let hl: Hl | null = null;
 let hlLoading: Promise<Hl> | null = null;
-const loadHl = () => (hlLoading ??= import("./highlight").then((m) => (hl = m)));
+export const loadHl = () => (hlLoading ??= import("./highlight").then((m) => (hl = m)));
 const marked = new Marked({
   gfm: true,
   breaks: false,
@@ -48,6 +48,8 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     node.setAttribute("target", "_blank");
     node.setAttribute("rel", "noopener noreferrer");
   }
+  // Named for the styles, which look at what follows a heading (tests/has-rules.test.mjs says why by name).
+  if (/^H[1-6]$/.test(node.tagName)) node.setAttribute("class", "md-head");
 });
 
 const PURIFY = {
@@ -208,10 +210,28 @@ function nextStep() {
   step();
 }
 
+/** Whether something may be marked on the page: unknown again after everything that could have changed that. */
+let marks: boolean | undefined;
+for (const change of ["pointerdown", "pointermove", "pointerup", "keydown", "selectstart", "selectionchange"])
+  globalThis.addEventListener?.(change, () => { marks = undefined; }, { capture: true, passive: true });
+/** What is marked on the page, if anything is. The browser lays the whole page out to answer that, and a reply being written
+ *  asks with every piece of it: one answer lasts until something could have been marked. */
+export function selected(): Selection | null {
+  if (marks === false) return null;
+  const sel = document.getSelection();
+  marks = !!sel?.rangeCount && !sel.isCollapsed;
+  return marks ? sel : null;
+}
+/** Mark this much of the page. (The browser tells of it only later.) */
+export function select(from: Node, at: number, to: Node, until: number) {
+  marks = undefined;
+  document.getSelection()?.setBaseAndExtent(from, at, to, until);
+}
+
 /** When the selection ends in `el`, a function that puts it back at the same text offsets. */
 function saveSelectionIn(el: HTMLElement): (() => void) | null {
-  const sel = document.getSelection();
-  if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+  const sel = selected();
+  if (!sel) return null;
   const a = sel.anchorNode && el.contains(sel.anchorNode);
   const f = sel.focusNode && el.contains(sel.focusNode);
   if (!a && !f) return null;
@@ -237,7 +257,7 @@ function saveSelectionIn(el: HTMLElement): (() => void) | null {
     };
     const [an, ao] = find(ends[0]);
     const [fn, fo] = find(ends[1]);
-    document.getSelection()?.setBaseAndExtent(an, ao, fn, fo);
+    select(an, ao, fn, fo);
   };
 }
 
@@ -253,6 +273,22 @@ export function escapeHtml(s: string): string {
 
 const COPY_SVG =
   '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>';
+
+/**
+ * A table that goes on to the side fades there until its end is seen (`goes-on` in markdown.css). The browser works that out
+ * in every frame for each table that has it, in view or not: only one that does go on has it. (Out of view none is measured
+ * either: that too is work in every frame, for each table of a long chat.)
+ */
+const widths = globalThis.CSS?.supports?.("animation-timeline", "scroll(self inline)") ? new ResizeObserver((all) => {
+  const wraps = all.flatMap(({ target }) => target.parentElement ?? []), on = wraps.map((w) => w.scrollWidth > w.clientWidth);
+  wraps.forEach((w, i) => w.classList.toggle("goes-on", on[i]));
+}) : undefined;
+const aside = new WeakSet<Element>();
+export const fadesAside = (table: HTMLElement) => { if (widths) aside.add(table), widths.observe(table); };
+if (widths) addEventListener("contentvisibilityautostatechange", (e) => {
+  for (const table of (e.target as Element).querySelectorAll("table"))
+    if (aside.has(table)) widths[(e as ContentVisibilityAutoStateChangeEvent).skipped ? "unobserve" : "observe"](table);
+}, true);
 
 /**
  * Post-process rendered markdown inside `root`: code block chrome + copy
@@ -289,6 +325,7 @@ export function enhance(root: HTMLElement, highlight: boolean, answer = false) {
     wrap.className = "table-wrap";
     table.replaceWith(wrap);
     wrap.append(table);
+    fadesAside(table);
   }
 }
 

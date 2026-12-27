@@ -19,13 +19,17 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::exec::{self, Outcome};
+use super::line::{Line, live_output};
 use super::log::{NodeLog, entry, target_of};
 use super::{NodeConfig, NodeState};
 use crate::config::Paths;
+use crate::tools::redaction::Known;
 
 /// How the node reaches the server: the paired device's end-to-end
 /// encrypted connection (`tessera_client::Client` in the CLI).
 pub trait Link: Send + Sync + 'static {
+    /// Requests leave in the order in which their futures were first polled,
+    /// while few enough are on their way (`super::MESSAGES`).
     fn call(&self, req: Request) -> BoxFuture<'static, Result<Value, ApiError>>;
 }
 
@@ -211,9 +215,10 @@ impl Node {
         st.stop_bar = super::stopbar::status();
         st.guard_error = self.taken_in.lock().clone().and_then(|r| r.err());
         st.updated_at = crate::util::now_ms();
+        // Twice with every action, and only for looking at the running node.
         if let Ok(text) = serde_json::to_string(&*st) {
-            let _ =
-                crate::config::write_atomic(&super::state_file(&self.paths), text.as_bytes(), true);
+            let file = super::state_file(&self.paths);
+            let _ = crate::config::write_passing(&file, text.as_bytes(), true);
         }
     }
 
@@ -274,7 +279,14 @@ impl Node {
         // Stop bar's own task and the regular look both change it): every
         // such change takes the stamp's lock for its whole length.
         let mut stamp = self.stamp.lock();
-        let now = stamp_of(&self.paths);
+        let mut now = stamp_of(&self.paths);
+        // The file never stays behind what this machine counted (unless a
+        // Stop held in memory comes first): brought up to it, then read again.
+        let counted = self.config.read().scope.stops;
+        if now.1.1 < counted && self.unsaved_stop.lock().is_none() {
+            self.catch_up_count(counted);
+            now = stamp_of(&self.paths);
+        }
         if now == *stamp {
             return Ok(false);
         }
@@ -541,20 +553,27 @@ impl Node {
         }
     }
 
+    /// Each second: what changed on this computer since the last look (see
+    /// `reload`). The Stop is read once for all of it.
+    fn look(self: &Arc<Self>) -> Result<bool, ()> {
+        self.retry_unsaved_stop();
+        self.guard_tick();
+        self.update_tick();
+        self.reload()
+    }
+
     /// A Stop held only in memory: written as soon as it can be (each
-    /// second), so the server and a Tessera server on this computer see it;
-    /// and the file's count brought up to this machine's.
+    /// second), so the server and a Tessera server on this computer see it.
     fn retry_unsaved_stop(&self) {
         // Decided and written in one go: never after a newer Resume.
         let _turn = self.stamp.lock();
+        if self.unsaved_stop.lock().is_none() {
+            return;
+        }
         let counted = self.config.read().scope.stops;
-        if self.unsaved_stop.lock().is_some() {
-            if super::StopLatch::set(&self.paths, true, counted).is_ok() {
-                *self.unsaved_stop.lock() = None;
-                self.log_event(NodeLogEvent::Paused, "the Stop is saved now");
-            }
-        } else {
-            self.catch_up_count(counted);
+        if super::StopLatch::set(&self.paths, true, counted).is_ok() {
+            *self.unsaved_stop.lock() = None;
+            self.log_event(NodeLogEvent::Paused, "the Stop is saved now");
         }
     }
 
@@ -706,6 +725,8 @@ impl Node {
                 }
             });
         }
+        // What commands and terminals send has its room on each connection.
+        let mut line = Line::new(link.clone());
         // The user's Stop and Resume on the bar are handled on their own,
         // never behind a slow answer from the server (a hello can wait 20 s).
         let bars = {
@@ -732,8 +753,9 @@ impl Node {
         };
         // The Stop bar or its key stopped working: whatever runs here ends
         // (nothing new is admitted meanwhile, see `precheck`). On its own,
-        // never behind a slow answer from the server.
-        let controls = {
+        // never behind a slow answer from the server. (Windows only:
+        // elsewhere there is no bar, and nothing to look at twice a second.)
+        let controls = cfg!(windows).then(|| {
             let me = self.clone();
             tokio::spawn(async move {
                 let mut look = tokio::time::interval(Duration::from_millis(500));
@@ -742,8 +764,8 @@ impl Node {
                     look.tick().await;
                     // Tessera Guard installed but not answering: the same.
                     let ready = super::stopbar::controls_ready().and_then(|()| {
-                        match cfg!(windows).then(crate::guard::here) {
-                            Some(crate::guard::Here::Silent(why)) => Err(format!(
+                        match crate::guard::here() {
+                            crate::guard::Here::Silent(why) => Err(format!(
                                 "Tessera Guard isn't answering on this computer ({why}), so what ran here was ended"
                             )),
                             _ => Ok(()),
@@ -761,7 +783,7 @@ impl Node {
                     }
                 }
             })
-        };
+        });
         // Tessera Guard's signed words being asked for the server at once.
         let attesting = Arc::new(tokio::sync::Semaphore::new(4));
         // Connected but not yet welcomed: when to say hello (again).
@@ -781,10 +803,7 @@ impl Node {
                     break Exit::Stopped;
                 }
                 _ = tick.tick() => {
-                    self.retry_unsaved_stop();
-                    self.guard_tick();
-                    self.update_tick();
-                    match self.reload() {
+                    match self.look() {
                         Err(()) => {
                             self.stop_all("this machine was turned off on this computer");
                             break Exit::Disabled;
@@ -795,7 +814,7 @@ impl Node {
                     }
                     if hello_at.is_some_and(|t| t <= tokio::time::Instant::now()) {
                         hello_at = None;
-                        match self.greet(&link, endpoint.clone()).await {
+                        match self.greet(&link, &line, endpoint.clone()).await {
                             // What changed while it waited (a Stop) follows.
                             Greeting::Welcomed => {
                                 self.report_scope(&report);
@@ -813,8 +832,9 @@ impl Node {
                     }
                     Some(LinkEvent::Up(ep)) => {
                         endpoint = ep;
+                        line = Line::new(link.clone());
                         self.browser.connected();
-                        match self.greet(&link, endpoint.clone()).await {
+                        match self.greet(&link, &line, endpoint.clone()).await {
                             Greeting::Welcomed => {
                                 hello_at = None;
                                 self.report_scope(&report);
@@ -840,7 +860,7 @@ impl Node {
                     }
                     Some(LinkEvent::Event(Event::NodeCall { call })) => {
                         if self.welcomed.load(Ordering::SeqCst) {
-                            tokio::spawn(self.clone().handle(link.clone(), call));
+                            tokio::spawn(self.clone().handle(link.clone(), line.clone(), call));
                         }
                     }
                     // The server asks Tessera Guard's signed word on the Stop
@@ -930,7 +950,9 @@ impl Node {
             }
         };
         bars.abort();
-        controls.abort();
+        if let Some(controls) = controls {
+            controls.abort();
+        }
         self.terminals.disconnected(match exit {
             Exit::Disabled => "this machine was turned off on this computer",
             Exit::Revoked => "this machine was turned off from another device",
@@ -959,7 +981,12 @@ impl Node {
         exit
     }
 
-    async fn greet(&self, link: &Arc<dyn Link>, endpoint: Option<String>) -> Greeting {
+    async fn greet(
+        &self,
+        link: &Arc<dyn Link>,
+        line: &Arc<Line>,
+        endpoint: Option<String>,
+    ) -> Greeting {
         let mut reply =
             tokio::time::timeout(Duration::from_secs(20), link.call(self.hello())).await;
         if matches!(&reply, Ok(Err(e)) if e.code == ErrorCode::BadRequest && e.message.contains("risky"))
@@ -971,7 +998,7 @@ impl Node {
             Ok(Ok(v)) => match serde_json::from_value::<NodeWelcome>(v) {
                 Ok(w) => {
                     self.welcomed.store(true, Ordering::SeqCst);
-                    self.terminals.connected(link.clone());
+                    self.terminals.connected(line.clone());
                     self.paused.store(w.paused, Ordering::SeqCst);
                     self.log_event(
                         NodeLogEvent::Connected,
@@ -1128,8 +1155,12 @@ impl Node {
                     );
                 }
                 MachineAsk::Risky => {
-                    let access = exec::Access::new(&self.paths, &c.scope, self.home.as_deref());
-                    if let Some(why) = super::risky(&call.action, |p| access.changes_startup(p)) {
+                    // (Looked up only for what changes a file.)
+                    let startup = |p: &str| {
+                        exec::Access::new(&self.paths, &c.scope, self.home.as_deref())
+                            .changes_startup(p)
+                    };
+                    if let Some(why) = super::risky(&call.action, startup) {
                         return Some(format!(
                             "this machine asks before risky actions, and this one wasn't approved in the chat ({why})"
                         ));
@@ -1151,7 +1182,7 @@ impl Node {
         None
     }
 
-    async fn handle(self: Arc<Self>, link: Arc<dyn Link>, call: NodeCall) {
+    async fn handle(self: Arc<Self>, link: Arc<dyn Link>, line: Arc<Line>, call: NodeCall) {
         let reply = |result: NodeResult| {
             let link = link.clone();
             let call_id = call.call_id.clone();
@@ -1280,7 +1311,7 @@ impl Node {
         );
         // Stored secrets the command got never leave this machine (nor
         // reach its log), whatever it prints.
-        let scrub: Arc<Vec<String>> = Arc::new(crate::auth::env_forms(&call.env.0));
+        let scrub = Known::from(crate::auth::env_forms(&call.env.0));
         let clean = {
             let scrub = scrub.clone();
             move |t: &str| -> String {
@@ -1291,26 +1322,14 @@ impl Node {
                 }
             }
         };
-        // Live output goes out in batches, before the reply.
-        let (tx, mut rx) = mpsc::unbounded_channel::<(String, &'static str)>();
+        // Live output goes out as it comes, the reply right behind it.
+        let (tx, rx) = mpsc::unbounded_channel::<(String, &'static str)>();
         let progress: exec::Progress = Arc::new(move |chunk: &str, stream| {
             let _ = tx.send((chunk.to_string(), stream));
         });
-        let forward = {
-            let link = link.clone();
-            let call_id = call.call_id.clone();
-            tokio::spawn(async move {
-                while let Some((chunk, stream)) = rx.recv().await {
-                    let _ = link
-                        .call(Request::NodeProgress {
-                            call_id: call_id.clone(),
-                            chunk,
-                            stream: Some(stream.into()),
-                        })
-                        .await;
-                }
-            })
-        };
+        let ended = CancellationToken::new();
+        let live = live_output(line, call.call_id.clone(), rx, ended.clone());
+        let live = tokio::spawn(live);
         let started = std::time::Instant::now();
         // Desktop control: startup files are kept before anything changes
         // them, and every one that did change is noted (`tessera node restore`).
@@ -1366,7 +1385,9 @@ impl Node {
                 );
             }
         }
-        let _ = tokio::time::timeout(Duration::from_secs(5), forward).await;
+        ended.cancel();
+        // The server has it then: not a second time with the answer.
+        let heard = live.await.unwrap_or(false) && call.live;
         let ms = Some(started.elapsed().as_millis() as u64);
         let why = running.why.lock().clone();
         let outcome = match outcome {
@@ -1383,7 +1404,7 @@ impl Node {
                 Outcome::Cancelled(r)
             }
         };
-        let result = match outcome {
+        let mut result = match outcome {
             Outcome::Finished(r) => {
                 let event = if r.refused {
                     NodeLogEvent::Refused
@@ -1416,6 +1437,9 @@ impl Node {
                 r
             }
         };
+        if heard && !result.refused {
+            result.output = exec::ending(&result.output);
+        }
         self.calls.lock().remove(&call.call_id);
         self.write_state(|_| {});
         reply(result).await;
@@ -1426,4 +1450,63 @@ enum Greeting {
     Welcomed,
     Revoked,
     Retry,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{LOOKS, StopLatch};
+    use super::*;
+
+    fn node(dir: &std::path::Path) -> Arc<Node> {
+        let paths = Paths::at(dir.join("tessera-home"));
+        paths.ensure().unwrap();
+        let config = NodeConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        config.save(&paths).unwrap();
+        Node::open_at(paths, Some(dir.to_path_buf())).unwrap()
+    }
+
+    /// A machine at rest reads the Stop once a second for everything that
+    /// follows it, and follows it as before.
+    #[test]
+    fn a_look_reads_the_stop_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = node(dir.path());
+        assert_eq!(node.look(), Ok(false));
+        let before = LOOKS.with(|n| n.get());
+        assert_eq!(node.look(), Ok(false));
+        assert_eq!(LOOKS.with(|n| n.get()) - before, 1);
+        // This machine counted Stops the file hasn't got: it gets them.
+        node.config.write().scope.stops = 3;
+        node.look().unwrap();
+        assert_eq!(StopLatch::load(&node.paths).stops, 3);
+        assert_eq!(node.config().scope.stops, 3);
+        // Stopped and resumed by somebody else.
+        StopLatch::stop(&node.paths, 0).unwrap();
+        assert_eq!(node.look(), Ok(true));
+        let scope = node.config().scope;
+        assert!(scope.stopped && scope.stops == 4, "{scope:?}");
+        StopLatch::set(&node.paths, false, 0).unwrap();
+        assert_eq!(node.look(), Ok(true));
+        assert!(!node.config().scope.stopped);
+    }
+
+    /// How the node is doing is written twice with every action: no action
+    /// waits for the disk because of that.
+    #[cfg(not(windows))]
+    #[test]
+    fn its_state_doesnt_wait_for_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = node(dir.path());
+        let waited = || crate::config::WAITED.with(|n| n.get());
+        let before = waited();
+        node.write_state(|s| s.connected = true);
+        assert_eq!(waited(), before);
+        assert!(NodeState::load(&node.paths).unwrap().connected);
+        // (What must last still does.)
+        node.config().save(&node.paths).unwrap();
+        assert!(waited() > before);
+    }
 }

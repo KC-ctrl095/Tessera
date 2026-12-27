@@ -14,7 +14,7 @@ run(async () => {
     await p.viewport(w, h, mobile, mobile ? 2.625 : 1);
     await signIn(p, `Kitchen ${label}`);
     const ask = async (method, params = {}, name = 'Laptop') => {
-      const other = await wsClient(name);
+      const other = await wsClient(name, '&through=1');
       const { result, error } = await other.rpc(method, params);
       other.close();
       return result ?? error;
@@ -28,11 +28,16 @@ run(async () => {
       await sleep(400);
       await mock('/__mock/drop?hard=1&for=60000');
       await p.waitFor(`document.querySelector('.offline')`, 12000);
-      await p.eval(`(() => { const e = document.querySelector('${pane} .note-ed .cm-content'); e.focus(); const line = [...e.querySelectorAll('.cm-line')][1], r = document.createRange(); r.selectNodeContents(line); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); })()`);
+      // (A moment after it got the focus the editor puts the caret where it had it, at the very beginning.)
+      await p.eval(`document.querySelector('${pane} .note-ed .cm-content').focus()`);
+      await sleep(200);
+      await p.eval(`(() => { const line = document.querySelectorAll('${pane} .note-ed .cm-line')[1], r = document.createRange(); r.selectNodeContents(line); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); })()`);
+      await sleep(200);
       await p.type(', and peas');
       await sleep(300);
-      await mock('/__mock/drop?for=0');
+      // (Elsewhere first: were the way back open already, this device could be there before the other.)
       await ask('save_note', { id: note.id, title: note.title, content: elsewhere, base_version: note.version }, by);
+      await mock('/__mock/drop?for=0');
       await p.waitFor(`document.querySelector('${bar}')`, 15000).catch(() => {});
       await sleep(400);
       return note;
@@ -49,6 +54,9 @@ run(async () => {
     await sleep(300);
     const compare = await p.eval(`document.querySelector('${pane} .note-diff').innerText`);
     check(/Changed on Laptop/.test(compare) && /Written here/.test(compare) && !/[+−]\s?\d|→/.test(compare), `${label}: compared in words, by whose they are`, compare);
+    check(compare.includes('March\nBeans in row three\nBeans in row two, and peas\nWater on Sunday'), `${label}: the other's line as a whole, then the one written here`, compare);
+    const starts = await p.eval(`[...document.querySelectorAll('${pane} .nd-text :is(del, ins)')].map((e) => Math.round(e.getClientRects()[0].left))`);
+    check(new Set(starts).size === 1, `${label}: both begin at the same edge`, starts);
     for (const theme of ['dark', 'light']) { await p.theme(theme); await sleep(200); await p.shot(`${SHOTS}/note-compare-${label}-${theme}.png`); }
     await press('Keep both');
     let there = await ask('get_note', { id: note.id });

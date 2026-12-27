@@ -394,6 +394,7 @@ async fn logged<T>(work: impl Future<Output = T>) -> (T, String) {
     }
     let kept = Kept::default();
     let to = kept.clone();
+    let _second = super::test_support::second_listener();
     let sub = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
         .with_writer(move || to.clone())

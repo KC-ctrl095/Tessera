@@ -1,11 +1,15 @@
 //! Anthropic Messages API.
 
+use std::borrow::Cow;
+
+use serde::ser::{Serialize, SerializeSeq, Serializer};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tessera_proto::{AssistantPart, ContentPart, StopReason, ThinkingLevel, Usage};
 use tokio_util::sync::CancellationToken;
 
 use super::sse::SseReader;
-use super::{Assembler, ErrorKind, EventTx, LlmError, LlmRequest, LlmResponse, Msg};
+use super::{Assembler, ErrorKind, EventTx, LlmError, LlmRequest, LlmResponse, Msg, Said};
 
 pub const OPAQUE_TAG: &str = "anthropic";
 
@@ -39,7 +43,7 @@ pub async fn stream(
     tx: &EventTx,
     cancel: &CancellationToken,
 ) -> Result<LlmResponse, LlmError> {
-    let mut body = build_body(req, ep.max_output);
+    let mut json = request_json(req, ep.max_output);
     let url = format!(
         "{}/v1/messages",
         ep.base_url.trim_end_matches('/').trim_end_matches("/v1")
@@ -47,7 +51,7 @@ pub async fn stream(
     let mut stripped = false;
     let resp = loop {
         let rb = ep.http.post(&url).header("anthropic-version", "2023-06-01");
-        let mut rb = super::body::post(rb, body.take(), &req.messages);
+        let mut rb = super::body::post(rb, std::mem::take(&mut json), &req.messages);
         for (k, v) in ep.headers {
             rb = rb.header(k, v);
         }
@@ -73,7 +77,7 @@ pub async fn stream(
         {
             tracing::warn!("Claude refused replayed reasoning; sending the request without it");
             stripped = true;
-            body = build_body(&without_thinking(req), ep.max_output);
+            json = request_json(&without_thinking(req), ep.max_output);
             continue;
         }
         return Err(error);
@@ -251,81 +255,12 @@ fn refused_thinking(body: &str) -> bool {
 /// `req` with every reasoning block left out (text and tool calls stay).
 fn without_thinking(req: &LlmRequest) -> LlmRequest {
     let mut r = req.clone();
-    for m in &mut r.messages {
-        if let Msg::Assistant(parts) = m {
-            parts.retain(|p| !matches!(p, AssistantPart::Thinking { .. }));
-        }
-    }
+    r.messages.iter_mut().for_each(Msg::drop_thinking);
     r
 }
 
-pub fn build_body(req: &LlmRequest, max_output: u64) -> Value {
-    let mut messages: Vec<Value> = Vec::new();
-    let push = |messages: &mut Vec<Value>, role: &str, mut blocks: Vec<Value>| {
-        if blocks.is_empty() {
-            return;
-        }
-        if let Some(last) = messages.last_mut()
-            && last["role"] == role
-        {
-            // Merge consecutive same-role messages; tool results must lead.
-            let arr = last["content"].as_array_mut().unwrap();
-            arr.append(&mut blocks);
-            return;
-        }
-        messages.push(json!({"role": role, "content": blocks}));
-    };
-
-    for msg in &req.messages {
-        match msg {
-            Msg::User(parts) => push(
-                &mut messages,
-                "user",
-                parts.iter().map(content_block).collect(),
-            ),
-            Msg::Assistant(parts) => {
-                let blocks = parts
-                    .iter()
-                    .filter_map(|p| match p {
-                        AssistantPart::Text { text } if !text.is_empty() => Some(json!({"type": "text", "text": text})),
-                        AssistantPart::Text { .. } => None,
-                        AssistantPart::Thinking { text, opaque: Some(o) } if o.get("provider").and_then(Value::as_str) == Some(OPAQUE_TAG) => {
-                            if let Some(data) = o.get("redacted") {
-                                Some(json!({"type": "redacted_thinking", "data": data}))
-                            } else {
-                                o.get("signature").map(|sig| json!({"type": "thinking", "thinking": text, "signature": sig}))
-                            }
-                        }
-                        AssistantPart::Thinking { .. } => None,
-                        AssistantPart::ToolCall { id, name, arguments } => {
-                            let input = if arguments.get("__invalid_arguments").is_some() { json!({}) } else { arguments.clone() };
-                            Some(json!({"type": "tool_use", "id": id, "name": name, "input": input}))
-                        }
-                    })
-                    .collect();
-                push(&mut messages, "assistant", blocks);
-            }
-            Msg::ToolResult {
-                call_id,
-                content,
-                is_error,
-                ..
-            } => {
-                let mut inner: Vec<Value> = content.iter().map(content_block).collect();
-                if inner.is_empty() {
-                    inner.push(json!({"type": "text", "text": "(no output)"}));
-                }
-                push(
-                    &mut messages,
-                    "user",
-                    vec![
-                        json!({"type": "tool_result", "tool_use_id": call_id, "content": inner, "is_error": is_error}),
-                    ],
-                );
-            }
-        }
-    }
-
+/// The request as it goes out.
+pub(super) fn request_json(req: &LlmRequest, max_output: u64) -> Vec<u8> {
     let max_tokens = req.max_output.unwrap_or(max_output).max(1024);
     // Prompt caching: a breakpoint after the tools and the (frozen) system
     // prompt keeps that prefix cached whatever happens later, and the
@@ -338,24 +273,226 @@ pub fn build_body(req: &LlmRequest, max_output: u64) -> Value {
         "model": req.model,
         "max_tokens": max_tokens,
         "system": [system],
-        "messages": messages,
         "stream": true,
         "cache_control": {"type": "ephemeral"},
     });
-    if !req.tools.is_empty() {
-        body["tools"] = req
-            .tools
-            .iter()
-            .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters, "eager_input_streaming": true}))
-            .collect();
-        if req.no_tool_calls {
-            // Keeps the tools and system prompt cached (removing the tools
-            // would not).
-            body["tool_choice"] = json!({"type": "none"});
-        }
+    if !req.tools.is_empty() && req.no_tool_calls {
+        // Keeps the tools and system prompt cached (removing the tools
+        // would not).
+        body["tool_choice"] = json!({"type": "none"});
     }
     apply_thinking(&mut body, &req.model, req.thinking, max_tokens);
-    body
+    let tools = (!req.tools.is_empty()).then(|| Vec::from_iter(req.tools.iter().map(Tool::from)));
+    super::body::json(&body, ("messages", Messages(&req.messages)), tools)
+}
+
+/// [`request_json`], to look into.
+#[cfg(test)]
+pub(crate) fn build_body(req: &LlmRequest, max_output: u64) -> Value {
+    serde_json::from_slice(&request_json(req, max_output)).unwrap()
+}
+
+#[derive(serde::Serialize)]
+struct Tool<'a> {
+    description: &'a str,
+    eager_input_streaming: bool,
+    input_schema: &'a RawValue,
+    name: &'a str,
+}
+
+impl<'a> From<&'a super::ToolSpec> for Tool<'a> {
+    fn from(t: &'a super::ToolSpec) -> Self {
+        Self {
+            description: &t.description,
+            eager_input_streaming: true,
+            input_schema: t.parameters.text(),
+            name: &t.name,
+        }
+    }
+}
+
+/// A piece of a message as it is sent.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Block<'a> {
+    Text {
+        text: &'a str,
+        r#type: &'static str,
+    },
+    Image {
+        source: Source<'a>,
+        r#type: &'static str,
+    },
+    Thinking {
+        signature: &'a Value,
+        thinking: &'a str,
+        r#type: &'static str,
+    },
+    Redacted {
+        data: &'a Value,
+        r#type: &'static str,
+    },
+    Call {
+        id: &'a str,
+        input: Cow<'a, Value>,
+        name: &'a str,
+        r#type: &'static str,
+    },
+    Result {
+        content: Vec<Block<'a>>,
+        is_error: bool,
+        tool_use_id: &'a str,
+        r#type: &'static str,
+    },
+}
+
+#[derive(serde::Serialize)]
+struct Source<'a> {
+    data: Cow<'a, str>,
+    media_type: &'a str,
+    r#type: &'static str,
+}
+
+impl<'a> Block<'a> {
+    fn text(text: &'a str) -> Self {
+        Self::Text {
+            text,
+            r#type: "text",
+        }
+    }
+
+    fn part(p: &'a ContentPart) -> Self {
+        match p {
+            ContentPart::Text { text } => Self::text(text),
+            ContentPart::Image { mime, data } => Self::Image {
+                source: Source {
+                    data: super::body::picture(data),
+                    media_type: mime,
+                    r#type: "base64",
+                },
+                r#type: "image",
+            },
+        }
+    }
+
+    /// None: nothing of it is sent.
+    fn said(p: &'a AssistantPart) -> Option<Self> {
+        match p {
+            AssistantPart::Text { text } => (!text.is_empty()).then(|| Self::text(text)),
+            AssistantPart::Thinking { text, opaque } => {
+                let o = opaque.as_ref()?;
+                if o.get("provider").and_then(Value::as_str) != Some(OPAQUE_TAG) {
+                    return None;
+                }
+                if let Some(data) = o.get("redacted") {
+                    return Some(Self::Redacted {
+                        data,
+                        r#type: "redacted_thinking",
+                    });
+                }
+                o.get("signature").map(|signature| Self::Thinking {
+                    signature,
+                    thinking: text,
+                    r#type: "thinking",
+                })
+            }
+            AssistantPart::ToolCall {
+                id,
+                name,
+                arguments,
+            } => Some(Self::Call {
+                id,
+                input: if arguments.get("__invalid_arguments").is_some() {
+                    Cow::Owned(json!({}))
+                } else {
+                    Cow::Borrowed(arguments)
+                },
+                name,
+                r#type: "tool_use",
+            }),
+        }
+    }
+}
+
+/// The conversation as it is sent: messages of one side that follow each other
+/// become one.
+struct Messages<'a>(&'a [Msg]);
+
+/// One of those, from messages of which only this side's have anything to send.
+#[derive(serde::Serialize)]
+struct Turn<'a> {
+    content: Blocks<'a>,
+    role: &'static str,
+}
+
+struct Blocks<'a>(&'a [Msg]);
+
+/// Whose message it is, if anything of it is sent.
+fn role(msg: &Msg) -> Option<&'static str> {
+    match msg.said() {
+        Said::User(parts) => (!parts.is_empty()).then_some("user"),
+        Said::Assistant(parts) => {
+            let says = parts.iter().any(|p| Block::said(p).is_some());
+            says.then_some("assistant")
+        }
+        Said::ToolResult { .. } => Some("user"),
+    }
+}
+
+impl Serialize for Messages<'_> {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        let mut out = out.serialize_seq(None)?;
+        let mut rest = self.0;
+        while let Some(role_now) = rest.iter().find_map(role) {
+            let other = |m| role(m).is_some_and(|r| r != role_now);
+            let end = rest.iter().position(other).unwrap_or(rest.len());
+            let (now, later) = rest.split_at(end);
+            out.serialize_element(&Turn {
+                content: Blocks(now),
+                role: role_now,
+            })?;
+            rest = later;
+        }
+        out.end()
+    }
+}
+
+impl Serialize for Blocks<'_> {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        let mut out = out.serialize_seq(None)?;
+        for msg in self.0 {
+            match msg.said() {
+                Said::User(parts) => {
+                    for part in parts {
+                        out.serialize_element(&Block::part(part))?;
+                    }
+                }
+                Said::Assistant(parts) => {
+                    for block in parts.iter().filter_map(Block::said) {
+                        out.serialize_element(&block)?;
+                    }
+                }
+                Said::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                    ..
+                } => {
+                    let mut inner: Vec<Block> = content.iter().map(Block::part).collect();
+                    if inner.is_empty() {
+                        inner.push(Block::text("(no output)"));
+                    }
+                    out.serialize_element(&Block::Result {
+                        content: inner,
+                        is_error,
+                        tool_use_id: call_id,
+                        r#type: "tool_result",
+                    })?;
+                }
+            }
+        }
+        out.end()
+    }
 }
 
 /// Each Claude generation takes thinking differently: budgets on older
@@ -401,15 +538,6 @@ fn apply_thinking(body: &mut Value, model: &str, level: ThinkingLevel, max_token
     };
     body["thinking"] = json!({"type": "adaptive", "display": "summarized"});
     body["output_config"] = json!({"effort": effort});
-}
-
-fn content_block(p: &ContentPart) -> Value {
-    match p {
-        ContentPart::Text { text } => json!({"type": "text", "text": text}),
-        ContentPart::Image { mime, data } => {
-            json!({"type": "image", "source": {"type": "base64", "media_type": mime, "data": super::body::picture(data)}})
-        }
-    }
 }
 
 /// A model in `GET /v1/models`.
@@ -739,7 +867,7 @@ mod tests {
             tools: vec![crate::llm::ToolSpec {
                 name: "read".into(),
                 description: "d".into(),
-                parameters: json!({"type": "object"}),
+                parameters: json!({"type": "object"}).into(),
             }],
             thinking: ThinkingLevel::High,
             max_output: None,

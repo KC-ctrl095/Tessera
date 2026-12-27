@@ -24,12 +24,20 @@ export interface Toast {
 // Keep reading choices when switching panes, not after the session is removed
 // or the server changes. An id can be used again for a different conversation.
 // `stays`: they opened the line of the turn at work. So are the next ones, until they close it.
-const newReading = () => ({ opened: createSignal<ReadonlySet<string>>(new Set()), stays: false });
+// `steps`: the steps they opened, or closed where all are open.
+const newReading = () => ({ opened: createSignal<ReadonlySet<string>>(new Set()), stays: false, steps: new Map<string, boolean>() });
 const reading = new WeakMap<import("./store").SessionState, ReturnType<typeof newReading>>();
 export function chatReading(session: import("./store").SessionState) {
   let state = reading.get(session);
   if (!state) reading.set(session, state = newReading());
   return state;
+}
+/** Whether step `key` is open: as the reader left it, also when they come back from another chat. */
+export function stepOpen(session: import("./store").SessionState | undefined, key: () => string, at = false) {
+  const left = session && chatReading(session).steps;
+  const [open, setOpen] = createSignal(left?.get(key()) ?? at);
+  // (A call that is still being written may have no name yet.)
+  return [open, (now: boolean) => { if (key()) left?.set(key(), now); setOpen(now); }] as const;
 }
 
 const [toasts, setToasts] = createSignal<Toast[]>([]);
@@ -273,5 +281,5 @@ export interface RewindSpec {
 }
 export const [rewindDialog, setRewindDialog] = createSignal<RewindSpec | null>(null);
 
-/** A transient highlight request: scroll the pane's transcript to `seq`. */
-export const [jumpTarget, setJumpTarget] = createSignal<{ paneId: string; sessionId: string; seq: number } | null>(null);
+/** A transient highlight request: scroll the pane's transcript to `seq`. `find`: to these words, in what a step printed. */
+export const [jumpTarget, setJumpTarget] = createSignal<{ paneId: string; sessionId: string; seq: number; find?: string } | null>(null);

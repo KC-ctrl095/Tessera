@@ -631,7 +631,8 @@ mod tests {
             .map(|i| ToolSpec {
                 name: format!("mcp__{server}__tool_{i}"),
                 description: "d".repeat(chars),
-                parameters: json!({"type": "object", "properties": {"q": {"type": "string"}}}),
+                parameters: json!({"type": "object", "properties": {"q": {"type": "string"}}})
+                    .into(),
             })
             .collect()
     }

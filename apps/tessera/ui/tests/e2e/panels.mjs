@@ -19,7 +19,7 @@ run(async () => {
   const requests = [];
   p.on('Network.requestWillBeSent', ({ request }) => requests.push(request.url));
   await p.send('Network.enable');
-  const loadedExtras = () => requests.some(url => /\/SidebarExtras\.tsx(?:\?|$)/.test(url));
+  const loadedExtras = () => requests.some(url => /\/SidebarExtras\.tsx/.test(url));
   await signIn(p, "Panels desktop");
   await sleep(600);
   check((await onTab(p)) === "chats", "the sidebar opens on Chats");
@@ -141,11 +141,30 @@ run(async () => {
   await p.click(tabSel("chats"));
   const agentNote = (await ws.rpc("mock_agent_note", { session_id: "ses_91d0c3e7a8b2", title: "RFC 9110 caching: key points", content: "## Freshness\n\nmax-age wins over Expires." })).result;
   // …and one from some days ago.
-  await ws.rpc("mock_note_seed", { title: "An older reference", days: 3, content: "From some days ago." });
+  const older = (await ws.rpc("mock_note_seed", { title: "An older reference", days: 3, content: "From some days ago." })).result;
   await sleep(400);
   await p.click(more);
-  const fresh = await p.eval(`document.querySelector('${tabSel("notes")} .sb-tab-badge.fresh')?.textContent ?? null`);
+  const counted = `(document.querySelector('${tabSel("notes")} .sb-tab-badge.fresh')?.textContent ?? null)`;
+  await p.waitFor(`${counted} === "2"`, 5000).catch(() => {});
+  const fresh = await p.eval(counted);
   check(fresh === "2", "every note from an agent counts on the Notes tab", fresh);
+  // One of them is opened, the list stays closed.
+  await p.key("Escape", "Escape", 0, 27);
+  const news = () => p.eval(`document.querySelector('${tabSel("notes")} .sb-tab-badge.fresh')?.textContent ?? null`);
+  const [was, read] = await p.eval(`Promise.all([__mod('lib/notes.ts'), __mod('lib/workspace.ts')]).then(([n, w]) => [w.workspace.focused(), n.openNote(${JSON.stringify(older.id)})])`);
+  const says = (words) => p.waitFor(`document.querySelector('[data-pane-id="${read}"]')?.textContent.includes('${words}')`, 8000);
+  await says("From some days ago");
+  await p.click(more);
+  check((await news()) === "1", "a note that was opened isn't news any more, the other one is", await news());
+  await p.key("Escape", "Escape", 0, 27);
+  // Its agent changes it while it is open in front of one.
+  await ws.rpc("mock_agent_edit", { id: older.id, append: "And from today." });
+  await says("And from today");
+  await p.click(more);
+  check((await news()) === "1", "…also when its agent changes it in front of one", await news());
+  await p.key("Escape", "Escape", 0, 27);
+  await p.eval(`__mod('lib/workspace.ts').then((w) => { w.closePane(${JSON.stringify(read)}); w.focusPane(${JSON.stringify(was)}); })`);
+  await p.click(more);
   await p.click(tabSel("notes"));
   await sleep(300);
   // What an agent made within a day stands among your notes, newest first, and says whose it is; the older ones
@@ -179,6 +198,19 @@ run(async () => {
   await sleep(600);
   const opened = await p.eval(`__mod('lib/workspace.ts').then(m => { const f = m.workspace.focused(); return JSON.parse(JSON.stringify(m.workspace.panes[f]?.content ?? null)); })`);
   check(opened?.type === "note" && opened.noteId === agentNote.id, "clicking a note opens it as a tile", opened);
+  // Opened and left as it was, a note keeps its line in the list: the first cells of a table, not its marks.
+  const dates = (await ws.rpc("save_note", { title: "Frost dates", content: "# Frost dates\n\n| What | When |\n| --- | --- |\n| Beans | April 20 |\n| Peas | March 12 |\n\n- [ ] Ask **Remi** about the *last* one\n" })).result;
+  const line = () => p.eval(`[...document.querySelectorAll('.sidebar .nrow')].find(r => r.querySelector('.nrow-title').textContent === 'Frost dates')?.querySelector('.nrow-preview')?.textContent ?? null`);
+  await sleep(400);
+  const unopened = await line();
+  await p.clickText(".sidebar .nrow .nrow-title", "Frost dates");
+  await p.waitFor(`document.querySelector('.pane.focused .note-ed .cm-content')?.innerText.includes('Remi')`, 8000).catch(() => {});
+  await sleep(400);
+  check(/Beans/.test(unopened ?? "") && !/[|*[]/.test(unopened) && (await line()) === unopened, "a note's line in the list is the same after it was opened", [unopened, await line()]);
+  await p.eval(`__mod('lib/workspace.ts').then(m => m.closePane(m.paneShowingNote('${dates.id}')))`);
+  await ws.rpc("delete_note", { id: dates.id });
+  await p.clickText(".sidebar .nrow .nrow-title", "RFC 9110");
+  await sleep(300);
   // rename (menu → prompt)
   await p.eval(`(() => { const r = [...document.querySelectorAll('.sidebar .nrow')].find(r => r.textContent.includes('RFC 9110')); r.querySelector('.srow-more').click(); })()`);
   await sleep(250);
@@ -302,12 +334,13 @@ run(async () => {
   check(!lookToggle, "the browser UI doesn't offer the look switch (it can't take pictures)");
   await p.key("Escape", "Escape", 0, 27);
   await sleep(300);
-  // another mosaic
-  await p.eval(`__mod('lib/workspace.ts').then(m => m.switchWorkspace(1))`);
+  // another mosaic (its own may be the first or, when that was full, the second)
+  const own = await p.eval(`__mod('lib/workspace.ts').then(m => m.workspace.active())`);
+  await p.eval(`__mod('lib/workspace.ts').then(m => m.switchWorkspace(${own ? 0 : 1}))`);
   await sleep(400);
   const away = await p.eval(`__mod('lib/look.ts').then(m => m.visibleTileRect(${JSON.stringify(paneId)}))`);
   check(!!away.error, "a tile on another mosaic isn't visible", away);
-  await p.eval(`__mod('lib/workspace.ts').then(m => m.switchWorkspace(0))`);
+  await p.eval(`__mod('lib/workspace.ts').then(m => m.switchWorkspace(${own}))`);
   await sleep(400);
   // the server asks: the browser answers with an error, never an image
   const before = (await (await fetch(MOCK + "/__mock/snapshots")).json()).length;

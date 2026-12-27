@@ -143,7 +143,7 @@ const CASES: [(usize, bool, &str, &str, &str); 132] = [
 
 #[test]
 fn assignments_in_arguments_and_output() {
-    let secrets = [SAVED.to_owned()];
+    let secrets = redaction::Known::from(vec![SAVED.to_owned()]);
     for (index, (n, source, input, strict, authored)) in CASES.into_iter().enumerate() {
         assert_eq!(n, index + 1);
         assert_eq!(redact(input, &secrets), strict, "strict {n}");
@@ -207,7 +207,7 @@ fn generated_arguments_only_spare_runs_the_output_scrub_would_hide() {
     ];
     const CHARS: &[u8] = b"abcDEF019*+&!_ #/.,:'\"`()[]{};^-?=$";
     let mut rng = StdRng::seed_from_u64(0x5c72_7562);
-    let secrets = [SAVED.to_owned()];
+    let secrets = redaction::Known::from(vec![SAVED.to_owned()]);
     let mut headers = 0;
     for _ in 0..COUNT {
         let source = rng.random();
@@ -318,7 +318,7 @@ fn narrow_guesses_stop_at_their_boundaries() {
         "tokeniser: 'example'",
     ] {
         assert_ne!(scrub_patterns(input), input);
-        assert_eq!(redact_authored(input, &[], false), input);
+        assert_eq!(redact_authored(input, &Default::default(), false), input);
     }
     for input in [
         "toKen = sampletext",
@@ -340,19 +340,22 @@ fn narrow_guesses_stop_at_their_boundaries() {
     ] {
         let strict = scrub_patterns(input);
         assert_ne!(strict, input);
-        assert_eq!(redact_authored(input, &[], false), strict);
+        assert_eq!(redact_authored(input, &Default::default(), false), strict);
     }
     for size in [4096, 4097] {
         let input = format!(
             "token = lookup(\"{}\")",
             "a".repeat(size - "lookup(\"\")".len())
         );
-        assert_eq!(redact_authored(&input, &[], false) == input, size == 4096);
+        assert_eq!(
+            redact_authored(&input, &Default::default(), false) == input,
+            size == 4096
+        );
     }
     let headers =
         "AUTH=`Authorization: Basic sampletext`\nAUTH=\"X-Token: sampletext\"\ntoken = lookup()";
     assert_eq!(
-        redact_authored(headers, &[], true),
+        redact_authored(headers, &Default::default(), true),
         headers.replace("sampletext", "[REDACTED]")
     );
 }

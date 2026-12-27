@@ -104,7 +104,7 @@ permission = "default"            # new chats: default | ask | read_only | auto 
 # instructions = "Use metric units."   # extra words for every chat
 max_steps = 250                   # steps between two checks that the work is getting somewhere
 chat_max_rounds = 25              # how many such rounds one answer may take
-chat_max_hours = 12               # how long one answer may take
+chat_max_hours = 12               # an answer in which nothing new came for this long is paused
 bash_timeout = 120                # seconds before a running command goes on in the background
 pass_env = []                     # names of environment variables that commands may see
 notify_after_minutes = 10         # an alert when an answer took longer than this (0: never)
@@ -293,8 +293,9 @@ enabled = true
   room, they wait until one is used. `defer = true` always waits,
   `defer = false` never does.
 
-Servers you set up in Claude Code itself keep working in Claude chats, see
-[CLAUDE_CODE.md](CLAUDE_CODE.md).
+Servers you set up in Claude Code itself don't start in Tessera's chats. Add
+them here instead. More:
+[CLAUDE_CODE.md](CLAUDE_CODE.md#your-own-mcp-servers-and-claudeai-connectors).
 
 ## Usage and prices
 
@@ -585,7 +586,7 @@ under about 2 GB it takes lighter defaults. What you set yourself always wins.
 | Helpers at once in a chat | 2 (1 under 1 GB) | 4 |
 | Language servers at once | 2 (1 under 1 GB), each up to a quarter of the memory | 4, each up to half the memory, at most 8 GB |
 | Earlier versions of files kept ready | 8 to 13 MB | up to 64 MB |
-| Chats kept ready in memory | none under 1 GB, else 2 to 3 MB | up to 24 MB |
+| Chats kept ready in memory | none under 1 GB, else 2 to 3 MB | up to 24 MB. Chats at work: up to a 64th of the memory, at most 256 MB. After 15 quiet minutes a chat leaves |
 | Finished background commands kept | 8 | 24 |
 
 - Use models that run elsewhere: a plan, a service with a key, or a model

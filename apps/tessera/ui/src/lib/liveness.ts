@@ -7,6 +7,7 @@
 // screen then; the activity line would stay up with its clock stopped.
 import { backend } from "./backend";
 import { isBusy, loadSession, resyncOpen, state, type SessionState } from "./store";
+import { looked } from "./transport";
 
 /** Silence after which a live chat is checked (a model may legitimately take longer to answer). */
 export const QUIET_MS = 15_000;
@@ -59,7 +60,7 @@ export function checkLive(now = false) {
     if (!s?.loaded || !looksLive(s)) continue;
     const id = s.info.id;
     const last = Math.max(heard.get(id) ?? 0, checked.get(id) ?? 0, s.turnStart ?? 0, s.streaming?.startedAt ?? 0);
-    if (!now && t - last < QUIET_MS) continue;
+    if (t - last < QUIET_MS) continue;
     checked.set(id, t);
     void loadSession(id, true).catch(() => {});
   }
@@ -71,14 +72,14 @@ export function watchLiveness() {
   if (started) return;
   started = true;
   setInterval(() => {
-    if (document.visibilityState === "visible") checkLive();
+    if (looked()) checkLive();
   }, TICK_MS);
   // Some app web views report focus without a visibility change. Coalesce
   // both signals so waking a phone still fetches each open chat only once.
   let resume: ReturnType<typeof setTimeout> | undefined;
   const foreground = () => {
     clearTimeout(resume);
-    resume = setTimeout(() => { if (document.visibilityState === "visible") checkLive(true); }, 150);
+    resume = setTimeout(() => { if (looked()) checkLive(true); }, 150);
   };
   document.addEventListener("visibilitychange", foreground);
   window.addEventListener("focus", foreground);

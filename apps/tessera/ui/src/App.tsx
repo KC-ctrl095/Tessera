@@ -1,4 +1,4 @@
-import { Match, Show, Suspense, Switch, createEffect, createSignal, getOwner, lazy, on, onCleanup, onMount, runWithOwner } from "solid-js";
+import { Match, Show, Suspense, Switch, createEffect, createMemo, createSignal, getOwner, lazy, on, onCleanup, onMount, runWithOwner } from "solid-js";
 import { requestClosePane } from "./lib/actions";
 import { phase, startApp } from "./lib/app";
 import { prefs, setPrefs } from "./lib/prefs";
@@ -38,6 +38,7 @@ import {
   openBotEditor,
   openJobEditor,
 } from "./lib/ui";
+import { loadHl } from "./lib/markdown";
 import { isDesktopApp } from "./lib/native";
 import {
   BP_TILE,
@@ -70,7 +71,7 @@ import { loadBoardPane } from "./components/board/BoardSlot";
 import { beginning } from "./components/chat/ChatPane";
 import { keysPart } from "./components/chat/Composer";
 import { filePart } from "./components/chat/FileSlot";
-import { menuPart } from "./components/chat/Messages";
+import { menuPart, wokePart } from "./components/chat/Messages";
 import { unreadPart, workPart } from "./components/chat/Transcript";
 import { outbox } from "./lib/send";
 
@@ -80,8 +81,8 @@ const MosaicsPage = lazy(() => import("./components/MosaicsPage").then((m) => ({
 const DirBrowserHost = lazy(() => import("./components/DirBrowser").then((m) => ({ default: m.DirBrowserHost })));
 const SettingsModal = lazy(() => import("./components/Settings").then((m) => ({ default: m.SettingsModal })));
 const Lightbox = lazy(() => import("./components/Lightbox"));
-const Onboarding = lazy(() => import("./components/Onboarding").then((m) => ({ default: m.Onboarding })));
-const SignedOut = lazy(() => import("./components/SignedOut"));
+const Onboarding = lazy(() => import("./components/Onboarding").then((m) => ({ default: m.Onboarding })).catch(orLost));
+const SignedOut = lazy(() => import("./components/SignedOut").catch(orLost));
 const ServerForm = lazy(() => import("./components/Onboarding").then((m) => ({ default: m.ServerForm })));
 const SetupStart = lazy(() => import("./components/Setup").then((m) => ({ default: m.SetupStart })));
 const SetupWizard = lazy(() => import("./components/Setup").then((m) => ({ default: m.SetupWizard })));
@@ -117,12 +118,33 @@ const DIRS: Record<string, Direction> = {
   KeyJ: "down",
 };
 
-const Splash = () => <div class="splash"><Logo size={48} /></div>;
+/** The mark until the app is there. `lost`: a file of the start didn't come. A browser never asks for it again, only loading the page anew helps. */
+const Splash = (props: { lost?: boolean }) => {
+  const [long, setLong] = createSignal(false);
+  const timer = setTimeout(setLong, 20_000, true);
+  onCleanup(() => clearTimeout(timer));
+  return (
+    <div class="splash"><Logo size={48} />
+      <Show when={props.lost || long()}>
+        <p>{props.lost ? "Tessera couldn't be loaded." : "This is taking long."}</p>
+        <button type="button" class="btn btn-primary" onClick={() => location.reload()}>Try again</button>
+      </Show>
+    </div>
+  );
+};
+const orLost = () => ({ default: () => <Splash lost /> });
 
 export function App() {
+  // Without an AI the screen that connects one may be what comes first: this goes on connecting until that is known. What stands then stays.
+  const inside = createMemo<unknown>((was) => state.everConnected && (was || state.server?.default_model || Object.keys(state.sessions).length || beginning.get()?.known() || beginning.error()));
+  // Nothing can answer yet, or just let in to a new Tessera.
+  createEffect(() => {
+    if (state.everConnected && (!inside() || noAi() || prefs.hints.next === false)) void beginning.load();
+  });
   const [pairElsewhere, setPairElsewhere] = createSignal(false);
+  const [lost, setLost] = createSignal(false);
   onMount(() => {
-    void startApp();
+    startApp().catch((e) => (console.error(e), setLost(true)));
     window.addEventListener("keydown", onGlobalKey);
     // The all-mosaics page sees its keys first (Ctrl+Tab would otherwise reach a text box).
     window.addEventListener("keydown", onMosaicsKey, true);
@@ -138,15 +160,15 @@ export function App() {
     <div class="app"><Show when={phase() !== "out"} fallback={<Suspense fallback={<Splash />}><SignedOut /></Suspense>}>
       <Switch>
         <Match when={phase() === "boot"}>
-          <Splash />
+          <Splash lost={lost()} />
         </Match>
         <Match when={phase() === "onboarding"}>
-          <Show when={isDesktopApp && !pairElsewhere()} fallback={<Onboarding onBack={isDesktopApp ? () => setPairElsewhere(false) : undefined} />}>
+          <Show when={isDesktopApp && !pairElsewhere()} fallback={<Suspense fallback={<Splash />}><Onboarding onBack={isDesktopApp ? () => setPairElsewhere(false) : undefined} /></Suspense>}>
             <SetupStart onRemote={() => setPairElsewhere(true)} />
           </Show>
         </Match>
         <Match when={phase() === "app"}>
-          <Show when={state.everConnected} fallback={<ConnectScreen />}>
+          <Show when={inside()} fallback={<ConnectScreen />}>
             <Shell />
           </Show>
         </Match>
@@ -255,10 +277,13 @@ function Shell() {
     preloadSoon(connectionParts.load);
     preloadSoon(SignedOut.preload);
     preloadSoon(menuPart.load);
+    preloadSoon(wokePart.load);
     preloadSoon(keysPart.load);
     preloadSoon(columnsPart.load);
     preloadSoon(() => import("./lib/marking"));
     preloadSoon(() => import("./lib/updates"));
+    // The colours of code: there with the first block that is read.
+    preloadSoon(loadHl);
     // Back undoes steps from here on.
     preloadSoon(() => import("./lib/trail").then((m) => runWithOwner(frame, m.keepTrail)));
   });
@@ -278,10 +303,6 @@ function Shell() {
   // note tiles, helpers' cards and reports.
   createEffect(() => {
     if (state.bots.length) preloadSoon(portraits.load);
-  });
-  // Nothing can answer yet, or just let in to a new Tessera.
-  createEffect(() => {
-    if (noAi() || prefs.hints.next === false) void beginning.load();
   });
   // (A note's card in a chat, too: a chat opened without a network still leads to its note.)
   createEffect(() => {

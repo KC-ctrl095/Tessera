@@ -543,6 +543,9 @@ impl Inner {
                 st.cancel.as_ref().is_some_and(|c| c.is_cancelled()),
             )
         };
+        if let Some(since) = self.rests_since(rt, &id) {
+            (rt.st.lock()).waited_before(now_ms().saturating_sub(since));
+        }
         let (seq, calls) = self.open_calls(&id);
         rt.st.lock().awaits = calls
             .iter()
@@ -572,6 +575,28 @@ impl Inner {
             CutTurn::Alone
         };
         self.answer_open(rt, &calls, turn)
+    }
+
+    /// Since when the chat has only waited, if a card was open when the server
+    /// stopped: for the person, then for the server. (Never since before its
+    /// last step: a result has told what it waited until then.)
+    fn rests_since(&self, rt: &Rt, id: &str) -> Option<u64> {
+        let asked = {
+            let internal = &rt.st.lock().internal;
+            let open = internal.asks.iter().filter(|a| a.allowed.is_none());
+            let questions = internal.asked.iter().filter(|n| n.kind == "question");
+            let asked = open.map(|a| a.asked_at);
+            asked.chain(questions.map(|n| n.since)).min()?
+        };
+        let reply = self.store.last_assistant_seq(id).unwrap_or(0);
+        let entries = self.store.entries(id, reply.saturating_sub(1));
+        let last = entries.unwrap_or_default().into_iter().rfind(|e| {
+            matches!(
+                e.body,
+                EntryBody::Assistant { .. } | EntryBody::ToolResult { .. }
+            )
+        });
+        Some(last.map_or(asked, |e| asked.max(e.ts)))
     }
 
     /// The open calls are not made: say what became of them.
@@ -1060,9 +1085,8 @@ fn ended_note(commands: &[RunningCommand]) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_grant_counts_for_exactly_what_was_asked() {
-        let ask = ApprovalRequest {
+    fn card() -> ApprovalRequest {
+        ApprovalRequest {
             id: "one".into(),
             call_id: "call".into(),
             tool: "bash".into(),
@@ -1075,7 +1099,12 @@ mod tests {
             folder: "/work".into(),
             arguments: json!({"command": "make all", "description": "Builds it"}),
             once: false,
-        };
+        }
+    }
+
+    #[test]
+    fn a_grant_counts_for_exactly_what_was_asked() {
+        let ask = card();
         let same = ApprovalRequest {
             id: "two".into(),
             arguments: json!({"command": "make all", "description": "Builds all of it"}),
@@ -1132,6 +1161,35 @@ mod tests {
             assert!(!repeatable(tool, &args), "{tool}");
         }
         assert!(only_waits("agent", &json!({"wait": true})) && !only_waits("bash", &ask));
+    }
+
+    /// A start looks at every chat there is. What it asks the database is
+    /// compiled once, not once for each chat.
+    #[tokio::test]
+    async fn a_start_with_many_chats_compiles_no_more_questions() {
+        let (engine, _dir, rt) = crate::engine::test_support::engine().await;
+        let me = &engine.0;
+        let resting = |n: usize| {
+            let st = rt.st.lock();
+            let info = SessionInfo {
+                id: format!("resting-{n}"),
+                revision: 0,
+                ..st.info.clone()
+            };
+            let internal = SessionInternal {
+                revision: 0,
+                ..st.internal.clone()
+            };
+            (info, internal)
+        };
+        for n in 0..60 {
+            let (info, internal) = resting(n);
+            me.store.put_session(&info, &internal).unwrap();
+        }
+        let compiled = me.store.count_compiled();
+        assert!(me.mark_interrupted(true).unwrap().resume.is_empty());
+        let compiled = compiled.load(std::sync::atomic::Ordering::Relaxed);
+        assert!((1..30).contains(&compiled), "{compiled} for 61 chats");
     }
 
     /// Reopened after this computer had been stopped once: the message counts
@@ -1197,6 +1255,42 @@ mod tests {
         let said = serde_json::to_string(&entries).unwrap();
         assert_eq!(said.matches("a `bash` call you had just made").count(), 1);
         assert!(me.open_calls(&id).1.is_empty());
+    }
+
+    /// With a card open it only waited, and while the server was away too.
+    /// What a result has told of it already isn't told again.
+    #[tokio::test]
+    async fn the_time_a_card_was_open_before_the_restart_is_no_work() {
+        for (told, open) in [(false, 600_000), (true, 0)] {
+            let (engine, _dir, rt) = crate::engine::test_support::engine().await;
+            let me = &engine.0;
+            for (call, ago) in [("first", 600_000), ("second", 300_000)] {
+                let call_id = call.into();
+                let request = ApprovalRequest { call_id, ..card() };
+                me.ask_waits(&rt, &request, PermissionMode::Ask, false);
+                rt.st.lock().internal.asks.last_mut().unwrap().asked_at -= ago;
+            }
+            if told {
+                // Of a call beside them.
+                let result = EntryBody::ToolResult {
+                    call_id: "beside".into(),
+                    tool: "read".into(),
+                    content: vec![],
+                    is_error: false,
+                    artifact: None,
+                    details: Some(json!({"waited_ms": 600_000})),
+                };
+                let id = rt.st.lock().info.id.clone();
+                me.store.append(&id, result).unwrap();
+            }
+            // However many starts it stays open over.
+            me.take_up(&rt).unwrap();
+            me.take_up(&rt).unwrap();
+            let mut st = rt.st.lock();
+            st.count_wait();
+            let waited = st.info.waited_ms;
+            assert!((open..open + 5_000).contains(&waited), "{waited} of {open}");
+        }
     }
 
     /// Claude Code asks for a call before the reply it is in has ended, and

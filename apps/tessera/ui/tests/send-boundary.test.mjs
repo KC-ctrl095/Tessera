@@ -10,7 +10,7 @@ const load = async code => import(`data:text/javascript;base64,${Buffer.from(ts.
 
 // Only the socket and saved-server list are fake. Each socket records what it got.
 test('a request waiting for an offline server cannot open a chat on a different server', async () => {
-  const { WsTransport, sent } = await load(source('transport').replace('import { lsGet, lsSet, uid } from "./util";', `
+  const { WsTransport, sent } = await load(source('transport').replace('import { lsGet, lsSet } from "./util";', `
     const window = new EventTarget(), document = new EventTarget();
     export const sent = [];
     const WebSocket = class {
@@ -117,7 +117,7 @@ test('a long CJK paragraph does not redraw the settled prefix as new words arriv
     const saveSelection = () => null, lexInline = text => text, closedInline = () => true, closeLine = text => text;
     const renderInline = textContent => ({ textContent });
     class Renderer {
-      fade = { apply() {} };
+      edge() {}
       place(tail) { this.tail = tail; }
       ${paraTail}
     }

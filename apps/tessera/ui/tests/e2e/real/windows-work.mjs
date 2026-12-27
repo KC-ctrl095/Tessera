@@ -81,7 +81,9 @@ async function chat(title, plan) {
 async function rest(id, limit = 120000) {
   for (const until = Date.now() + limit; Date.now() < until; await sleep(150)) {
     const s = await c.rpc("get_session", { session_id: id });
-    if (["idle", "error", "interrupted"].includes(s.info.status) && !s.queued.length) return s;
+    // (The turn begins a moment after the message is taken: until then the chat still counts as idle.)
+    const begun = !["user", undefined].includes((s.entries.at(-1)?.body ?? s.entries.at(-1))?.kind);
+    if (["idle", "error", "interrupted"].includes(s.info.status) && !s.queued.length && begun) return s;
   }
   throw new Error("a chat never came to rest");
 }

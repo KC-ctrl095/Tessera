@@ -435,14 +435,96 @@ pub fn git_bash_path(p: &str) -> Option<String> {
     ))
 }
 
+/// Whether `p` is already its own canonical form, asked of the kernel in one
+/// question instead of one for each folder on the way: `Some(true)`, it is
+/// there and no part of it is a link; `Some(false)`, a part is missing and
+/// none before it is a link. `None`: that can't be said here (a link on the
+/// way, a `..`, no right to look, an older kernel), it has to be resolved.
+#[cfg(target_os = "linux")]
+pub(crate) fn without_links(p: &Path) -> Option<bool> {
+    use std::os::{fd::FromRawFd as _, unix::ffi::OsStrExt as _};
+    #[cfg(test)]
+    counted::note_here("paths resolved");
+    fn ask(p: &Path) -> Option<bool> {
+        let name = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+        let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+        how.flags = (libc::O_PATH | libc::O_CLOEXEC) as u64;
+        how.resolve = libc::RESOLVE_NO_SYMLINKS;
+        let fd = unsafe {
+            let size = std::mem::size_of_val(&how);
+            libc::syscall(libc::SYS_openat2, libc::AT_FDCWD, name.as_ptr(), &how, size)
+        };
+        if fd >= 0 {
+            drop(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) });
+            return Some(true);
+        }
+        // The kernel goes from left to right: a link would have ended it before.
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ENOENT | libc::ENOTDIR) => Some(false),
+            _ => None,
+        }
+    }
+    // Not every kernel has this question (Linux 5.6), some containers refuse
+    // it, and one that shows a program other folders than there are may pass
+    // it on as it stands: whoever answers has to find this program's own file.
+    static ANSWERED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let own = std::env::current_exe().and_then(std::fs::canonicalize);
+        own.is_ok_and(|own| ask(&own) == Some(true))
+    });
+    let parts = p.as_os_str().as_bytes().strip_prefix(b"/")?;
+    let mut each = parts.split(|b| *b == b'/');
+    let written_out = parts.is_empty() || each.all(|part| !matches!(part, b"" | b"." | b".."));
+    (written_out && *ANSWERED).then(|| ask(p)).flatten()
+}
+
 /// `std::fs::canonicalize`, giving plain `C:\…` paths on Windows.
 pub fn canonicalize(p: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if without_links(p) == Some(true) {
+        return Ok(p.to_path_buf());
+    }
+    #[cfg(test)]
+    counted::note("resolved by parts", p);
     let c = std::fs::canonicalize(p)?;
     #[cfg(windows)]
     if let Some(plain) = c.to_str().and_then(plain_windows_path) {
         return Ok(PathBuf::from(plain));
     }
     Ok(c)
+}
+
+/// For tests that count how often something was done.
+#[cfg(test)]
+pub(crate) mod counted {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    type Asked = Vec<(&'static str, PathBuf, usize)>;
+    static BELOW: parking_lot::Mutex<Asked> = parking_lot::Mutex::new(Vec::new());
+    thread_local!(static HERE: RefCell<BTreeMap<&'static str, usize>> = const { RefCell::new(BTreeMap::new()) });
+
+    pub fn note(what: &str, at: &Path) {
+        for (_, _, n) in (BELOW.lock().iter_mut()).filter(|a| a.0 == what && at.starts_with(&a.1)) {
+            *n += 1;
+        }
+    }
+    /// How often at `dir` or below it, since this was asked last.
+    pub fn since(what: &'static str, dir: &Path) -> usize {
+        let mut all = BELOW.lock();
+        if let Some((_, _, n)) = all.iter_mut().find(|a| a.0 == what && a.1 == dir) {
+            return std::mem::take(n);
+        }
+        all.push((what, dir.into(), 0));
+        0
+    }
+
+    /// The same for what the test's own thread does.
+    pub fn note_here(what: &'static str) {
+        let _ = HERE.try_with(|all| *all.borrow_mut().entry(what).or_default() += 1);
+    }
+    pub fn here(what: &str) -> usize {
+        HERE.with_borrow_mut(|all| all.remove(what).unwrap_or(0))
+    }
 }
 
 /// What follows the network share `remote` (`\\server\share`) in `path`,

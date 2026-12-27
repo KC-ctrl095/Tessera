@@ -1301,7 +1301,6 @@ impl App {
                         p.transcript.truncate_after(*to_seq);
                         p.think_ms.retain(|s, _| s <= to_seq);
                         p.live = None;
-                        p.live_cache = Default::default();
                         p.scroll = 0;
                     }
                     self.resync_pane(pid);
@@ -1526,6 +1525,7 @@ impl App {
                         if self.pane().approvals.is_empty() {
                             self.pane_mut().editor.insert_str(&clean);
                             self.update_completion();
+                            self.writes();
                         }
                     }
                 }
@@ -1778,6 +1778,35 @@ impl App {
             }
         }
         self.update_completion();
+        self.writes();
+    }
+
+    /// Said with the first letter of a message, once for each and again after
+    /// another choice or four minutes (the server waits five): where Claude
+    /// Code answers and none is open, the server starts it meanwhile and the
+    /// answer begins sooner. Nothing of what is written goes with it.
+    fn writes(&mut self) {
+        let p = self.pane();
+        let text = p.editor.text();
+        if text.trim().is_empty() {
+            self.pane_mut().told = None;
+            return;
+        }
+        let Some(s) = (p.session.as_ref()).filter(|s| !s.private && !p.busy()) else {
+            return;
+        };
+        let knows = self.server.as_ref().is_some_and(|s| s.gets_ready);
+        let claude = (self.providers.iter())
+            .any(|p| p.id == s.model.provider && p.kind == ProviderKind::ClaudeCode);
+        let set = (&s.id, &s.model, s.thinking, s.permission, s.fast);
+        let (now, set) = (Instant::now(), format!("{set:?}"));
+        let told = (p.told.as_ref()).is_some_and(|(of, until)| *of == set && now < *until);
+        if !knows || !claude || text.starts_with('/') || told {
+            return;
+        }
+        let session_id = s.id.clone();
+        self.pane_mut().told = Some((set, now + Duration::from_secs(4 * 60)));
+        self.fire(Request::GetReady { session_id });
     }
 
     fn ctrl_c(&mut self) {
@@ -3235,6 +3264,7 @@ impl App {
             f.files,
             f.conversation,
         );
+        let shown = f.result.skipped.clone();
         let req = Request::Rewind {
             session_id: sid.clone(),
             to_seq: seq.saturating_sub(1),
@@ -3270,6 +3300,12 @@ impl App {
                             "{n} file{} put back",
                             if n == 1 { "" } else { "s" }
                         ));
+                        // Not put back after all: the preview didn't say so.
+                        for s in &res.skipped {
+                            if !shown.iter().any(|o| o.path == s.path) {
+                                parts.push(format!("{} stays as it is: {}", s.path, s.reason));
+                            }
+                        }
                     }
                     app.toast(format!("Rewound: {}", parts.join("; ")));
                 }
@@ -3596,6 +3632,74 @@ pub mod tests {
         app.on_key(key(KeyCode::Enter));
         assert_eq!(app.pane().editor.text(), "/modle");
         assert!(!app.pane().transcript.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first letter of a message starts the chat's Claude Code, and only
+    /// that one, and only where it helps.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_server_hears_once_that_a_message_is_begun() {
+        let (mut app, dir) = test_app().await;
+        let hello = Request::Hello {
+            client: "tui".into(),
+            version: "0".into(),
+        };
+        let server: ServerInfo = app.backend.call_as(hello).await.unwrap();
+        let provider = |kind| {
+            serde_json::from_value(serde_json::json!({
+                "id": kind, "name": "A provider", "kind": kind, "base_url": "", "authenticated": true, "auth": "none", "models": [],
+            }))
+        };
+        app.providers = vec![
+            provider("claude_code").unwrap(),
+            provider("openai_chat").unwrap(),
+        ];
+        app.server = Some(server);
+        let chat = |id: &str, provider: &str| {
+            let mut s = info(id, SessionStatus::Idle);
+            s.model.provider = provider.into();
+            s
+        };
+        app.pane_mut().session = Some(chat("s1", "claude_code"));
+        // How often it is said while this is typed, letter by letter.
+        let said = |app: &mut App, text: &str| {
+            let mut times = 0;
+            for c in text.chars() {
+                let before = app.pane().told.clone();
+                app.on_key(key(KeyCode::Char(c)));
+                times += usize::from(app.pane().told.is_some() && app.pane().told != before);
+            }
+            times
+        };
+        assert_eq!(said(&mut app, "hello there"), 1);
+        app.pane_mut().told.as_mut().unwrap().1 = Instant::now();
+        assert_eq!(said(&mut app, ", a long one"), 1, "minutes later");
+        app.pane_mut().session.as_mut().unwrap().thinking = ThinkingLevel::High;
+        assert_eq!(said(&mut app, " and more"), 1, "another choice");
+        app.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(app.pane().told, None);
+        app.on_terminal(TermEvent::Paste("the next one".into()));
+        assert!(app.pane().told.is_some(), "pasted");
+        // Another chat comes into the pane, with the words still in the box.
+        app.pane_mut().session = Some(chat("s2", "claude_code"));
+        assert_eq!(said(&mut app, "!"), 1);
+        for what in ["a command", "another model", "busy", "an old server"] {
+            app.pane_mut().editor.clear();
+            app.on_key(key(KeyCode::Backspace));
+            app.pane_mut().completion = None;
+            app.pane_mut().session = Some(chat("s1", "claude_code"));
+            match what {
+                "a command" => assert_eq!(said(&mut app, "/"), 0),
+                "another model" => {
+                    app.pane_mut().session = Some(chat("s1", "openai_chat"));
+                }
+                "busy" => {
+                    app.pane_mut().session.as_mut().unwrap().status = SessionStatus::Running;
+                }
+                _ => app.server.as_mut().unwrap().gets_ready = false,
+            }
+            assert_eq!(said(&mut app, "hello"), 0, "{what}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

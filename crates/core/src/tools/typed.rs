@@ -33,10 +33,32 @@ pub struct Typed {
 struct Rules {
     lists: HashMap<String, HashSet<String>>,
     spelled: HashMap<String, String>,
-    shapes: HashMap<String, Regex>,
+    shapes: HashMap<String, Shape>,
     /// How many letters a word of a shape has at most. (A pattern that counts
     /// them itself takes megabytes: it holds every letter there is, each time.)
     longest: HashMap<String, usize>,
+}
+
+/// A pattern, made when a word first needs it: that takes longer than all else
+/// a short message goes through, and few of them need more than one or two.
+struct Shape {
+    pattern: String,
+    made: OnceLock<Regex>,
+}
+
+impl Shape {
+    fn re(&self) -> &Regex {
+        #[cfg(test)]
+        ASKED.with(|n| n.set(n.get() + 1));
+        self.made
+            .get_or_init(|| Regex::new(&self.pattern).expect("a shape"))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a pattern was needed.
+    static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn rules() -> &'static Rules {
@@ -67,7 +89,11 @@ fn rules() -> &'static Rules {
                 .map(|(k, v)| {
                     // (A digit is one of ten here, as it is in the apps.)
                     let re = v.replace("UNIT", &units).replace(r"\d", "[0-9]");
-                    (k, Regex::new(&format!("(?i){re}")).expect("a shape"))
+                    let shape = Shape {
+                        pattern: format!("(?i){re}"),
+                        made: OnceLock::new(),
+                    };
+                    (k, shape)
                 })
                 .collect(),
             spelled: texts(&file["spelled"]).into_iter().collect(),
@@ -84,7 +110,22 @@ fn is(list: &str, word: &str) -> bool {
 fn shaped(shape: &str, word: &str) -> bool {
     let rules = rules();
     let most = rules.longest.get(shape);
-    most.is_none_or(|most| word.chars().count() <= *most) && rules.shapes[shape].is_match(word)
+    most.is_none_or(|most| word.chars().count() <= *most) && rules.shapes[shape].re().is_match(word)
+}
+
+/// Whether a run of characters has one of the signs `lead` ends with.
+fn leads(run: &str) -> bool {
+    run.contains([':', '=', '→']) || run.contains("->")
+}
+
+/// Whether a line has one of the characters every `codeline` has.
+fn coded(row: &str) -> bool {
+    row.contains([';', '{', '}', '=', '<', '>', '('])
+}
+
+/// Whether a text has both signs of a `url` with a login in it.
+fn logs_in(text: &str) -> bool {
+    text.contains("://") && text.contains('@')
 }
 
 /// Quotes, brackets and Markdown marks before a word, and after it.
@@ -123,7 +164,7 @@ fn words(text: &str) -> Vec<Word<'_>> {
     for (line, row) in text.split('\n').enumerate() {
         let fence = row.trim_start().starts_with("```");
         fenced ^= fence;
-        let code = fenced || fence || shaped("codeline", row);
+        let code = fenced || fence || (coded(row) && shaped("codeline", row));
         let mut run: Option<usize> = None;
         for (i, c) in row.char_indices().chain([(row.len(), ' ')]) {
             if !c.is_whitespace() {
@@ -132,7 +173,9 @@ fn words(text: &str) -> Vec<Word<'_>> {
             }
             let Some(s) = run.take() else { continue };
             let (mut start, end) = (from + s, from + i);
-            if let Some(m) = lead.captures(&text[start..end]) {
+            if leads(&text[start..end])
+                && let Some(m) = lead.re().captures(&text[start..end])
+            {
                 let (word, sign) = (m.get(1).expect("a word"), m.get(2).expect("a sign"));
                 let low = word.as_str().to_lowercase();
                 if start + sign.end() == end || tells(&low) {
@@ -592,7 +635,7 @@ fn ticket(v: &str) -> bool {
 
 /// Numbers that stand everywhere: a year, a port, 1234, 0000, 5000. Hiding one
 /// of them would take it out of everything commands print.
-fn everyday(digits: &str) -> bool {
+pub(crate) fn everyday(digits: &str) -> bool {
     let d = digits.as_bytes();
     let steps = |by: i16| d.windows(2).all(|w| w[1] as i16 - w[0] as i16 == by);
     steps(0)
@@ -601,6 +644,17 @@ fn everyday(digits: &str) -> bool {
         || digits.ends_with("000")
         || is("port", digits)
         || (matches!(d.len(), 4 | 8) && (digits.starts_with("19") || digits.starts_with("20")))
+}
+
+/// Whether a field says where or when something is and not how to get in: a
+/// host, an address without a login in it, a version, a date, "us-east-1".
+pub(crate) fn setting(field: &str, v: &str) -> bool {
+    let (low, n) = (v.to_lowercase(), v.chars().count());
+    // (A long key may hold slashes like a path.)
+    let opens = (n >= 32 && v != low) || logs_in(v) || field == "pass" || keyword(field).is_some();
+    let place = |s: &&str| shaped(s, &low);
+    let places = ["address", "host", "version", "date"];
+    !opens && (places.iter().any(place) || (n < 16 && !strong(v)))
 }
 
 /// Whether `v` can be what the words say it is.
@@ -1186,7 +1240,8 @@ fn more(text: &str, ws: &[Word], first: &Hit, many: bool) -> Vec<Hit> {
 fn addressed(text: &str, ws: &[Word]) -> Vec<Hit> {
     let mut out = Vec::new();
     let mut at = 0;
-    for m in rules().shapes["url"].captures_iter(text) {
+    let url = logs_in(text).then(|| rules().shapes["url"].re());
+    for m in url.iter().flat_map(|re| re.captures_iter(text)) {
         let part = |i: usize| m.get(i).expect("a part of the address");
         let (scheme, user, value, host) = (part(1), part(2), part(3), part(4));
         while ws.get(at + 1).is_some_and(|w| w.start <= value.start()) {
@@ -1420,6 +1475,38 @@ pub fn find_typed(text: &str) -> Vec<Typed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::samples::matching;
+
+    /// Looking for signs first changes no answer: they are in everything the
+    /// pattern itself would take.
+    #[test]
+    fn no_pattern_takes_what_has_none_of_its_signs() {
+        let all = |shape: &str, signs: fn(&str) -> bool| {
+            for text in matching(&rules().shapes[shape].pattern, 4000) {
+                assert!(signs(&text), "{shape}: {text:?}");
+            }
+        };
+        all("lead", leads);
+        all("codeline", coded);
+        all("url", logs_in);
+    }
+
+    /// Making a pattern costs more than the rest of a short message's way.
+    #[test]
+    fn a_plain_message_needs_no_pattern() {
+        for shape in rules().shapes.values() {
+            shape.re();
+        }
+        for text in [
+            "hi",
+            "Look at the last three pictures, please. Which one is the sharpest?",
+            "Die Seite lädt langsam: woran liegt das\nund was hilft?",
+        ] {
+            ASKED.set(0);
+            assert_eq!(find_typed(text), []);
+            assert!(ASKED.get() <= text.matches(':').count(), "{text}");
+        }
+    }
 
     /// The sentences both the server and the apps are tested with.
     fn sentences() -> serde_json::Value {

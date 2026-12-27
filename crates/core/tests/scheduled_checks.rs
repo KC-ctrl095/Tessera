@@ -2,7 +2,7 @@
 mod common;
 use common::*;
 use serde_json::json;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tessera_core::{Engine, EngineOptions, config::Paths};
 use tessera_proto::*;
 
@@ -550,6 +550,58 @@ async fn the_51st_and_60th_runs_keep_all_chats_until_explicit_cleanup() {
 }
 
 #[tokio::test]
+async fn a_renamed_task_and_the_chat_of_its_last_run_have_one_name() {
+    let go = Arc::new(tokio::sync::Notify::new());
+    let text = |t: &str| Reply::Text(t.into());
+    let replies = vec![
+        text("One."),
+        Reply::Gate("Two.".into(), go.clone()),
+        text("Three."),
+    ];
+    let h = harness(replies, 20_000).await;
+    let save = async |job: Job| -> Job {
+        let saved = h.engine.handle(Request::SaveJob { job }, None).await;
+        serde_json::from_value(saved.unwrap()).unwrap()
+    };
+    let run = async |job: &Job| -> String {
+        let run = Request::RunJob { id: job.id.clone() };
+        let info = h.engine.handle(run, None).await.unwrap();
+        serde_json::from_value::<SessionInfo>(info).unwrap().id
+    };
+    let title = |id: &str| h.engine.store().get_session(id).unwrap().unwrap().0.title;
+    let mut job = save(Job {
+        name: "Price labels".into(),
+        prompt: "Which are missing?".into(),
+        schedule: "@daily".into(),
+        cwd: h.work.display().to_string(),
+        ..Default::default()
+    })
+    .await;
+    let first = run(&job).await;
+    h.settle(&first).await;
+    // Renamed while it runs.
+    let second = run(&job).await;
+    job.name = "Shelf labels".into();
+    job = save(job).await;
+    assert_eq!(title(&second), "Shelf labels");
+    go.notify_one();
+    h.settle(&second).await;
+    assert_eq!(
+        (title(&first), title(&second)),
+        ("Price labels".into(), "Shelf labels".into())
+    );
+    // A name the user gave the chat stays.
+    let third = run(&job).await;
+    h.settle(&third).await;
+    let own = json!({"method": "update_session", "params": {"session_id": third, "title": "Labels for Monday"}});
+    let own = serde_json::from_value(own).unwrap();
+    h.engine.handle(own, None).await.unwrap();
+    job.name = "Labels".into();
+    save(job).await;
+    assert_eq!(title(&third), "Labels for Monday");
+}
+
+#[tokio::test]
 async fn new_duties_inherit_the_bot_and_new_standalone_tasks_prefer_small() {
     let mut h = harness(vec![], 20_000).await;
     let file = h.dir.path().join("config.toml");
@@ -672,6 +724,7 @@ async fn file_timer_and_stop_across_restart() {
             20_000,
         )
         .await;
+        h = serving(h).await;
         let session = h.session().await;
         h.send(&session.id, "Wake test").await;
         h.settle(&session.id).await;
@@ -691,9 +744,8 @@ async fn file_timer_and_stop_across_restart() {
                 .await
                 .unwrap();
         }
-        h.engine = Engine::open(Paths::at(h.dir.path()), EngineOptions { scheduler: true })
-            .await
-            .unwrap();
+        h.engine.shutdown().await;
+        h = serving(h).await;
         if when == "file" {
             std::fs::write(h.work.join("marker"), "fixture").unwrap();
         }
@@ -891,16 +943,322 @@ async fn wake_reports_use_the_output_scrub_even_when_patterns_are_off() {
         "[security]\nredact_patterns = false",
     )
     .await;
+    h = serving(h).await;
     let session = h.session().await;
     h.send(&session.id, "Watch the marker file.").await;
     h.settle(&session.id).await;
     std::fs::write(h.work.join(path), "done").unwrap();
-    h.engine = Engine::open(Paths::at(h.dir.path()), EngineOptions { scheduler: true })
-        .await
-        .unwrap();
+    h.engine.shutdown().await;
+    h = serving(h).await;
     wait_calls(&h, 3).await;
     h.settle(&session.id).await;
     assert!(h.entries(&session.id).await.iter().any(|e| matches!(&e.body, EntryBody::User { author: Some(a), content } if a == "job-wake" && plain_text(content).ends_with("token = [REDACTED]"))));
+}
+
+/// What the harness asked the model at the end of a turn.
+fn asked(h: &Harness) -> Vec<String> {
+    let last = |r: &serde_json::Value| {
+        let last = r["messages"].as_array()?.last()?;
+        let text = last["content"].as_str().map(str::to_owned);
+        let text =
+            text.or_else(|| Some(last["content"].as_array()?.last()?["text"].as_str()?.into()));
+        text.filter(|t| t.contains("[Completion check]"))
+    };
+    h.mock.agent_requests().iter().filter_map(last).collect()
+}
+
+fn wake(args: serde_json::Value) -> Reply {
+    let mut call = json!({"action": "wake"});
+    call.as_object_mut()
+        .unwrap()
+        .extend(args.as_object().unwrap().clone());
+    Reply::Tools(vec![("job".into(), call)])
+}
+
+fn text(t: &str) -> Reply {
+    Reply::Text(t.into())
+}
+
+/// The same with an engine that serves: only there somebody wakes a chat.
+async fn serving(mut h: Harness) -> Harness {
+    h.engine = Engine::open(Paths::at(h.dir.path()), EngineOptions { scheduler: true })
+        .await
+        .unwrap();
+    h
+}
+
+/// What the list of notifications says is finished.
+async fn finished(h: &Harness) -> Vec<UserNotification> {
+    let all = h.engine.handle(Request::ListNotificationInbox, None).await;
+    let mut all: Vec<UserNotification> = serde_json::from_value(all.unwrap()).unwrap();
+    all.retain(|n| n.kind == "finished");
+    all
+}
+
+/// An answer that says "I'll look again in an hour" ends in a chat that does, and says so for as long as it waits.
+#[tokio::test]
+async fn a_chat_that_says_it_goes_on_by_itself_does() {
+    let answer = "The training runs, loss 1.4. I'll look again in an hour.";
+    let h = harness(
+        vec![
+            text(answer),
+            wake(json!({"when": "after", "timeout": 3600, "for": "The training."})),
+            text("✓"),
+        ],
+        20_000,
+    )
+    .await;
+    let h = serving(h).await;
+    let id = h.session().await.id;
+    h.send(&id, "Train it.").await;
+    h.settle(&id).await;
+    let asks = asked(&h);
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    assert!(asks[0].contains("nothing brings you back"), "{asks:?}");
+    let now = h.info(&id).await.now;
+    assert_eq!(now.waits, "Waiting for the training");
+    let hour = tessera_core::util::now_ms() + 3_600_000;
+    assert!(now.until.unwrap().abs_diff(hour) < 60_000, "{now:?}");
+    // The person sees the answer, not what was asked behind it.
+    let entries = h.entries(&id).await;
+    assert_eq!(turn_answer(&entries).as_deref(), Some(answer));
+    let shown = serde_json::to_string(&entries).unwrap();
+    assert!(
+        !shown.contains("[Completion check]") && !shown.contains('✓'),
+        "{shown}"
+    );
+    // It is set: nothing to ask after the next answer.
+    h.mock
+        .push(text("Loss 1.3 now. I'll look again when the hour is over."));
+    h.send(&id, "And now?").await;
+    h.settle(&id).await;
+    assert_eq!(asked(&h).len(), 1);
+}
+
+/// Asked once in a turn, and not where nothing was said or a schedule does it.
+#[tokio::test]
+async fn nothing_is_asked_where_nothing_was_promised() {
+    let later = "I'll look again tomorrow at 9:00.";
+    let h = harness(
+        vec![
+            text("Done. All 12 tests pass."),
+            text("Tell me when it's over and I'll go on."),
+            text(later),
+            text("✓"),
+        ],
+        20_000,
+    )
+    .await;
+    let h = serving(h).await;
+    let id = h.session().await.id;
+    for (message, asks, calls) in [("One", 0, 1), ("Two", 0, 2), ("Three", 1, 4)] {
+        h.send(&id, message).await;
+        h.settle(&id).await;
+        assert_eq!(
+            (asked(&h).len(), h.mock.agent_requests().len()),
+            (asks, calls),
+            "{message}"
+        );
+    }
+    assert_eq!(h.info(&id).await.now.waits, "");
+    // A reminder at a time is set in this turn: that is what the answer speaks of.
+    let at = tessera_core::util::now_ms() + 86_400_000;
+    let remind = json!({"title": "Look at the training", "body": "It should be over.", "at": at.to_string()});
+    h.mock.push(Reply::Tools(vec![("notify".into(), remind)]));
+    h.mock.push(text(later));
+    h.send(&id, "Four").await;
+    h.settle(&id).await;
+    assert_eq!(asked(&h).len(), 1);
+}
+
+/// A terminal's own engine is gone with the terminal: nobody would wake the chat, so nothing says that it goes on.
+#[tokio::test]
+async fn without_a_server_no_chat_says_that_it_goes_on() {
+    let h = harness(
+        vec![
+            Reply::Tools(vec![(
+                "bash".into(),
+                json!({"command": "until [ -e go ]; do sleep 0.05; done", "background": true}),
+            )]),
+            wake(json!({"when": "exit"})),
+            text("It trains. I'll keep you posted."),
+        ],
+        20_000,
+    )
+    .await;
+    let id = h.session().await.id;
+    h.send(&id, "Train it.").await;
+    h.settle(&id).await;
+    assert_eq!((asked(&h).len(), h.mock.agent_requests().len()), (0, 3));
+    let results = tool_results(&h.entries(&id).await);
+    assert!(!results[0].2.contains("go on by yourself"), "{results:?}");
+    assert!(
+        results[1].1 && results[1].2.contains("Use `wait`"),
+        "{results:?}"
+    );
+    assert_eq!(h.info(&id).await.now.waits, "");
+    std::fs::write(h.work.join("go"), "").unwrap();
+}
+
+/// Work that a command let go of (`nohup train &`): nobody here hears of its end, so its agent is asked once how the
+/// chat goes on, and told how to follow it.
+#[tokio::test]
+async fn an_agent_is_asked_about_work_it_let_go_of() {
+    let run = |command: &str, background: bool| {
+        let args = json!({"command": command, "background": background});
+        Reply::Tools(vec![("bash".into(), args)])
+    };
+    let h = harness(
+        vec![
+            run(
+                "nohup sleep 3052 > /dev/null 2>&1 & echo $!; kill $! && nohup true &",
+                false,
+            ),
+            text("Stage 1 trains now."),
+            run("until [ -e go ]; do sleep 0.05; done; echo loss 0.9", true),
+            wake(json!({"when": "exit", "for": "the training"})),
+            text("✓"),
+            text("Loss 0.9: stage 2 comes next."),
+            text("Stage 2 is planned."),
+        ],
+        20_000,
+    )
+    .await;
+    let h = serving(h).await;
+    let id = h.session().await.id;
+    h.send(&id, "Train it.").await;
+    h.settle(&id).await;
+    let asks = asked(&h);
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    let why = "nohup true &` started work that runs on by itself, and nothing brings you back";
+    let how = r#"`bash` {"background":true,"command":"while kill -0 PID"#;
+    assert!(asks[0].contains(why) && asks[0].contains(how), "{asks:?}");
+    let now = h.info(&id).await.now;
+    assert_eq!(
+        (&*now.waits, now.done.is_none()),
+        ("Waiting for the training", true)
+    );
+    std::fs::write(h.work.join("go"), "").unwrap();
+    wait_calls(&h, 6).await;
+    h.settle(&id).await;
+    assert!(h.info(&id).await.now.done.is_some());
+    h.send(&id, "And now?").await;
+    h.settle(&id).await;
+    assert_eq!(asked(&h).len(), 1, "once, not in every turn");
+}
+
+/// A command that goes on after the turn: its agent says whether the chat waits for its end. Then the chat says so,
+/// goes on as soon as it is there, and only then it is finished.
+#[tokio::test]
+async fn a_chat_goes_on_when_the_command_it_waits_for_ends() {
+    // (Once also as work that took long enough for a word of its own.)
+    for (by_a_bot, agent) in [(false, "notify_after_minutes = 0.0000001"), (true, "")] {
+        let command = json!({
+            "command": "until [ -e go ]; do sleep 0.05; done; echo loss 0.9",
+            "description": "Train stage 1",
+            "background": true,
+        });
+        let mut h = harness_agent(
+            vec![
+                Reply::Tools(vec![("bash".into(), command)]),
+                text("Stage 1 trains now."),
+                // (Only one runs: that is the one.)
+                wake(json!({"when": "exit", "for": "the training"})),
+                text("✓"),
+                text("Loss 0.9: stage 2 comes next."),
+            ],
+            20_000,
+            agent,
+        )
+        .await;
+        h.engine = Engine::open(Paths::at(h.dir.path()), EngineOptions { scheduler: true })
+            .await
+            .unwrap();
+        let bot_id = if by_a_bot {
+            let bot = json!({
+                "id": "", "name": "Nova", "handle": "nova", "avatar": "", "color": "",
+                "role": "Trains models", "personality": "", "instructions": "",
+                "permission": "auto", "tools": "full",
+            });
+            let bot = Request::SaveBot {
+                bot: serde_json::from_value(bot).unwrap(),
+            };
+            let bot = h.engine.handle(bot, None).await.unwrap();
+            Some(serde_json::from_value::<Bot>(bot).unwrap().id)
+        } else {
+            None
+        };
+        let request = Request::CreateSession {
+            cwd: Some(h.work.display().to_string()),
+            model: None,
+            title: None,
+            bot_id,
+            private: false,
+            lean: false,
+        };
+        let info = h.engine.handle(request, None).await.unwrap();
+        let id = serde_json::from_value::<SessionInfo>(info).unwrap().id;
+        h.send(&id, "Train it.").await;
+        h.settle(&id).await;
+        let results = tool_results(&h.entries(&id).await);
+        let how = r#"To go on by yourself when it ends, send `job` {"action":"wake","when":"exit","id":"job-"#;
+        assert!(results[0].2.contains(how), "{results:?}");
+        let asks = asked(&h);
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert!(
+            asks[0].contains("(Train stage 1) still runs, and nothing brings you back"),
+            "{asks:?}"
+        );
+        let now = h.info(&id).await.now;
+        assert_eq!((&*now.waits, now.until), ("Waiting for the training", None));
+        assert!(now.done.is_none() && finished(&h).await.is_empty());
+        std::fs::write(h.work.join("go"), "").unwrap();
+        wait_calls(&h, 5).await;
+        h.settle(&id).await;
+        let entries = h.entries(&id).await;
+        let woke = entries.iter().find_map(|e| match &e.body {
+            EntryBody::User {
+                author: Some(a),
+                content,
+            } if a == "job-wake" => Some(plain_text(content)),
+            _ => None,
+        });
+        assert!(
+            woke.is_some_and(|t| t.contains("exited with 0")),
+            "{by_a_bot}"
+        );
+        assert_eq!(
+            turn_answer(&entries).as_deref(),
+            Some("Loss 0.9: stage 2 comes next.")
+        );
+        // Nothing runs any more, and nothing is asked again.
+        let now = h.info(&id).await.now;
+        assert_eq!((&*now.waits, asked(&h).len()), ("", 1));
+        let over = finished(&h).await;
+        assert!(now.done.is_some() && over.len() == 1, "{over:?}");
+        assert!(over[0].body.ends_with("stage 2 comes next."), "{over:?}");
+    }
+}
+
+/// A chat that waits isn't asked what is still open in its plan; when it no longer waits it is.
+#[tokio::test]
+async fn the_open_plan_of_a_chat_that_waits() {
+    let plan = json!({"plan": [{"text": "Train stage 1", "status": "in_progress"}]});
+    let h = harness(
+        vec![
+            Reply::Tools(vec![("task".into(), plan)]),
+            wake(json!({"when": "after", "timeout": 3600})),
+            text("It trains."),
+        ],
+        20_000,
+    )
+    .await;
+    let h = serving(h).await;
+    let id = h.session().await.id;
+    h.send(&id, "Train it.").await;
+    h.settle(&id).await;
+    assert_eq!((asked(&h).len(), h.mock.agent_requests().len()), (0, 3));
+    assert_eq!(h.info(&id).await.now.waits, "Waiting");
 }
 
 /// What an editor says of a time that isn't saved yet is what saving it gives.

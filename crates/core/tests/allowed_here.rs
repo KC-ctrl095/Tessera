@@ -262,6 +262,42 @@ async fn one_exact_thing_is_listed_by_what_the_card_showed() {
     assert_eq!(info.allowed[0].covers, "exactly this and nothing else");
 }
 
+/// One schedule the person said yes to is listed by when it comes and what it
+/// is, not as "create".
+#[tokio::test]
+async fn a_schedule_is_listed_by_when_it_comes_and_its_name() {
+    let h = ready().await;
+    let s = h.session().await;
+    mode(&h.engine, &s.id, PermissionMode::Ask).await;
+    let mut rx = h.engine.subscribe();
+    let frost = json!({"action": "create", "name": "Frost check", "schedule": "0 18 * * *", "prompt": "Look at the forecast."});
+    let (tool, done) = ("schedule".to_string(), Reply::Text("Done.".into()));
+    h.mock.push(Reply::Tools(vec![(tool, frost)]));
+    h.mock.push(done);
+    h.send(&s.id, "Remind me of the frost every day").await;
+    let asked = card(&mut rx).await;
+    answer(&h, &s.id, &asked, ApprovalDecision::AllowSession).await;
+    h.settle(&s.id).await;
+    let listed = async |h: &Harness| -> Vec<String> {
+        let allowed = h.info(&s.id).await.allowed;
+        allowed.into_iter().map(|a| a.words).collect()
+    };
+    assert_eq!(listed(&h).await, ["0 18 * * * · Frost check"]);
+
+    // One that is there has its own name: what the agent calls it isn't said.
+    let jobs: Vec<Job> = call(&h.engine, Request::ListJobs).await;
+    let gone = json!({"action": "delete", "id": jobs[0].id, "name": "Another one"});
+    h.mock.push(Reply::Tools(vec![("schedule".into(), gone)]));
+    h.mock.push(Reply::Text("Done.".into()));
+    h.send(&s.id, "I don't need it any more").await;
+    let asked = card(&mut rx).await;
+    answer(&h, &s.id, &asked, ApprovalDecision::AllowSession).await;
+    h.settle(&s.id).await;
+    let words = listed(&h).await;
+    assert!(words.contains(&"delete a schedule".into()), "{words:?}");
+    assert_eq!(words.len(), 2, "{words:?}");
+}
+
 /// In a channel each bot has its own; a stricter mode for one bot ends only
 /// its own, in a chat nobody has open as well.
 #[tokio::test]

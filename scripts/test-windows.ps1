@@ -3,7 +3,7 @@
 # that is thrown away afterwards: it makes an account, installs a service and changes settings of the computer.
 #
 #   scripts\test-windows.ps1 -Zip tessera-windows-x86_64.zip -Setup tessera-desktop-windows-x86_64-setup.exe
-#       [-Before setup-of-0.2.0.exe]  [-Next setup-of-a-higher-version.exe -NextVersion 0.3.1]
+#       [-Before setup-of-the-version-before.exe]  [-Next setup-of-a-higher-version.exe -NextVersion 0.3.1]
 #       [-Out windows-test]  [-Parts program,setup]  [-Minutes 85]
 #
 # One part is left out unless -Parts names it: speech, which fetches 560 MB of speech programs from their own sites.
@@ -220,7 +220,7 @@ function Test-Version([string]$Version, [string]$When) {
 
 $Steps = [ordered]@{}
 
-# Somebody who has an earlier version, from before updates, opens this setup.
+# Somebody who has an earlier version opens this setup by hand.
 $Steps.before = {
     $facts = Get-Fact
     $r = Invoke-Program (Join-Path $Files 'before.exe') @('/S') 420

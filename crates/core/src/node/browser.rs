@@ -290,7 +290,7 @@ impl Filter {
                     let sources: crate::browser::agent_upload::Sources =
                         serde_json::from_value(params["sources"].clone())
                             .map_err(|_| refuse("the upload sources are invalid".into()))?;
-                    sources.validate(&[]).map_err(refuse)?;
+                    sources.validate(&Default::default()).map_err(refuse)?;
                     if !many && sources.files.len() > 1 {
                         return Err(refuse("this page accepts one file".into()));
                     }
@@ -1607,7 +1607,7 @@ impl NodeBrowser {
                                             }
                                             check(&resolved)?;
                                         }
-                                        sources.validate(&[])?;
+                                        sources.validate(&Default::default())?;
                                         let paths = r.uploads.stage_agent(&sources.files)?;
                                         let msg = json!({"id":id,"sessionId":session,"method":"DOM.setFileInputFiles","params":{"backendNodeId":node,"files":paths}});
                                         r.tx.send(msg.to_string().into_bytes()).map_err(|_| "The browser closed.")?;

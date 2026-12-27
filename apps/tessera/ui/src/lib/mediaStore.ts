@@ -4,12 +4,19 @@
 // already here is never asked for again. Given back when nobody looks at it.
 import { createEffect, createRoot, on } from "solid-js";
 import type { FileChunk } from "../proto/FileChunk";
-import { call, state } from "./store";
+import { call, onServerReset, onSessionRemoved, state } from "./store";
 import { base64Blob } from "./util";
 
 /** Small enough that a slow phone sees it move, big enough for a fast line. */
 export const PIECE = 512 << 10;
+/** For each piece of a message's picture (proto `PictureRef`) the server reads its message: as few as it allows. */
+const pieceOf = (id: string) => (id.startsWith("sent:") ? 2 * PIECE : PIECE);
 const IN_FLIGHT = 4;
+/** A piece that takes longer: a slow line. What is on its way can't be taken back, and what is looked at next waits
+ *  behind it: then they come one at a time, and one beside it for what somebody pressed. */
+const LONG_MS = 1000;
+/** (A smaller one that comes soon says nothing about the line.) */
+const TELLS = 100 << 10;
 /** What stays for a while after the last one looked away, and what stays longer. */
 const KEEP_MS = 60_000;
 const KEEP_MOST = 256 << 20;
@@ -24,6 +31,8 @@ export interface Ask {
   /** Bigger than this: null instead of its bytes. */
   max: number;
   progress?: (p: Progress) => void;
+  /** How far it is from what is looked at now: the nearest comes first. */
+  off?: () => number;
   /** Throws when the answer isn't wanted any more. With it, a lost connection is an error, not a wait. */
   check?: () => void;
 }
@@ -45,6 +54,9 @@ interface Held {
 
 const files = new Map<string, Held>();
 let flying = 0;
+let atOnce = 2;
+/** When the last piece came: the next one had the line to itself since then. */
+let came = 0;
 let clock = 0;
 let server: string | null = null;
 const online = () => state.conn.state === "connected";
@@ -53,6 +65,9 @@ let following = false;
 function follow() {
   if (following) return;
   following = true;
+  // A chat's pictures go with it (a private one's are nowhere else), all of them when somebody signs out.
+  onSessionRemoved((id) => drop(`sent:${id}:`));
+  onServerReset(() => drop(""));
   createRoot(() => createEffect(on(() => [state.conn.state, state.conn.serverId] as const, ([, id]) => {
     // Another server's files have nothing to do with these.
     if (id && server && id !== server) {
@@ -68,18 +83,32 @@ function follow() {
   })));
 }
 
+/** Forget those whose id begins like this; whoever still waits for one hears that it doesn't come. */
+function drop(of: string) {
+  for (const h of [...files.values()]) if (h.id.startsWith(of)) {
+    files.delete(h.id);
+    for (const u of [...h.users]) u.fail(new Error("cancelled"));
+  }
+}
+
 const tell = (h: Held) => {
   for (const u of h.users) u.progress?.({ have: h.have, size: h.size, waiting: !online() });
 };
-const pieces = (size: number) => Math.max(1, Math.ceil(size / PIECE));
+const pieces = (id: string, size: number) => Math.max(1, Math.ceil(size / pieceOf(id)));
 const rank = (h: Held) => Math.max(0, ...[...h.users].map((u) => u.rank));
 const since = (h: Held) => Math.min(...[...h.users].map((u) => u.since));
+const off = (h: Held) => Math.min(...[...h.users].map((u) => u.off?.() ?? 0));
 
-/** The next piece somebody waits for: what was pressed first, then the oldest wish. */
+/** The next of its pieces to ask for (-1: none). */
+const piece = (h: Held) => h.parts.findIndex((p, i) => !p && !h.flying.has(i));
+
+/** The next piece somebody waits for: what was pressed first, then what is nearest, then the oldest wish. */
 function next(): [Held, number] | undefined {
-  const list = [...files.values()].filter((h) => h.users.size && !h.whole && !h.rest);
-  list.sort((a, b) => rank(b) - rank(a) || since(a) - since(b));
-  for (const h of list) for (let i = 0; i < h.parts.length; i++) if (!h.parts[i] && !h.flying.has(i)) return [h, i];
+  const [first] = [...files.values()]
+    .filter((h) => h.users.size && !h.whole && !h.rest && piece(h) >= 0)
+    .map((h) => ({ h, rank: rank(h), off: off(h), since: since(h) }))
+    .sort((a, b) => b.rank - a.rank || a.off - b.off || a.since - b.since);
+  if (first && flying < Math.max(atOnce, first.rank)) return [first.h, piece(first.h)];
 }
 
 function pump() {
@@ -93,14 +122,18 @@ function pump() {
 async function fetchPiece(h: Held, i: number) {
   flying++;
   h.flying.add(i);
-  const guard = [...h.users].find((u) => u.check);
+  const guard = [...h.users].find((u) => u.check), asked = performance.now();
   try {
-    const offset = i * PIECE;
-    const c = await call<FileChunk>({ method: "read_shared_file", params: { id: h.id, offset, len: PIECE } }, guard?.check);
+    const len = pieceOf(h.id), offset = i * len;
+    const c = await call<FileChunk>({ method: "read_shared_file", params: { id: h.id, offset, len } }, guard?.check);
+    const now = performance.now(), took = now - Math.max(asked, came);
+    came = now;
+    if (took > LONG_MS) atOnce = 1;
+    else if (c.data.length > TELLS) atOnce = IN_FLIGHT;
     if (c.size !== h.size) resize(h, c.size);
     if (h.parts[i] || h.whole) return;
     const blob = base64Blob(c.data, "application/octet-stream");
-    if (blob.size !== Math.min(PIECE, h.size - offset)) throw new Error("the file stopped arriving; try again");
+    if (blob.size !== Math.min(len, h.size - offset)) throw new Error("the file stopped arriving; try again");
     h.parts[i] = blob;
     h.have += blob.size;
     h.tries = 0;
@@ -123,7 +156,7 @@ async function fetchPiece(h: Held, i: number) {
 /** The server says another size than the list did (or the list didn't know). */
 function resize(h: Held, size: number) {
   h.size = size;
-  h.parts = Array.from({ length: pieces(size) });
+  h.parts = Array.from({ length: pieces(h.id, size) });
   h.have = 0;
   for (const u of [...h.users]) if (size > u.max) u.done(null);
 }
@@ -144,7 +177,7 @@ function stumble(h: Held, e: unknown) {
 export function take(f: { id: string; size?: number }, ask: Ask): Take {
   follow();
   let h = files.get(f.id);
-  if (!h) files.set(f.id, (h = { id: f.id, size: f.size ?? 0, parts: Array.from({ length: pieces(f.size ?? 0) }), have: 0, flying: new Set(), users: new Set(), tries: 0, used: 0 }));
+  if (!h) files.set(f.id, (h = { id: f.id, size: f.size ?? 0, parts: Array.from({ length: pieces(f.id, f.size ?? 0) }), have: 0, flying: new Set(), users: new Set(), tries: 0, used: 0 }));
   const held = h;
   let user!: User;
   const blob = new Promise<Blob | null>((resolve, reject) => {
@@ -156,12 +189,15 @@ export function take(f: { id: string; size?: number }, ask: Ask): Take {
   else if (ask.check && !online()) user.fail(new Error("Not connected"));
   else {
     held.users.add(user);
-    queueMicrotask(() => held.users.has(user) && user.progress?.({ have: held.have, size: held.size, waiting: !online() }));
-    pump();
+    // (Of several that are asked for in one go the nearest is the first.)
+    queueMicrotask(() => {
+      if (held.users.has(user)) user.progress?.({ have: held.have, size: held.size, waiting: !online() });
+      pump();
+    });
   }
   return {
     blob,
-    urge: () => { user.rank = 2; },
+    urge: () => { user.rank = 2; pump(); },
     stop: () => { if (held.users.has(user)) user.fail(new Error("cancelled")); },
   };
 }

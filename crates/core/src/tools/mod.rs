@@ -22,9 +22,13 @@ pub mod note;
 pub mod notify;
 pub(crate) mod parts;
 pub mod patch;
+#[cfg(all(test, target_os = "linux"))]
+mod paths_tests;
 pub mod policy;
 pub mod quick;
 pub mod redaction;
+#[cfg(test)]
+pub(crate) mod samples;
 pub mod search;
 pub mod secrets;
 pub mod settings;
@@ -33,13 +37,14 @@ pub mod typed;
 pub mod web;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use futures::future::BoxFuture;
 use serde_json::Value;
 use tessera_proto::{ContentPart, PermissionMode, TaskLedger};
 use tokio_util::sync::CancellationToken;
 
+use self::redaction::Known;
 use crate::llm::ToolSpec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -737,7 +742,9 @@ pub trait ToolHost: Send + Sync {
         false
     }
     fn ledger(&self, session_id: &str) -> Option<TaskLedger>;
-    fn set_ledger(&self, session_id: &str, ledger: TaskLedger) -> anyhow::Result<()>;
+    /// `call_id`: the agent's call that changed it.
+    fn set_ledger(&self, session_id: &str, call_id: &str, ledger: TaskLedger)
+    -> anyhow::Result<()>;
     fn run_subagents(
         &self,
         parent: &str,
@@ -879,6 +886,10 @@ pub trait ToolHost: Send + Sync {
     ) -> Result<(), String> {
         Err("Background wakes are not available here.".into())
     }
+    /// Whether this chat may go on by itself (`arm_job_wake`).
+    fn may_wake(&self, _session: &str) -> bool {
+        false
+    }
     fn delete_job(&self, session: &str, id: &str) -> anyhow::Result<bool>;
     /// From a scheduled job's run: its goal is met, end its schedule.
     fn end_job_schedule(&self, _session_id: &str, _reason: &str) -> Result<String, String> {
@@ -891,7 +902,7 @@ pub trait ToolHost: Send + Sync {
     /// Headers for the search backend (credentials; never shown to models).
     fn search_headers(&self) -> Vec<(String, String)>;
     fn http(&self) -> reqwest::Client;
-    fn secrets(&self) -> Vec<String>;
+    fn secrets(&self) -> Known;
     fn redact_patterns(&self) -> bool;
     /// The stored secrets `command` names that the agent of `session_id` may
     /// use at `place` (who can use each and where are checked here, for
@@ -954,6 +965,14 @@ pub trait ToolHost: Send + Sync {
         false
     }
     fn sandbox(&self) -> Option<(crate::sandbox::Spec, bool)>;
+    /// Whether there is one, without looking up everything it holds.
+    fn sandboxed(&self) -> bool {
+        self.sandbox().is_some()
+    }
+    /// Its `programs`, without the rest: those Tessera starts by itself.
+    fn kept_programs(&self) -> Option<Vec<PathBuf>> {
+        self.sandbox().map(|(spec, _)| spec.programs)
+    }
     /// The same for the commands of one chat (and its subagents): only its
     /// own attached files, and its own process namespace where commands
     /// share one.
@@ -964,6 +983,10 @@ pub trait ToolHost: Send + Sync {
     fn other_chats_upload(&self, _session_id: &str, _path: &Path) -> bool {
         false
     }
+    /// Where the files attached to chats are.
+    fn uploads_dir(&self) -> PathBuf;
+    /// The same question as `other_chats_upload` with both places resolved.
+    fn in_others_upload(&self, session_id: &str, uploads: &Path, path: &Path) -> bool;
     fn bash_timeout(&self) -> u64;
     /// Explicit user-selected environment names, never values.
     fn pass_env(&self) -> Vec<String> {
@@ -1223,11 +1246,12 @@ pub struct BotMove {
 pub fn lsp_env(ctx: &ToolCtx) -> Option<(Arc<crate::lsp::LspManager>, crate::lsp::SessionEnv)> {
     let lsp = ctx.host.lsp()?;
     let may_start = lsp.may_start(ctx.host.permission(&ctx.session_id));
+    let host = ctx.host.clone();
     let env = crate::lsp::SessionEnv {
         session: ctx.session_id.clone(),
         cwd: ctx.cwd.clone(),
         turn: ctx.host.turn(&ctx.session_id),
-        sandbox: ctx.host.sandbox(),
+        sandbox: Arc::new(move || host.sandbox()),
         may_start,
     };
     Some((lsp, env))
@@ -1357,7 +1381,38 @@ pub trait Tool: Send + Sync {
 }
 
 pub struct Registry {
-    tools: Vec<Arc<dyn Tool>>,
+    tools: Vec<Arc<Registered>>,
+}
+
+/// A tool with what a model is told of it: the same for as long as it is
+/// there, so it is written down once.
+pub struct Registered {
+    tool: Arc<dyn Tool>,
+    spec: OnceLock<ToolSpec>,
+}
+
+impl From<Arc<dyn Tool>> for Registered {
+    fn from(tool: Arc<dyn Tool>) -> Self {
+        let spec = OnceLock::new();
+        Self { tool, spec }
+    }
+}
+
+impl std::ops::Deref for Registered {
+    type Target = dyn Tool;
+    fn deref(&self) -> &Self::Target {
+        &*self.tool
+    }
+}
+
+impl Registered {
+    pub fn spec(&self) -> &ToolSpec {
+        self.spec.get_or_init(|| ToolSpec {
+            name: self.tool.name().to_string(),
+            description: self.tool.description(),
+            parameters: self.tool.schema().into(),
+        })
+    }
 }
 
 impl Registry {
@@ -1398,27 +1453,26 @@ impl Registry {
             // directory (see `Inner::tool_specs`).
             Arc::new(lsp::Lsp),
         ];
-        Self { tools }
+        Self {
+            tools: (tools.into_iter()).map(|t| Arc::new(t.into())).collect(),
+        }
     }
 
     pub fn add(&mut self, tool: Arc<dyn Tool>) {
         self.tools.retain(|t| t.name() != tool.name());
-        self.tools.push(tool);
+        self.tools.push(Arc::new(tool.into()));
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.tools.iter().find(|t| t.name() == name).cloned()
+        let mut tools = self.tools.iter().map(|t| &t.tool);
+        tools.find(|t| t.name() == name).cloned()
     }
 
     /// Tools offered to the model for a session. The set is fixed for the
     /// session's lifetime so provider prompt caches stay valid.
     pub fn specs(&self, mode: PermissionMode, depth: u8, memory: bool) -> Vec<ToolSpec> {
         self.available(mode, depth, memory)
-            .map(|t| ToolSpec {
-                name: t.name().to_string(),
-                description: t.description(),
-                parameters: t.schema(),
-            })
+            .map(|t| t.spec().clone())
             .collect()
     }
 
@@ -1427,7 +1481,7 @@ impl Registry {
         mode: PermissionMode,
         depth: u8,
         memory: bool,
-    ) -> impl Iterator<Item = &Arc<dyn Tool>> {
+    ) -> impl Iterator<Item = &Arc<Registered>> {
         self.tools.iter().filter(move |t| {
             if mode == PermissionMode::ReadOnly
                 && matches!(t.kind(), ToolKind::Write | ToolKind::Exec)
@@ -1493,7 +1547,7 @@ pub fn opt_bool(args: &Value, key: &str) -> Option<bool> {
 
 /// Tessera's own credential and settings locations, with the exceptions
 /// inside them that tools may still use (e.g. the skills directory).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Protected {
     pub roots: Vec<PathBuf>,
     pub except: Vec<PathBuf>,
@@ -1518,8 +1572,25 @@ impl Protected {
         self.covers_on(path, cfg!(windows))
     }
 
+    /// [`canonical`](Self::canonical)`().covers(path)`, for a path that is
+    /// resolved itself: the exceptions are only looked up when they matter.
+    pub fn covers_resolved(&self, path: &Path) -> bool {
+        self.covers_with(path, cfg!(windows), |p| canonical(p).into())
+    }
+
     fn covers_on(&self, path: &Path, windows: bool) -> bool {
+        self.covers_with(path, windows, |p| p.into())
+    }
+
+    fn covers_with(
+        &self,
+        path: &Path,
+        windows: bool,
+        place: impl for<'a> Fn(&'a Path) -> std::borrow::Cow<'a, Path>,
+    ) -> bool {
         let under = |root: &Path, fold_case| {
+            #[cfg(test)]
+            crate::platform::counted::note("compared with what is protected", path);
             if windows {
                 let norm = |p: &Path| {
                     crate::platform::windows_policy_path(&p.to_string_lossy(), fold_case)
@@ -1531,12 +1602,49 @@ impl Protected {
         };
         // Protect all case spellings on Windows, but never widen exceptions:
         // Windows can opt a directory into case-sensitive names.
-        self.roots.iter().any(|r| under(r, true)) && !self.except.iter().any(|e| under(e, false))
+        self.roots.iter().any(|r| under(&place(r), true))
+            && !self.except.iter().any(|e| under(&place(e), false))
+    }
+
+    /// What of it can matter for `root` (resolved, like these) and what is in
+    /// it. Usually nothing: then a walk compares no entry with it.
+    pub fn within(mut self, root: &Path) -> Self {
+        // (Windows has more than one spelling for a place.)
+        if !cfg!(windows) {
+            self.roots
+                .retain(|r| r.starts_with(root) || root.starts_with(r));
+        }
+        self
     }
 
     /// A directory walk should not enter `dir` (nothing allowed is inside).
     pub fn skips(&self, dir: &Path) -> bool {
         self.covers(dir) && !self.except.iter().any(|e| e.starts_with(dir))
+    }
+
+    /// Those of them that a link leads to (on another disk, say): the name
+    /// and the real place.
+    pub fn behind_links(&self) -> Vec<(PathBuf, PathBuf)> {
+        let both = self.roots.iter().map(|p| (p.clone(), canonical(p)));
+        let mut links: Vec<_> = both.filter(|(name, real)| name != real).collect();
+        links.dedup();
+        links
+    }
+
+    /// The same locations under their real names too, for what is compared
+    /// with them may say either: a resolved path, or a command as it is
+    /// written.
+    pub fn under_both_names(mut self, links: &[(PathBuf, PathBuf)]) -> Self {
+        for list in [&mut self.roots, &mut self.except] {
+            for (name, real) in links {
+                let inside = list.iter().filter_map(|p| p.strip_prefix(name).ok());
+                let more: Vec<PathBuf> = inside
+                    .map(|rest| real.components().chain(rest.components()).collect())
+                    .collect();
+                list.extend(more);
+            }
+        }
+        self
     }
 
     /// The same locations with symlinks resolved, to compare against
@@ -1759,7 +1867,7 @@ impl WriteAccess {
 
 /// Replace known secret values, and anything that looks like a credential,
 /// before tool output can reach a model.
-pub fn redact(text: &str, secrets: &[String]) -> String {
+pub fn redact(text: &str, secrets: &Known) -> String {
     scrub_patterns(&redact_known(text, secrets))
 }
 
@@ -1770,20 +1878,21 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
 /// parts of ordinary words or numbers ("anon" stays in "anonymous"). Longer
 /// values (keys, tokens, passwords and their encodings) are replaced
 /// wherever they appear, even glued to other text.
-pub fn redact_known(text: &str, secrets: &[String]) -> String {
+pub fn redact_known(text: &str, secrets: &Known) -> String {
     let mut out = text.to_string();
-    // Longest first, so a value that contains another is still caught whole.
-    let mut secrets: Vec<&String> = secrets.iter().filter(|s| !s.is_empty()).collect();
-    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    secrets.dedup();
-    for s in secrets {
-        if !out.contains(s.as_str()) {
+    if !secrets.any_in(text) {
+        return out;
+    }
+    for s in secrets.longest_first() {
+        #[cfg(test)]
+        redaction::PASSES.set(redaction::PASSES.get() + 1);
+        if !out.contains(s) {
             continue;
         }
         out = if s.chars().count() < WHOLE_TOKEN_BELOW {
             replace_whole_tokens(&out, s, "[REDACTED]").unwrap_or(out)
         } else {
-            out.replace(s.as_str(), "[REDACTED]")
+            out.replace(s, "[REDACTED]")
         };
     }
     out
@@ -1835,7 +1944,7 @@ pub fn scrub_authored(text: &str, source: bool) -> String {
     scrub(text, Some(source))
 }
 
-pub fn redact_authored(text: &str, secrets: &[String], source: bool) -> String {
+pub fn redact_authored(text: &str, secrets: &Known, source: bool) -> String {
     scrub_authored(&redact_known(text, secrets), source)
 }
 
@@ -1848,8 +1957,58 @@ fn exempt(v: &str) -> bool {
         || v.chars().all(|ch| ch.is_ascii_digit())
 }
 
+/// `text` with every match of `tokens` hidden, then every one of `jwt`.
+///
+/// Both ask whether a word ends at a place. In a text with a letter or sign
+/// beyond ASCII ("ü", "→") the search has only its slowest way to answer
+/// that, a thousand instructions a byte. So there they get to see only what
+/// could be a token, together with what stands before and after it.
+fn without_tokens<'a>(
+    text: &'a str,
+    tokens: &regex::Regex,
+    jwt: &regex::Regex,
+) -> std::borrow::Cow<'a, str> {
+    static SIGN: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(&secrets::token_signs()).unwrap());
+    let hide = |part: &str| {
+        #[cfg(test)]
+        redaction::LOOKED_AT.set(redaction::LOOKED_AT.get() + part.len());
+        let part = tokens.replace_all(part, "[REDACTED]");
+        jwt.replace_all(&part, "[REDACTED]").into_owned()
+    };
+    let mut sign = SIGN.find(text);
+    if sign.is_none() {
+        return text.into();
+    }
+    if text.is_ascii() {
+        return hide(text).into();
+    }
+    let ends = |c: char| !(c.is_ascii_alphanumeric() || "_-.:".contains(c));
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    while let Some(m) = sign {
+        let before = text[done..m.start()].rfind(ends).map_or(done, |i| done + i);
+        let start = before
+            + text[before..]
+                .chars()
+                .next()
+                .filter(|c| ends(*c))
+                .map_or(0, char::len_utf8);
+        let end = text[m.end()..]
+            .find(ends)
+            .map_or(text.len(), |i| m.end() + i);
+        let after = end + text[end..].chars().next().map_or(0, char::len_utf8);
+        let hidden = hide(&text[before..after]);
+        out.push_str(&text[done..start]);
+        out.push_str(&hidden[start - before..hidden.len() - (after - end)]);
+        done = end;
+        sign = SIGN.find_at(text, done);
+    }
+    out.push_str(&text[done..]);
+    out.into()
+}
+
 fn scrub(text: &str, authored: Option<bool>) -> String {
-    use std::sync::OnceLock;
     static RES: OnceLock<[regex::Regex; 4]> = OnceLock::new();
     let [private_key, tokens, jwt, assign] = RES.get_or_init(|| {
         [
@@ -1863,8 +2022,7 @@ fn scrub(text: &str, authored: Option<bool>) -> String {
         ]
     });
     let out = private_key.replace_all(text, "[REDACTED PRIVATE KEY]");
-    let out = tokens.replace_all(&out, "[REDACTED]");
-    let out = jwt.replace_all(&out, "[REDACTED]");
+    let out = without_tokens(&out, tokens, jwt);
     if let Some(source) = authored {
         return authored::assignments(&out, assign, source);
     }
@@ -1880,7 +2038,10 @@ fn scrub(text: &str, authored: Option<bool>) -> String {
 
 /// Paths that hold credentials of other programs: reading them needs approval.
 pub fn credential_file(p: &std::path::Path) -> bool {
-    credential_file_on(p, cfg!(windows), dirs::home_dir().as_deref())
+    // (Where the home folder is matters for one name.)
+    let home = cfg!(windows) || p.file_name().is_some_and(|n| n == ".npmrc");
+    let home = home.then(dirs::home_dir).flatten();
+    credential_file_on(p, cfg!(windows), home.as_deref())
 }
 
 fn credential_file_on(p: &Path, windows: bool, home: Option<&Path>) -> bool {
@@ -1941,12 +2102,18 @@ pub(crate) fn claude_state_path_on(path: &Path, windows: bool, home: Option<&Pat
         }
     };
     let path = normalize(path);
+    // Whether it is in the account folder of `home`; none if it isn't below that.
+    let account_of = |home: &Path| {
+        let below = path.strip_prefix(normalize(home)).ok()?;
+        let first = below.components().next()?.as_os_str();
+        Some(first.to_string_lossy().starts_with(".claude"))
+    };
     path.file_name().is_some_and(|n| n == ".credentials.json")
         || home.is_some_and(|home| {
-            path.strip_prefix(normalize(home)).is_ok_and(|p| {
-                p.components()
-                    .next()
-                    .is_some_and(|c| c.as_os_str().to_string_lossy().starts_with(".claude"))
+            // (The home folder can be a link. Looked up only where that matters.)
+            account_of(home).unwrap_or_else(|| {
+                path.to_string_lossy().contains(".claude")
+                    && account_of(&canonical(home)) == Some(true)
             })
         })
 }
@@ -1962,7 +2129,7 @@ pub fn path_risk(path: &std::path::Path, ctx: &ToolCtx) -> Risk {
         return Risk::Block { reason: "Refused: Claude Code owns its sign-in and account files; Tessera tools cannot access them.".into() };
     }
     let protected = ctx.host.protected_paths();
-    if protected.covers(path) || protected.canonical().covers(&canon) {
+    if protected.covers(path) || protected.covers_resolved(&canon) {
         return Risk::Block {
             reason: "Refused: that is Tessera's own credential, session and settings store. Use the `settings` tool for its settings.".into(),
         };
@@ -1995,10 +2162,42 @@ pub(crate) fn opened_path_risk(path: &Path, ctx: &ToolCtx) -> Risk {
 }
 
 fn risk_for_opened_location(path: &Path, protected: &Protected, other_upload: bool) -> Risk {
+    let covered = protected.covers(path) || protected.covers_resolved(path);
+    risk_of_place(path, covered, other_upload)
+}
+
+/// What decides in [`opened_path_risk`], as it is at this moment: looked up
+/// once for several opened files. Two that are equal say the same about every
+/// path.
+#[derive(PartialEq)]
+pub(crate) struct OpenedRules {
+    named: Protected,
+    resolved: Protected,
+    uploads: PathBuf,
+}
+
+impl OpenedRules {
+    pub fn now(ctx: &ToolCtx) -> Self {
+        let named = ctx.host.protected_paths();
+        Self {
+            resolved: named.canonical(),
+            named,
+            uploads: canonical(&ctx.host.uploads_dir()),
+        }
+    }
+
+    pub fn risk(&self, path: &Path, ctx: &ToolCtx) -> Risk {
+        let covered = self.named.covers(path) || self.resolved.covers(path);
+        let others = (ctx.host).in_others_upload(&ctx.session_id, &self.uploads, path);
+        risk_of_place(path, covered, others)
+    }
+}
+
+fn risk_of_place(path: &Path, covered: bool, other_upload: bool) -> Risk {
     if claude_state_path(path) {
         return Risk::Block { reason: "Refused: Claude Code owns its sign-in and account files; Tessera tools cannot access them.".into() };
     }
-    if protected.covers(path) || protected.canonical().covers(path) {
+    if covered {
         return Risk::Block { reason: "Refused: that is Tessera's own credential, session and settings store. Use the `settings` tool for its settings.".into() };
     }
     if other_upload {
@@ -2020,6 +2219,11 @@ fn risk_for_opened_location(path: &Path, protected: &Protected, other_upload: bo
 /// Canonical form of a path that may not exist yet (resolves the longest
 /// existing prefix, so symlinked parents can't dodge the checks).
 pub fn canonical(path: &Path) -> PathBuf {
+    // Nothing on the way to it, or to the first part that is missing, is a link.
+    #[cfg(target_os = "linux")]
+    if crate::platform::without_links(path).is_some() {
+        return path.to_path_buf();
+    }
     if let Ok(c) = crate::platform::canonicalize(path) {
         return c;
     }
@@ -2443,14 +2647,163 @@ Authorization = \"Bearer abcdef0123456789xyz\"
             assert!(out.contains(kept), "{kept} missing:\n{out}");
         }
         assert_eq!(
-            redact_known("a value-123456 b", &["value-123456".into()]),
+            redact_known("a value-123456 b", &vec!["value-123456".into()].into()),
             "a [REDACTED] b"
         );
     }
 
+    /// One of each kind of token, and what the patterns are asked with.
+    fn token_samples() -> Vec<String> {
+        let x = |n: usize| {
+            "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zZ"
+                .chars()
+                .cycle()
+                .take(n)
+                .collect::<String>()
+        };
+        let mut all: Vec<String> = [
+            "sk-ant-",
+            "sk-or-",
+            "sk-proj-",
+            "sk-svcacct-",
+            "sk-admin-",
+            "sk_live_",
+            "sk_test_",
+            "rk_live_",
+            "rk_test_",
+            "sk-",
+            "github_pat_",
+            "ghp_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
+            "glpat-",
+            "xoxa-",
+            "xoxb-",
+            "xoxp-",
+            "xoxr-",
+            "xoxs-",
+            "gsk_",
+            "hf_",
+            "r8_",
+            "xai-",
+            "pplx-",
+            "tsr_",
+        ]
+        .iter()
+        .map(|sign| format!("{sign}{}", x(44)))
+        .collect();
+        all.extend([
+            format!("AIza{}", x(35)),
+            format!("npm_{}", x(36)),
+            format!("123456789:AA{}", x(33)),
+            format!("AKIA{}", "ABCDEFGHIJKLMNOP"),
+            format!("ASIA{}", "ABCDEFGHIJKLMNOP"),
+            format!("eyJ{}.{}.{}", x(12), x(20), x(16)),
+        ]);
+        all
+    }
+
+    /// `scrub` as it was: each pattern through the whole text.
+    fn hidden_in_the_whole(text: &str, tokens: &regex::Regex, jwt: &regex::Regex) -> String {
+        let out = tokens.replace_all(text, "[REDACTED]");
+        jwt.replace_all(&out, "[REDACTED]").into_owned()
+    }
+
+    fn token_patterns() -> [regex::Regex; 2] {
+        let jwt = r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b";
+        [&secrets::token_pattern(), jwt].map(|re| regex::Regex::new(re).unwrap())
+    }
+
+    #[test]
+    fn every_kind_of_token_has_a_sign() {
+        let samples = token_samples();
+        // (Without the first and the last `\b(?:` and `)\b`: one alternative each.)
+        let pattern = secrets::token_pattern();
+        let kinds = &pattern[r"\b(?:".len()..pattern.len() - r")\b".len()];
+        let (mut depth, mut from) = (0, 0);
+        let mut each = Vec::new();
+        for (i, c) in kinds.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                '|' if depth == 0 => {
+                    each.push(&kinds[from..i]);
+                    from = i + 1;
+                }
+                _ => {}
+            }
+        }
+        each.push(&kinds[from..]);
+        assert!(each.len() > 18, "{each:?}");
+        for kind in each {
+            let kind = regex::Regex::new(&format!("^(?:{kind})$")).unwrap();
+            assert!(
+                samples.iter().any(|s| kind.is_match(s)),
+                "a sample for {kind}"
+            );
+        }
+        for sample in samples {
+            for text in [sample.clone(), format!("→ {sample} ü")] {
+                let shown = scrub_patterns(&text);
+                assert_eq!(shown, text.replace(&sample, "[REDACTED]"));
+            }
+        }
+    }
+
+    #[test]
+    fn tokens_are_hidden_as_looking_through_the_whole_text_did() {
+        use rand::{Rng, SeedableRng};
+        let mut dice = rand::rngs::StdRng::seed_from_u64(26);
+        let [tokens, jwt] = token_patterns();
+        let mut pieces = token_samples();
+        // Too short, cut in the middle, only the sign of one.
+        let parts = pieces
+            .iter()
+            .flat_map(|s| [&s[..s.len() / 2], &s[..6], &s[4..]]);
+        let parts: Vec<String> = parts.map(str::to_string).collect();
+        pieces.extend(parts);
+        // What a word goes on with, or doesn't.
+        let between =
+            "ü é → ✓ ٣ ſ \u{212a} \u{301} \u{200d} 一 . : - _ a 7 / + = \" ' [ ] ( , \n \r\n \t";
+        let between: Vec<&str> = between
+            .split(' ')
+            .chain([" ", "", "", "task-", "REDACTED"])
+            .collect();
+        let (mut hid, mut beyond) = (0, 0);
+        for _ in 0..4_000 {
+            let mut text = String::new();
+            for _ in 0..dice.random_range(1..7) {
+                text.push_str(between[dice.random_range(0..between.len())]);
+                text.push_str(&pieces[dice.random_range(0..pieces.len())]);
+                text.push_str(between[dice.random_range(0..between.len())]);
+            }
+            let was = hidden_in_the_whole(&text, &tokens, &jwt);
+            assert_eq!(without_tokens(&text, &tokens, &jwt), was, "{text:?}");
+            hid += usize::from(was != text);
+            beyond += usize::from(!text.is_ascii());
+        }
+        assert!(hid > 1_000 && beyond > 1_000, "{hid} {beyond}");
+    }
+
+    #[test]
+    fn only_what_could_be_a_token_goes_through_the_patterns() {
+        let line = "2026-12-26 04:40:11 INFO task-17 disk-sda1: the garden is watered ✓\n";
+        let mut log = line.repeat(400);
+        redaction::LOOKED_AT.set(0);
+        assert_eq!(scrub_patterns(&log), log);
+        let looked_at = redaction::LOOKED_AT.replace(0);
+        assert!(looked_at < log.len() / 3, "{looked_at} of {}", log.len());
+        // Nothing in it that a token has: neither pattern is asked at all.
+        log = log.replace("sk-", " ");
+        assert_eq!(scrub_patterns(&log), log);
+        assert_eq!(redaction::LOOKED_AT.get(), 0);
+    }
+
     #[test]
     fn short_values_are_redacted_only_as_whole_tokens() {
-        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let s = |v: &[&str]| Known::from(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         // Never inside a longer word or number.
         let short = s(&["anon", "root", "4821", "pw!x"]);
         for kept in [

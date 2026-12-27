@@ -79,7 +79,7 @@ test('closing a new chat\'s tile releases its attachments and makes its pending 
 });
 
 test('an unrelated entry leaves the pending bubble until its own echo', async () => {
-  const { run } = await load(declarations('store', 'mergeEntries', 'plainText') + `
+  const { run } = await load(declarations('store', 'mergeEntries', 'keepMine', 'plainText') + `
     const content = text => [{ type: 'text', text }];
     const entry = (seq, text) => ({ kind: 'user', seq, ts: 2, content: content(text) });
     export function run() {
@@ -94,7 +94,7 @@ test('an unrelated entry leaves the pending bubble until its own echo', async ()
 });
 
 test('only its own id in the same chat clears a waiting message, from history or the queue', async () => {
-  const { run } = await load(declarations('store', 'mergeEntries', 'plainText', 'takeQueue') + `
+  const { run } = await load(declarations('store', 'mergeEntries', 'keepMine', 'plainText', 'takeQueue') + `
     const note = () => ({ id: 'ours', content: [{ type: 'text', text: 'Same words' }] });
     const chat = () => ({ entries: [], pending: [note()], queued: [], info: { last_seq: 0 }, running: {} });
     const entry = (seq, client_id) => ({ kind: 'user', seq, client_id, content: [{ type: 'text', text: 'Same words' }] });

@@ -62,7 +62,9 @@ const OWN = "Runs on your own computer";
 /** On this computer or network, by the server's own rule. (It bills a service on the internet that has no key
  *  as `local` too: what that one costs nobody knows.) */
 const atHome = (url = "") => isLocalEndpoint(url) || /^https?:\/\/([^/.[]+|[^/]+\.(internal|intranet|localhost)(:\d+)?)(\/|$)/i.test(url);
-const freeLocal = (m: ModelUsage) => m.billing === "local" && costOf(m.totals) == null && !m.price && atHome(providerOf(m.provider)?.base_url);
+/** Models that run at their makers only: what answers for them at home passes it on, and somebody pays for that. */
+const SOLD = /(^|\/)(claude|gemini|gpt-[3-9])/i;
+const freeLocal = (m: ModelUsage) => m.billing === "local" && costOf(m.totals) == null && !m.price && !SOLD.test(m.model) && atHome(providerOf(m.provider)?.base_url);
 const priceTip = (m: ModelUsage) => {
   if (freeLocal(m)) return OWN;
   if (!m.price) return costOf(m.totals) == null ? "No known price for this model" : undefined;
@@ -78,7 +80,7 @@ const priceSource = (m: ModelUsage) => {
 const tokensOf = (u: UsageTotals) => u.input + u.output + u.cache_read + u.cache_write;
 const valueOf = (u: UsageTotals, m: Measure) => (m === "tokens" ? tokensOf(u) : m === "requests" ? u.requests : costOf(u) ?? 0);
 const keyOf = (m: { provider: string; model: string }) => `${m.provider}/${m.model}`;
-const nameOf = (m: { provider: string; model: string }) => modelLabel({ provider: m.provider, model: m.model });
+const nameOf = (m: { provider: string; model: string }) => modelLabel({ provider: m.provider, model: m.model }) || m.model;
 /** Use stays in the history after its account is gone: subscriptions keep the names the server gives them. */
 const PLAN_NAMES: Record<string, string> = { "claude-code": "Claude (your subscription)", "openai-codex": "ChatGPT (subscription)" };
 const providerOf = (id: string) => state.providers.find((p) => p.id === id);
@@ -116,11 +118,15 @@ const [whole, setWhole] = createSignal(false);
 const [reports, setReports] = createSignal(new Map<string, UsageReport>());
 /** The server can tell the hours of a day. */
 const [hourly, setHourly] = createSignal(true);
-/** Where all of it comes from, and the last day that was still going on when it came. */
-let source = { server: "", rest: "", day: 0 };
+/** Where all of it comes from, the last day that was still going on when it came, and the day from which on every day is here. */
+let source = { server: "", rest: "", day: 0, since: 0 };
+/** The newest look: what an older one asked for is no longer wanted. */
+let gen = 0;
 const spanKey = (s: Span) => `${s[0].toFixed(3)}-${s[1].toFixed(3)}`;
 /** The day of the first use, known from the last time while the history is on its way. */
 const FIRST = "tessera.usage.first";
+/** So many days are asked for with one another: a busy month is some 30 kB. */
+const PART = 31;
 
 // ── the tab ──────────────────────────────────────────────────────────────
 
@@ -140,7 +146,16 @@ export function UsageTab() {
   const [checked, setChecked] = createSignal<number>();
   /** The clock the limits' reset times and freshness are read against. */
   const [now, setNow] = createSignal(Date.now());
-  const tick = setInterval(() => setNow(Date.now()), 30_000);
+  /** What all chats used so far, whichever device they were written on. */
+  const used = () => Object.values(state.sessions).reduce((n, s) => n + s.info.usage.input + s.info.usage.output, 0);
+  let counted = used();
+  const tick = setInterval(() => {
+    setNow(Date.now());
+    // Left open, the page moves on by itself.
+    if (document.hidden || loading() || used() === counted) return;
+    counted = used();
+    void load();
+  }, 30_000);
   onCleanup(() => clearInterval(tick));
 
   // ── the time shown ──
@@ -152,7 +167,6 @@ export function UsageTab() {
   const win = createMemo<Span>(() => (range() ? rangeSpan(range()!, first(), today()) : own()), [0, 1], { equals: same });
   /** What the page is about: the picked column, else all that is shown. */
   const shown = createMemo<Span>(() => pick() ?? win(), [0, 1], { equals: same });
-  const everything = (s: Span) => s[0] <= first() && s[1] > today();
   const choose = (r: Range) =>
     batch(() => {
       setTrail([]);
@@ -179,36 +193,55 @@ export function UsageTab() {
     });
 
   // ── asking the server ──
-  let gen = 0;
-  /** One report: about a time, or about the whole history (`history`), however far back it turns out to go. */
-  const ask = async (s: Span, history = false) => {
-    // Days are this device's (its time zone, summer time included), not the server's. Everything is asked from the
-    // start; one day as that day, also when it is all there is: only that comes with its hours.
-    const all = history || (whole() && s[1] - s[0] > 1 && everything(s)), from = all ? 0 : instantOf(s[0]), g = gen;
-    const r = await call<UsageReport>({ method: "get_usage", params: { from, ...(s[1] > today() ? {} : { to: instantOf(s[1]) - 1 }), utc_offsets: utcOffsets(from) } });
-    if (g !== gen) return;
+  let open = true;
+  onCleanup(() => (open = false));
+  /**
+   * One report; says when the first use of all was (0: a server from before it did). Every day of it comes with it,
+   * `every` or not: of a long time only today, the others come in parts (`history`).
+   */
+  const ask = async (s: Span, every = s[1] - s[0] <= PART) => {
+    // Days are this device's (its time zone, summer time included), not the server's.
+    const from = Math.max(0, instantOf(s[0])), a = every ? s[0] : today(), g = gen;
+    const r = await call<UsageReport>({
+      method: "get_usage",
+      params: { from, ...(instantOf(s[1]) > Date.now() ? {} : { to: instantOf(s[1]) - 1 }), utc_offsets: utcOffsets(from), ...(every ? {} : { days_from: dayKey(a) }) },
+    });
+    const begin = r.first ? dayOf(r.first) : 0;
+    if (g !== gen) return begin;
     batch(() => {
       setTwoWays(Array.isArray(r.subscriptions));
-      if (Number.isInteger(s[0]) && Number.isInteger(s[1]))
-        setDays((m) => {
-          const next = new Map(all ? [] : m);
-          for (const d of r.by_day) next.set(d.day, d);
-          return next;
-        });
-      if (all) {
-        setWhole(true);
-        lsSet(FIRST, first());
-      } else if (s[1] - s[0] === 1) setHourly(!!r.by_hour);
-      // The whole history is what All shows, as far back as it turned out to go.
-      setReports((m) => new Map(m).set(spanKey(history ? rangeSpan("all", first(), today()) : s), r));
+      if (begin) lsSet(FIRST, begin);
+      if (Number.isInteger(s[0]) && Number.isInteger(s[1])) {
+        setDays((m) => new Map([...[...m].filter(([k]) => k < dayKey(a) || k >= dayKey(s[1])), ...r.by_day.map((d) => [d.day, d] as const)]));
+        if (s[1] >= source.since) source.since = Math.min(source.since, a);
+      }
+      if (s[1] - s[0] === 1) setHourly(!!r.by_hour);
+      setReports((m) => new Map(m).set(spanKey(s), r));
       setNow(Date.now());
       setChecked(Date.now());
       setError(null);
     });
+    return begin;
+  };
+  /**
+   * The days before those that are here, back to the first one: a part at a time, and only as long as the page is open.
+   * So what is pressed meanwhile waits for a month of days at most, or for as many as the line brings at once.
+   */
+  const history = async (begin: number, g: number) => {
+    for (let n = PART; source.since > begin; ) {
+      const at = performance.now();
+      await ask([begin && Math.max(begin, source.since - n), source.since], true);
+      if (!open || g !== gen) return;
+      n = Math.max(PART, Math.round((n * 400) / (performance.now() - at)));
+    }
+    setWhole(true);
+    lsSet(FIRST, first());
+    const all = rangeSpan("all", first(), today());
+    if (!reports().has(spanKey(all))) await ask(all);
   };
   /** Opening Usage also rechecks account plans on the server, shared across devices and throttled to one attempt per account per 10 minutes. */
   const load = async (fresh = false) => {
-    const g = ++gen, server = state.conn.serverId ?? "", rest = `${new Date().getTimezoneOffset()} ${providersTick()}`;
+    const g = ++gen, server = state.conn.serverId ?? "", rest = `${new Date().getTimezoneOffset()} ${providersTick()}`, last = source.day;
     batch(() => {
       setToday(dayOf(Date.now()));
       if (server !== source.server) {
@@ -221,16 +254,15 @@ export function UsageTab() {
       if (server !== source.server || rest !== source.rest) fresh = true;
       if (fresh) setReports((m) => new Map([...m].filter(([k]) => k === spanKey(shown()) || k === spanKey(win()))));
     });
-    // The whole history once (again when prices or the zone changed), else only what came since the last look.
-    const history = fresh || !whole();
-    const spans: Span[] = [shown(), ...(win()[1] - win()[0] === 1 ? [win()] : [])];
-    if (!history && !spans.some((s) => s[0] <= source.day && s[1] > today())) spans.push([source.day, today() + 1]);
-    source = { server, rest, day: today() };
-    // (All of it is answered by the whole history, once it is known where that begins.)
-    const times = spans.filter((s, i) => spans.findIndex((x) => same(x, s)) === i && !(history && whole() && same(s, rangeSpan("all", first(), today()))));
+    source = { server, rest, day: today(), since: fresh ? today() + 1 : source.since };
+    const spans: Span[] = [shown(), ...(win()[1] - win()[0] === 1 && !same(win(), shown()) ? [win()] : [])];
+    const asked = spans.map((s) => ask(s));
+    // What came since the last look, unless the time shown brings its days.
+    if (!fresh && !spans.some((s) => s[1] - s[0] <= PART && s[0] <= last && s[1] > today())) asked.push(ask([last, today() + 1], true));
     setLoading(true);
     try {
-      await Promise.all([...times.map((s) => ask(s)), ...(history ? [ask([first(), today() + 1], true)] : [])]);
+      const [begin] = await Promise.all(asked);
+      if (open && g === gen) await history(begin, g);
     } catch (e) {
       if (g === gen) setError(e);
     } finally {
@@ -259,19 +291,23 @@ export function UsageTab() {
   const late = () => !reports().has(spanKey(shown()));
   const r = report;
   const hours = (day: number) => reports().get(spanKey([day, day + 1]))?.by_hour;
-  /** What a day, an hour or any whole days add up to. */
-  const totalsOf = (s: Span): UsageTotals => {
+  /** The one hour, or the days with use, of a time. */
+  const rowsOf = (s: Span): DayUsage[] => {
     if (s[1] - s[0] < 1 - 1e-6) {
       const day = Math.floor(s[0] + 1e-6), key = `${dayKey(day)} ${String(Math.round((s[0] - day) * 24)).padStart(2, "0")}`;
-      return hours(day)?.find((h) => h.day === key)?.totals ?? ZERO;
+      return hours(day)?.filter((h) => h.day === key) ?? [];
     }
-    let t = ZERO;
+    const rows: DayUsage[] = [];
     for (let d = Math.max(s[0], first()); d < Math.min(s[1], today() + 1); d++) {
       const x = days().get(dayKey(d));
-      if (x) t = addTotals(t, x.totals);
+      if (x) rows.push(x);
     }
-    return t;
+    return rows;
   };
+  /** What they add up to. */
+  const totalsOf = (s: Span) => rowsOf(s).reduce((t, x) => addTotals(t, x.totals), ZERO);
+  /** …and cost, in the words of the table by model. */
+  const costIn = (t: UsageTotals, s: Span) => (costOf(t) == null && rowsOf(s).every((x) => x.models.every((m) => !m.totals.requests || freeLocal(m))) ? "Free" : costText(t));
   const total = createMemo(() => (whole() || late() ? totalsOf(shown()) : r()!.total));
 
   // ── the chart's numbers ──
@@ -281,12 +317,6 @@ export function UsageTab() {
     return (u: UsageTotals) => valueOf(u, m);
   });
   const track = createMemo(() => trackOf(days().values(), value(), first(), today() + 1 - first()));
-  const biggest = createMemo(() => {
-    if (!whole()) return [];
-    const all = new Map<string, number>();
-    for (const d of days().values()) for (const m of d.models) all.set(keyOf(m), (all.get(keyOf(m)) ?? 0) + tokensOf(m.totals));
-    return [...all].sort((a, b) => b[1] - a[1]).map(([k]) => k);
-  });
   const hourTrack = createMemo(() => {
     const day = win()[0], rows = win()[1] - day === 1 ? hours(day) : undefined;
     return rows && { day, track: trackOf(rows, value(), day, 24, HOUR) };
@@ -301,7 +331,8 @@ export function UsageTab() {
   const unpriced = () => {
     const used = (r()?.by_model ?? []).filter((m) => m.totals.requests > 0);
     const list = r()?.unpriced;
-    return list ? used.filter((m) => list.includes(keyOf(m))) : used.filter((m) => m.totals.cost_usd == null && !freeLocal(m));
+    // (What it bills as `local` is never in that list.)
+    return used.filter((m) => (list && m.billing !== "local" ? list.includes(keyOf(m)) : m.totals.cost_usd == null && !freeLocal(m)));
   };
   const overrides = () => (r()?.by_model ?? []).flatMap(m =>
     m.price && (m.price_origin?.source === "custom" || m.price_source === "custom") && !findModel(m)?.facts
@@ -405,7 +436,6 @@ export function UsageTab() {
                   what={what()}
                   byModel={stacked()}
                   name={(key) => nameOf({ provider: key.slice(0, key.indexOf("/")), model: key.slice(key.indexOf("/") + 1) })}
-                  biggest={biggest()}
                   onWin={show}
                   onPick={setPick}
                   onOpen={lookInside}
@@ -414,7 +444,7 @@ export function UsageTab() {
                   columns={[
                     { head: "Requests", cell: (t) => fmtInt(t.requests) },
                     { head: "Tokens", cell: (t) => fmtTokens(tokensOf(t)), title: (t) => fmtInt(tokensOf(t)) },
-                    { head: costHead(), cell: costText },
+                    { head: costHead(), cell: costIn },
                   ]}
                 >
                   <div class="usage-chart-bar">

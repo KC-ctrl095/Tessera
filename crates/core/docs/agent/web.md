@@ -8,4 +8,4 @@
 
 Invisible characters (tag characters, bidi controls, zero-width runs) are removed from fetched pages. Local and private network addresses need the user's approval.
 
-Claude Code uses configured Tessera `web_search` instead of CLI WebSearch; otherwise CLI search stays. Native `web_fetch` is bridged alongside CLI WebFetch (different extraction/paging). Private Claude chats bridge selected public search only, not fetch.
+On a server, Claude Code gets Tessera's `web_search` and `web_fetch`, and its own WebSearch and WebFetch are off. Private Claude chats bridge only these two.

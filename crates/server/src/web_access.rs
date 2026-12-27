@@ -41,7 +41,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{ConnectInfo, RawQuery, Request, State};
+use axum::extract::{ConnectInfo, Query, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -50,8 +50,8 @@ use tessera_proto::board;
 use tessera_proto::e2e::{PairFinish, PairStart};
 
 use super::{
-    AppState, Door, MAX_HANDSHAKES_PER_IP, client_ip, direct_local, error, finish_pairing, health,
-    inline_script_hashes, is_loopback, secure_connection, start_pairing,
+    AppState, Door, Early, MAX_HANDSHAKES_PER_IP, client_ip, direct_local, error, finish_pairing,
+    health, inline_script_hashes, is_loopback, secure_connection, start_pairing,
 };
 
 pub(crate) fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
@@ -359,6 +359,7 @@ async fn pair_finish(State(st): State<Arc<AppState>>, Json(req): Json<PairFinish
 async fn secure_upgrade(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(early): Query<Early>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -377,9 +378,10 @@ async fn secure_upgrade(
     let Ok(permit) = st.handshakes.clone().try_acquire_owned() else {
         return busy();
     };
+    let early = early.message();
     ws.max_message_size(70 << 10)
         .max_frame_size(70 << 10)
-        .on_upgrade(move |socket| secure_connection(st, socket, (permit, slot), true, true))
+        .on_upgrade(move |socket| secure_connection(st, socket, early, (permit, slot), true, true))
 }
 
 #[cfg(test)]

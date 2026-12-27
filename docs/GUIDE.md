@@ -74,6 +74,7 @@ app meanwhile: the work goes on without it.
 | "Thinking", "Writing a reply", "Editing plan.md", "Running a command", "3 helpers working" | It is working. The time beside it says for how long, and "4 of 7" how far along its plan it is | Nothing |
 | "2 commands in the background" | The answer is there, and something it started still runs | Nothing |
 | "Waiting for the local model", "Waiting for its turn", "until 3:00 PM" | It waits and goes on by itself | Nothing |
+| "Waiting for the training", "looks again at 1:30 PM" | Its answer is there, and it goes on by itself when the work is over or at that time | Nothing |
 | "Message waits for the network" | Your message is still on this device | Nothing. It goes out when you are connected |
 | "Message not sent" | It didn't go out | Open the chat and send it again |
 | "Usage limit reached" | Your plan is used up until the time beside it | Wait, or press **Use another model** |
@@ -87,6 +88,10 @@ A finished piece of work is one line above its answer, such as "Worked for 3m ·
 plan.md changed". Press it to see every step: what it read, changed, ran and
 looked up. **Settings → Appearance → Work in chats** keeps the steps open, or
 hides them.
+
+Work that takes hours, such as a long download, doesn't need you. The chat says
+what it waits for, and goes on when that is over. A small line shows where it
+did: "Went on by itself after 1h 57m".
 
 ### Write while it works
 

@@ -231,6 +231,33 @@ run(async () => {
   await p.waitFor(`!document.querySelector('${CARD}')`, 5000).catch(() => {});
   check(!(await ws.rpc('get_session', { session_id: typed })).result.approvals.length, 'N on the card says no');
 
+  // With the keyboard on a card Alt+U goes on to the next chat that waits, in this place. A key right behind it was for what
+  // stood here: what has only just come can't have been read, and is answered by a key pressed a moment later.
+  const other = await chat('Waits elsewhere', 'delete the old previews please');
+  await p.waitFor(`document.querySelector('${CARD} [data-answer="deny"]')`, 15000);
+  const here = await chat('Waits here', 'delete the old previews please');
+  await p.waitFor(`document.querySelector('${CARD} [data-answer="deny"]')`, 15000);
+  const waits = async (id) => (await ws.rpc('get_session', { session_id: id })).result.approvals.length;
+  const shown = () => p.eval(`Promise.all([__mod('lib/workspace.ts'), __mod('lib/store.ts')]).then(([m, s]) => ({ chat: m.paneSession(m.workspace.focused())?.info.id, tiles: m.workspace.order().length, waiting: s.allNeeds().length, on: !!document.activeElement?.closest('${CARD}') }))`);
+  await p.eval(`document.activeElement?.blur()`);
+  await sleep(600);
+  await p.key('u', 'KeyU', 1);
+  const before = await shown();
+  check(before.chat === here && before.on && before.waiting === 2, 'two chats wait, and the keyboard is on the card of this one', before);
+  await sleep(600);
+  await p.key('u', 'KeyU', 1);
+  await p.key('y');
+  await sleep(300);
+  const after = await shown();
+  check(after.chat === other && after.on && after.tiles === before.tiles, 'Alt+U brings the other one into this place, with the keyboard on its card', { before, after });
+  check(await waits(other) === 1 && await waits(here) === 1, 'a Y pressed as that card came allows nothing', [await waits(other), await waits(here)]);
+  await sleep(700);
+  await p.key('n');
+  await p.waitFor(`!document.querySelector('${CARD}')`, 5000).catch(() => {});
+  check(await waits(other) === 0 && await waits(here) === 1, 'a moment later its keys answer it', [await waits(other), await waits(here)]);
+  await ws.rpc('respond_approval', { session_id: here, request_id: (await ws.rpc('get_session', { session_id: here })).result.approvals[0].id, decision: 'deny' });
+  await sleep(300);
+
   // In a chat longer than its view a card stands right above the message box: the place kept for the row under an
   // answer isn't kept free under it, where it would push the question out of a small view. (That of the line which says
   // what the chat is doing is, where the header has no room for that: 28 px, always.)
@@ -268,6 +295,14 @@ run(async () => {
     await sleep(800);
     await p.shot(`${SHOTS}/approval-away-${name}.png`);
     check(!(await parts(p)).seen && await said(here) === asks && await said(other) === '', `${name}: scrolled away from it, ${touch ? 'the line over the message box' : 'the header'} says that it waits, and for what`, [await said(here), await said(other)]);
+    if (!touch) {
+      await p.key('u', 'KeyU', 1);
+      await p.key('y');
+      await sleep(700);
+      check((await parts(p).catch(() => null))?.seen, `${name}: Alt+U brings it back into view, and a Y in that moment answers nothing`);
+      await p.eval(`(() => { document.activeElement.blur(); const t = document.querySelector('.pane.focused .transcript'); t.dispatchEvent(new WheelEvent('wheel', { deltaY: -1000, bubbles: true })); t.scrollTop = 0; })()`);
+      await sleep(800);
+    }
     await p.click(`.pane.focused button${here}`).catch(() => {});
     await p.waitFor(`document.activeElement?.matches('${CARD}')`, 4000).catch(() => {});
     await sleep(700);

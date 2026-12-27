@@ -316,6 +316,92 @@ fn an_answered_approval_is_withdrawn() {
     assert!(out.contains(&Action::Withdraw("s1".into())));
 }
 
+/// A visual with a question rings like a request for an OK, and is taken back when it was answered or removed.
+#[test]
+fn a_question_in_a_visual_rings_and_goes_with_its_answer() {
+    let now = Instant::now();
+    let board = |ask: serde_json::Value| -> Event {
+        serde_json::from_value(json!({ "type": "board_updated", "board": {
+            "id": "b1", "session_id": "s1", "title": "Which day?", "content": { "type": "html", "html": "" },
+            "version": 1, "created_at": 0, "updated_at": 0, "ask": ask
+        }}))
+        .unwrap()
+    };
+    let removed: Event =
+        serde_json::from_value(json!({ "type": "board_removed", "id": "b1", "session_id": "s1" }))
+            .unwrap();
+    for end in [board(json!(null)), removed] {
+        let mut i = away(Settings::default());
+        i.event(now, &updated("s1", "running"));
+        let out = i.event(
+            now,
+            &board(json!({ "id": "q1", "prompt": "Which day?", "input": { "type": "confirm" } })),
+        );
+        assert_eq!(posts(&out).len(), 1);
+        assert_eq!(posts(&out)[0].kind, Kind::Approval);
+        assert!(i.event(now, &end).contains(&Action::Withdraw("s1".into())));
+        assert!(i.approvals.is_empty());
+    }
+}
+
+/// News without an alert of its own that alerts count on.
+#[test]
+fn an_alert_knows_the_error_a_new_start_and_what_was_removed() {
+    let t = Instant::now();
+    let after = |secs| t + Duration::from_secs(secs);
+    let event = |v: serde_json::Value| -> Event { serde_json::from_value(v).unwrap() };
+    let previews = Settings {
+        previews: true,
+        ..Settings::default()
+    };
+
+    // The failed task's alert says why it failed.
+    let mut i = away(previews);
+    i.event(t, &updated("s1", "running"));
+    let full = json!({ "seq": 1, "ts": 0, "kind": "notice", "level": "error", "text": "The disk is full" });
+    i.event(
+        t,
+        &event(json!({ "type": "entry_added", "session_id": "s1", "entry": full })),
+    );
+    i.event(after(1), &updated("s1", "error"));
+    let out = i.tick(after(20));
+    assert_eq!(posts(&out)[0].kind, Kind::Error);
+    assert!(posts(&out)[0].body.ends_with("The disk is full"));
+
+    // It tries again before anybody was told: no alert.
+    i.event(after(40), &updated("s1", "running"));
+    i.event(after(41), &updated("s1", "error"));
+    let model = json!({ "provider": "p", "model": "m" });
+    i.event(
+        after(42),
+        &event(json!({ "type": "stream_started", "session_id": "s1", "model": model })),
+    );
+    assert!(posts(&i.tick(after(60))).is_empty());
+
+    // A removed chat takes its question along.
+    assert_eq!(posts(&i.event(after(61), &asked("s1", "a1"))).len(), 1);
+    let out = i.event(
+        after(62),
+        &event(json!({ "type": "session_removed", "session_id": "s1" })),
+    );
+    assert!(out.contains(&Action::Withdraw("s1".into())) && i.approvals.is_empty());
+
+    // What comes of a job somebody removed is no news.
+    let run = |status: &str| {
+        let job = Job {
+            id: "j1".into(),
+            last_status: Some(status.into()),
+            ..Default::default()
+        };
+        Event::JobUpdated { job }
+    };
+    i.event(after(70), &run("running"));
+    assert_eq!(posts(&i.event(after(71), &run("ok"))).len(), 1);
+    i.event(after(90), &run("running"));
+    i.event(after(91), &event(json!({ "type": "job_removed", "id": "j1" })));
+    assert!(posts(&i.event(after(92), &run("ok"))).is_empty());
+}
+
 #[test]
 fn leaving_with_an_unanswered_approval_says_so_once() {
     let now = Instant::now();
@@ -734,6 +820,38 @@ fn a_reconnect_rings_only_for_what_the_server_says_still_waits() {
     assert!(posts(&out).is_empty(), "nothing rings again");
 }
 
+/// An older server's first page has the helper that asks, not always the chat it works for.
+#[test]
+fn a_chat_that_waits_for_its_helper_keeps_its_words_when_only_the_helper_is_known() {
+    let told = |previews: bool, private: bool| {
+        let mut i = away(Settings { previews, ..Settings::default() });
+        let token = i.begin_sync(i.generation).unwrap();
+        i.negotiated(token, true);
+        let mut helper = info("c1", "awaiting_approval", false, "subagent");
+        helper.parent_id = Some("s1".into());
+        let waiting = WaitingChat {
+            session_id: "s1".into(),
+            title: "Water the plants".into(),
+            private,
+            says: "Wants to: Run a command".into(),
+        };
+        let pending = PendingNotifications {
+            new: vec![],
+            seen: vec![],
+            withdraw: vec![],
+            next_due: None,
+            waiting: vec![waiting],
+        };
+        let out = i.hydrated(token, Instant::now(), Some(vec![helper]), None, Some(pending));
+        let note = posts(&out)[0].clone();
+        (note.title, note.body)
+    };
+    let nothing = ("Tessera".to_string(), "New activity. Open Tessera for details.".to_string());
+    assert_eq!(told(true, false), ("Water the plants".into(), "Wants to: Run a command".into()));
+    assert_eq!(told(true, true), nothing);
+    assert_eq!(told(false, false), nothing);
+}
+
 #[test]
 fn a_notification_says_the_two_lines_of_its_entry() {
     let told = Settings {
@@ -954,6 +1072,84 @@ fn delivered(n: &Notifier, rx: &mut tokio::sync::mpsc::UnboundedReceiver<Action>
         }
     }
     out
+}
+
+/// Chats at work send words, outputs and results many times a second, each
+/// of which used to go through every chat and wake the clock.
+#[test]
+fn what_is_written_in_chats_costs_the_notifier_nothing() {
+    use std::task::{Context, Waker};
+    let (n, mut rx) = producer();
+    let generation = n.inner.lock().generation;
+    let woken = || {
+        std::pin::pin!(n.wake.notified())
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
+    };
+    n.event(generation, &updated("s1", "running"));
+    assert!(woken() && n.inner.lock().busy());
+    while rx.try_recv().is_ok() {}
+    let written = [
+        json!({ "type": "stream_delta", "session_id": "s1", "delta": { "part": "text", "index": 0, "text": "word " } }),
+        json!({ "type": "stream_ended", "session_id": "s1" }),
+        json!({ "type": "entry_added", "session_id": "s1", "entry": { "seq": 1, "ts": 0, "kind": "assistant",
+            "content": [], "model": { "provider": "p", "model": "m" },
+            "usage": { "input": 0, "output": 0, "cache_read": 0, "cache_write": 0 }, "stop": "tool_use" } }),
+        json!({ "type": "tool_started", "session_id": "s1", "call_id": "c", "name": "bash" }),
+        json!({ "type": "tool_output", "session_id": "s1", "call_id": "c", "chunk": "line\n" }),
+        json!({ "type": "entry_added", "session_id": "s1", "entry": { "seq": 2, "ts": 0, "kind": "tool_result",
+            "call_id": "c", "tool": "bash", "content": [], "is_error": false } }),
+    ]
+    .map(|e| serde_json::from_value::<Event>(e).unwrap());
+    for _ in 0..100 {
+        for e in &written {
+            n.event(generation, e);
+            assert!(!woken(), "{e:?}");
+        }
+    }
+    assert!(rx.try_recv().is_err());
+    // It is still at work, and its end is heard.
+    assert!(n.inner.lock().busy());
+    n.event(generation, &updated("s1", "idle"));
+    assert!(woken() && !n.inner.lock().busy());
+}
+
+/// The clock's loop (`start`): how often it goes round in the next minute.
+fn rounds(i: &mut Inner, from: Instant) -> usize {
+    let (mut now, mut rounds) = (from, 0);
+    while let Some(at) = i.next_deadline() {
+        now = now.max(at);
+        if now >= from + Duration::from_secs(60) || rounds == 1_000 {
+            break;
+        }
+        i.tick(now);
+        rounds += 1;
+    }
+    rounds
+}
+
+/// The end of the last work stayed the next deadline, long past: whatever
+/// else kept the service up let the clock run without a pause.
+#[test]
+fn the_clock_rests_while_a_message_waits_or_a_sign_in_lasts() {
+    let t0 = Instant::now();
+    let later = t0 + LINGER + Duration::from_secs(600);
+    let waits: [fn(&mut Inner); 4] = [
+        |i| i.unsent = 1,
+        |i| i.saving = true,
+        |i| i.updating = true,
+        |i| i.signing_in = true,
+    ];
+    for wait in waits {
+        let mut i = away(Settings::default());
+        i.event(t0, &updated("s1", "running"));
+        i.event(t0 + Duration::from_secs(5), &updated("s1", "idle"));
+        i.tick(t0 + Duration::from_secs(5) + LINGER);
+        wait(&mut i);
+        assert!(i.sync_service(later).is_some());
+        assert_eq!(rounds(&mut i, later), 0);
+    }
 }
 
 #[test]
@@ -1923,16 +2119,32 @@ fn legacy_always_is_displayed_as_the_bounded_choice() {
 fn background_budget_counts_sleep_and_repeated_events_keep_the_original_origin() {
     let (n, _) = producer();
     let mut i = n.inner.lock();
+    let idle = Some(i.service_want(Instant::now()));
+    i.saving = true;
+    let busy = Some(i.service_want(Instant::now()));
     i.background.foreground(false, 1_000);
     i.background.foreground(false, 100_000);
-    assert!(!i.background.expired(300_999, true));
-    assert!(i.background.expired(301_000, true));
-    assert!(!i.background.expired(30_999, false));
-    assert!(i.background.expired(31_000, false));
+    assert!(!i.background.expired(300_999, busy));
+    assert!(i.background.expired(301_000, busy));
+    for idle in [idle, None] {
+        assert!(!i.background.expired(30_999, idle));
+        assert!(i.background.expired(31_000, idle));
+    }
     i.background.foreground(true, 400_000);
-    assert!(!i.background.expired(900_000, true));
+    assert!(!i.background.expired(900_000, busy));
     i.background.foreground(false, 900_000);
-    assert!(!i.background.expired(900_001, true));
+    assert!(!i.background.expired(900_001, busy));
+}
+
+/// The browser leads back to a port of this app: what other chats send meanwhile must not end it.
+#[test]
+fn a_sign_in_has_its_quarter_of_an_hour_whatever_the_server_sends() {
+    let (n, _) = producer();
+    n.signing_in(true);
+    let mut i = n.inner.lock();
+    i.background.foreground(false, 1_000);
+    assert!(!i.background.expired(900_999, i.service));
+    assert!(i.background.expired(901_000, i.service));
 }
 
 #[test]

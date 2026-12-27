@@ -78,6 +78,7 @@ async function ready(url) {
 async function pair() {
   const code = [randomInt(10000), randomInt(10000)].map(n => String(n).padStart(4, '0')).join('-');
   const db = new DatabaseSync(`${TESSERA_HOME}/tessera.db`);
+  db.exec('PRAGMA busy_timeout = 10000'); // (The server writes too.)
   try {
     db.prepare('INSERT INTO pairing_codes(code, expires_at) VALUES (?, ?)').run(code, Date.now()+60000);
     db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)').run('setup_completed','1');

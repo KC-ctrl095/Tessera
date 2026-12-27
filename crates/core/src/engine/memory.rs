@@ -10,6 +10,8 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::Inner;
+use crate::context::{Estimate, PictureTokens, estimate_msgs_with};
+use crate::llm::{LlmRequest, Msg};
 use crate::memstats::{HeapStats, ProcessMemory};
 use crate::util::human_bytes;
 
@@ -44,8 +46,17 @@ static ASKING_BYTES: AtomicU64 = AtomicU64::new(0);
 pub(super) struct Asking(u64);
 
 impl Asking {
-    pub(super) fn new(texts: &crate::context::Estimate) -> Self {
-        let bytes = crate::util::estimated_bytes(texts.text);
+    /// While it waits, its JSON is held with all its `texts`, and beside that
+    /// what it says itself. What it only points at is the chat's, and counted
+    /// with what the store keeps.
+    pub(super) fn new(request: &LlmRequest, texts: &Estimate) -> Self {
+        let own = |m: &&Msg| !matches!(m, Msg::Entry(..));
+        let said =
+            request.messages.iter().filter(own).map(|m| {
+                estimate_msgs_with(std::slice::from_ref(m), &PictureTokens::default()).text
+            });
+        let system = crate::util::estimate_tokens(&request.system);
+        let bytes = crate::util::estimated_bytes(texts.text + system + said.sum::<u64>());
         ASKING.fetch_add(1, Ordering::Relaxed);
         ASKING_BYTES.fetch_add(bytes, Ordering::Relaxed);
         Self(bytes)
@@ -244,7 +255,7 @@ impl Inner {
             history_cache: CacheStats {
                 items: history_items,
                 bytes: history_bytes as u64,
-                budget: crate::store::history_cache_budget() as u64,
+                budget: crate::store::context_cache_budget() as u64,
             },
             file_cache: CacheStats {
                 items: file_items,
@@ -331,8 +342,8 @@ impl Default for GiveBack {
 }
 
 impl GiveBack {
-    /// A chat took a step.
-    pub(super) fn step(self: &Arc<Self>) {
+    /// A chat took a step, or chats at rest left the memory.
+    pub(super) fn look(self: &Arc<Self>) {
         let now = self.began.elapsed().as_millis() as u64;
         let next = self.next.load(Ordering::Relaxed);
         let due = now >= next
@@ -366,6 +377,11 @@ impl GiveBack {
             Ok(rt) => drop(rt.spawn_blocking(look)),
             Err(_) => look(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn looked(&self) -> bool {
+        self.next.load(Ordering::Relaxed) > 0
     }
 }
 

@@ -17,7 +17,7 @@
 }
 .notify-list { list-style: none; margin: 0; padding: 0; }
 .notify-list li { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 4px 0; }
-.notify-list li + li { border-top: 1px solid var(--hairline-soft); }
+.notify-list li:not(:first-child) { border-top: 1px solid var(--hairline-soft); }
 .notify-list .icon { flex: none; color: var(--muted); }
 .notify-list .grow { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .notify-list .name { color: var(--text); font-size: var(--fs-m); }

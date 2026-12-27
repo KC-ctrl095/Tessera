@@ -41,7 +41,7 @@ const silent = '<style>body{display:none}</style><p>This page never says how tal
  * In the page: follow every line after the first figure matching `fig` (answer
  * paragraphs and list items, user messages), each measured from the nearest
  * figure above it (what a figure's frame can move), and every such figure's
- * height; sampled on each animation frame and every 5 ms, once the chat whose
+ * height; sampled in every frame as it is painted, once the chat whose
  * last question holds `marker` is shown. A line counts from its first sample
  * with a box; `hidden` counts samples where it had a box but was not visible.
  */
@@ -91,8 +91,7 @@ function followAfter(fig, marker) {
       t.dContent = Math.max(t.dContent, Math.abs(r.top - boxes[at].top - t.content));
     }
   }
-  const timer = setInterval(sample, 5);
-  (function frame() { if (!out.done) { sample(); requestAnimationFrame(frame); } else clearInterval(timer); })();
+  __paints(() => { if (!out.done) sample(); return out.done; });
 }
 const startFollowing = (m, fig, marker) => m.eval(`(${followAfter.toString()})(${JSON.stringify(fig)}, ${JSON.stringify(marker)})`);
 const stopFollowing = (m) => m.eval(`(() => { window.after.done = true; return window.after; })()`);
@@ -127,7 +126,7 @@ function expectSettled(label, r, need) {
   const near = Object.entries(r.lines).filter(([k]) => need.some((n) => k.startsWith(n.slice(0, 40))));
   const dh = r.frame?.dh ?? -1;
   check(!!r.frame && near.every(([, l]) => Math.abs(l.dContent - dh) <= 1),
-    `${label}: the lines after the figure move only as far as its slot settled`, { dh, lines: Object.fromEntries(near.map(([k, l]) => [k.slice(0, 24), l.dContent])) });
+    `${label}: the lines after the figure move only as far as its slot settled`, { dh, frames: r.frames, lines: Object.fromEntries(near.map(([k, l]) => [k.slice(0, 24), l.dContent])) });
 }
 
 const laterLines = (label) => laterFor(label).flat();
@@ -398,7 +397,8 @@ async function pictures() {
   check(!!shown && shown.shotH > 150, 'the large picture is shown in its frame', shown);
   // A long stretch of chat after it: the card is now thousands of pixels above what is seen.
   await m.eval(`(() => { const t = document.querySelector('[data-pane-id="${P}"] .transcript'); const s = document.createElement('div'); s.id = 'far-spacer'; s.style.height = '5000px';
-    t.querySelector('.transcript-inner').append(s); t.scrollTop = t.scrollHeight; return true; })()`);
+    // (The page's last element is its end.)
+    t.querySelector('.transcript-inner').lastElementChild.before(s); t.scrollTop = t.scrollHeight; return true; })()`);
   await sleep(4500);
   const far = await card(m, P);
   check(!!far && !far.big && Math.abs(far.shotH - shown.shotH) <= 1, 'far from the screen the card lets its picture go and keeps its shape', { far, shown });

@@ -20,15 +20,50 @@
         document.documentElement.dataset.theme = t;
         if (t === "light") document.querySelector('meta[name="theme-color"]').setAttribute("content", "#e6ebf2");
       } catch (e) {}
+      // A file's own window (lib/fileWindow.ts) isn't a start of the app: no first picture of it, nothing early.
+      var shell = window.__TAURI_INTERNALS__, at = shell && shell.metadata && shell.metadata.currentWindow;
+      if (/[?&]view=[a-z0-9]{8,40}(&|$)/.test(location.search) || (at && /^file-/.test(at.label))) document.documentElement.dataset.file = "";
+      // The app's own files can fail to come, and then nothing of it can say so. (What it draws takes the place of this.)
+      function lost(words) {
+        var first = document.getElementById("first"), again = document.createElement("button");
+        if (!first || first.querySelector("button")) return;
+        again.textContent = "Try again";
+        again.onclick = function () { location.reload(); };
+        first.style.display = "grid"; // (in a file's window, too)
+        first.append(words, again);
+      }
+      addEventListener("error", function (e) { if (e.target.tagName === "SCRIPT") lost("Tessera couldn't be loaded."); }, true);
+      setTimeout(lost, 20000, "This is taking long.");
     </script>
     <style>
-      /* The grout of styles/tokens.css, until the styles load. */
-      html { background: #0c0e12; }
-      html[data-theme="light"] { background: #e6ebf2; }
+      /* The app's first picture (Splash in App.tsx) before its styles are here, in the grout and the ink of tokens.css. */
+      html { background: #000000; }
+      html[data-theme="light"] { background: #ebebeb; }
+      body { margin: 0; }
+      #first { height: 100vh; height: 100dvh; display: grid; place-items: center; place-content: center; gap: 18px; font: 16px/1.5 system-ui, sans-serif; color: #ededed; fill: #ededed; }
+      [data-theme="light"] #first { color: #171717; fill: #171717; }
+      [data-file] #first { display: none; }
     </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div id="first"><svg viewBox="0 0 20 20" width="48" height="48" aria-hidden="true"><path d="M0 1h6v6H0zm7 0h6v6H7zm7 0h6v6h-6zM7 8h6v5H7zm0 6h6v5H7z" /></svg></div></div>
+    <script>
+      // What always follows comes along with the page, not a round later, once the app has run and asks for it. The build puts
+      // the names here (build/start-page.mjs).
+      try {
+        var early = {};
+        var web = /^\/web(\/|$)/.test(location.pathname) && (localStorage.getItem("tessera.web") ? "paired" : "unpaired");
+        if (!("file" in document.documentElement.dataset))
+          (early[shell ? "apps" : web] || []).forEach(function (file) {
+            var link = document.createElement("link"), font = /\.woff2$/.test(file);
+            link.rel = font ? "preload" : "modulepreload";
+            if (font) (link.as = "font"), (link.type = "font/woff2");
+            link.crossOrigin = "";
+            link.href = file;
+            document.head.append(link);
+          });
+      } catch (e) {}
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

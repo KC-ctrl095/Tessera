@@ -665,6 +665,15 @@ button.activity:hover .state-line {
   overscroll-behavior: contain;
   overflow-anchor: none;
 }
+/* Painted by itself, too: what moves in another tile or is typed under it doesn't go through all of it. (Not in WebKit,
+   the only one that knows this property: there a word that fades in would have all of a short conversation painted anew.) */
+@supports not (-webkit-nbsp-mode: space) {
+  .transcript { isolation: isolate; }
+}
+/* But in the middle of a reader's scroll, where nobody else may: what changes height over the view moves nothing in it.
+   (The words of a block of code move down in the page while its colours go in before them: it holds on to the block.) */
+.transcript[data-scrolls] { overflow-anchor: auto; }
+.transcript pre { overflow-anchor: none; }
 /* Its ring is inside it: around it, the tile cuts the sides off. */
 .transcript:focus-visible { outline-offset: -2px; }
 .workspace[data-mode="mobile"] .transcript,
@@ -758,6 +767,18 @@ button.activity:hover .state-line {
   content-visibility: auto;
   contain-intrinsic-size: auto 80px;
 }
+/* A page of earlier messages (lib/transcript.ts RowBoxes), skipped as a whole far from the view: what is on the screen
+   costs the same however much of the chat was opened. The gap under its last row is part of it, for that hangs out into
+   it, and nothing of a skipped box is seen outside its edges. (So is the one over its first, where the button is.) */
+.item-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  margin-bottom: calc(-1 * var(--gap));
+}
+.load-more + .item-page { margin-top: calc(-1 * var(--gap)); }
+.item-page::after, .load-more + .item-page::before { content: ""; }
+.item-page.settled { content-visibility: auto; }
 .item-user {
   margin-top: 6px;
 }
@@ -864,12 +885,12 @@ button.secret-mark:not([aria-disabled="true"]):hover { background: var(--hover);
 .bubble.alone:not(.wide) > .bubble-images { width: clamp(240px, min(var(--w, 320px), var(--tall) * var(--shape, 1.33)), 416px); max-width: 100%; }
 .bubble-img:nth-child(n + 5) { display: none; }
 .bubble-img[data-more]::after { content: "+" attr(data-more); position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, .6); color: #fff; font-size: 1.3rem; font-weight: 560; }
-.bubble-img img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.bubble-img :is(img, .coming) { display: block; width: 100%; height: 100%; object-fit: cover; }
 /* A small sign stays as large as it is. */
 .bubble-img img.tiny { object-fit: scale-down; }
 .bubble-img:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .msg-files > :is(.shared-file, .shared-media, .media-slot) { width: 100%; min-width: 0; margin: 0; }
-.msg-files > * + *, .bubble-images + .msg-files > .shared-file { border-top: var(--hair) solid var(--hairline-strong); }
+.msg-files > :not(:first-child), .bubble-images + .msg-files > .shared-file { border-top: var(--hair) solid var(--hairline-strong); }
 .bubble-images + .msg-files > .shared-media:first-child { margin-top: 2px; }
 .msg-files .shared-file { min-height: 56px; padding-left: var(--side); border-radius: 0; background: none; box-shadow: none; }
 .msg-files .media-frame { width: 100% !important; max-height: var(--tall); border-radius: 0; background: #000; }
@@ -877,7 +898,7 @@ button.secret-mark:not([aria-disabled="true"]):hover { background: var(--hover);
 .msg-files .shared-audio { width: 100%; padding: 6px 12px 0 var(--side); }
 /* Chat pictures open in the viewer (lib/viewer.ts). */
 .bubble-img,
-.tool-images img,
+.tool-images :is(img, .coming),
 .msg-assistant img {
   cursor: zoom-in;
 }
@@ -1250,7 +1271,8 @@ button.secret-mark:not([aria-disabled="true"]):hover { background: var(--hover);
   flex-wrap: wrap;
   gap: 8px;
 }
-.tool-images img {
+.coming { background: var(--hover); }
+.tool-images :is(img, .coming) {
   max-width: 100%;
   max-height: 320px;
   min-width: 56px;
@@ -1672,7 +1694,7 @@ button.read-name:hover {
   font-weight: 510;
   color: var(--text-2);
 }
-.small-line > :is(b, b + span) {
+.small-line > :is(b, :where(.ask-done-prompt, .learned-kinds, .harness-text, .goal-note-text, .wake-text)) {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -1694,6 +1716,13 @@ button.read-name:hover {
   color: var(--text-2);
   overflow-wrap: anywhere;
   animation: reveal var(--t) var(--ease-out) both;
+}
+/* (What a command printed keeps its lines, but none of them is wider than the page.) */
+.wake-said {
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: var(--fs-xs);
 }
 @container pane (max-width: 390px) {
   .small-line {
@@ -2213,6 +2242,9 @@ button.read-name:hover {
 }
 .send-btn.stop {
   color: var(--text);
+}
+.send-btn.stop:disabled {
+  color: var(--faint);
 }
 .send-btn.stop::before {
   background: var(--hover);

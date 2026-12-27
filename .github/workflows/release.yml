@@ -196,9 +196,9 @@ jobs:
         shell: pwsh
         run: |
           # (When it isn't on the releases page any more, that part is left out, and the test says so.)
-          try { Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 5 -Uri https://github.com/KC-ctrl095/Tessera/releases/download/v0.2.0/tessera-desktop-windows-x86_64-setup.exe -OutFile before.exe }
+          try { Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 5 -Uri https://github.com/KC-ctrl095/Tessera/releases/download/v0.3.0/tessera-desktop-windows-x86_64-setup.exe -OutFile before.exe }
           catch { if ($_.Exception.Response.StatusCode -ne 'NotFound') { throw }; exit 0 }
-          if ((Get-FileHash before.exe -Algorithm SHA256).Hash -ne '07e384b09b7b5ada0c55577bfbf28c8fb0b0ca419549c831ed1d53c7ee292583') { throw 'This is not the setup of 0.2.0.' }
+          if ((Get-FileHash before.exe -Algorithm SHA256).Hash -ne 'c9d863cd459e9cb7e827422e99a8f67a1030db154ea390914f87e40ae3c71aae') { throw 'This is not the setup of 0.3.0.' }
       - name: Tried on this Windows
         shell: powershell
         run: ./scripts/test-windows.ps1 -Zip out/tessera-windows-x86_64.zip -Setup out/tessera-desktop-windows-x86_64-setup.exe -Before before.exe -Next out/next/setup.exe -NextVersion (Get-Content out/next/version.txt) -Out windows-test

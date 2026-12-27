@@ -113,12 +113,11 @@ export const fullAccessWarning = (sandboxOk: boolean) =>
     ? "A terminal could then read and change everything your account on this server can, including Tessera's own keys and saved passwords. Sandboxed keeps those out of reach, and works for almost everything else."
     : "The command sandbox isn't available on this server, so a terminal has everything your account here can reach, including Tessera's own keys and saved passwords. Turn it on only if you need it.";
 
-/**
- * Typed or pasted text in pieces the server takes at once (64 KB each at
- * most; 16,384 UTF-16 units are at most 48 KB of UTF-8), never splitting a
- * character in two.
- */
-export function inputPieces(data: string, max = 16384): string[] {
+/** What the server takes at once: 64 KB at most, and so many UTF-16 units are at most 48 KB of UTF-8. */
+const PIECE = 16384;
+
+/** Typed or pasted text in pieces the server takes at once, never splitting a character in two. */
+export function inputPieces(data: string, max = PIECE): string[] {
   if (data.length <= max) return [data];
   const out: string[] = [];
   for (let i = 0; i < data.length; ) {
@@ -131,7 +130,21 @@ export function inputPieces(data: string, max = 16384): string[] {
   return out;
 }
 
-/** Send in order; a rejected piece stops the rest of that paste and warns once. */
+/** What letters, signs and spaces are: text. */
+const TEXT = /^[^\x00-\x1f\x7f-\x9f]+$/;
+/**
+ * One press of a key that isn't text and may be held down: one with Ctrl, Backspace, an arrow, the wheel.
+ * (Not Enter. Not Escape: twice at once it is Alt+Escape.)
+ */
+const HELD = /^(?:[\x00-\x0c\x0e-\x1a\x1c-\x1f\x7f]|\x1b(?:\[[0-9;<]*[A-Za-z~]|O[A-Za-z]))$/;
+
+/**
+ * Send in order; a rejected piece stops the rest of that paste and warns once.
+ * Letters typed while a piece is on its way go together, and so does a key held
+ * down, so typing never falls behind a slow connection. Any other key goes alone:
+ * a program may take what arrives at once for a paste, and a password behind Enter
+ * would show.
+ */
 export class TerminalInputQueue {
   private pending: string[] = [];
   private sending = false;
@@ -147,7 +160,11 @@ export class TerminalInputQueue {
     this.sending = true;
     try {
       while (this.pending.length && this.alive()) {
-        await this.send(this.pending.shift()!);
+        const key = this.pending.shift()!;
+        const text = TEXT.test(key), held = HELD.test(key);
+        let next = key;
+        while (this.pending.length && (text ? TEXT.test(this.pending[0]) : held && this.pending[0] === key) && next.length + this.pending[0].length <= PIECE) next += this.pending.shift()!;
+        await this.send(next);
         this.warned = false;
       }
     } catch (e) {

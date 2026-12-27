@@ -20,9 +20,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tessera_proto::e2e::{
     PairFinish, PairFinished, PairGrant, PairHello, PairStart, PairStarted, SessionAuth,
-    SessionAuthReply,
+    SessionAuthReply, Unpacks,
 };
-use tessera_proto::{ApiError, ClientMessage, ErrorCode, Event, Request, ServerMessage};
+use tessera_proto::{
+    ApiError, ClientMessage, ErrorCode, Event, Request, ServerMessage, SessionInfo, SessionListPage,
+};
 /// Which computer this is (`DeviceHello`), for the apps.
 #[cfg(unix)]
 pub use tessera_secure::system_path;
@@ -35,6 +37,7 @@ mod controls;
 use controls::Controls;
 mod outbox;
 mod transport;
+pub use outbox::MAX_REQUESTS;
 use outbox::{Lease, Outbox};
 use transport::{ProgressIo, WriteProgress};
 
@@ -376,7 +379,7 @@ pub async fn probe(endpoints: &[String], headers: &BTreeMap<String, String>) -> 
     let http = http_client();
     let checks = endpoints.iter().enumerate().map(|(i, e)| {
         let url = format!("{}/api/health", normalize(e));
-        let rb = apply_headers(http.get(url).timeout(Duration::from_secs(5)), e, headers);
+        let rb = apply_headers(http.get(url).timeout(NOBODY), e, headers);
         async move {
             let r = rb.send().await.map_err(|e| unreachable_reason(&e))?;
             if !r.status().is_success() {
@@ -392,15 +395,20 @@ pub async fn probe(endpoints: &[String], headers: &BTreeMap<String, String>) -> 
     match race_preferred(checks.collect(), Duration::from_millis(400)).await {
         Ok(i) => Ok(normalize(&endpoints[i])),
         Err(errors) => {
-            let errors: Vec<String> = endpoints
-                .iter()
-                .zip(errors)
-                .map(|(e, err)| format!("{e}: {err}"))
-                .collect();
-            bail!("couldn't reach the server ({})", errors.join("; "))
+            let errors = endpoints.iter().zip(errors);
+            bail!(unreached(errors.map(|(e, err)| format!("{e}: {err}"))))
         }
     }
 }
+
+fn unreached(errors: impl Iterator<Item = String>) -> String {
+    let errors: Vec<String> = errors.collect();
+    format!("couldn't reach the server ({})", errors.join("; "))
+}
+
+/// How long an address may stay silent until nobody is there.
+const NOBODY: Duration = Duration::from_secs(5);
+const NO_ANSWER: &str = "no answer (not reachable from this network)";
 
 /// Why an address didn't answer, in words for the owner.
 fn unreachable_reason(e: &reqwest::Error) -> String {
@@ -409,7 +417,7 @@ fn unreachable_reason(e: &reqwest::Error) -> String {
     {
         "address not found".into()
     } else if e.is_timeout() || e.is_connect() {
-        "no answer (not reachable from this network)".into()
+        NO_ANSWER.into()
     } else {
         e.to_string()
     }
@@ -1069,6 +1077,27 @@ impl Client {
         self.stop.stop();
     }
 
+    /// The chats alerts count on: those at work or waiting for the person,
+    /// here or in a helper, and those on top of the list. All of them, with
+    /// every helper and scheduled run there ever was, are megabytes after a
+    /// year. A server from before pages gives those.
+    pub async fn live_chats(&self) -> Result<Vec<SessionInfo>, ApiError> {
+        let page = Request::ListSessionPage {
+            archived: false,
+            limit: Some(1),
+            before: None,
+            include_ids: Vec::new(),
+        };
+        match self.call_as::<SessionListPage>(page).await {
+            Ok(page) => Ok(page.sessions),
+            Err(e) if e.code == ErrorCode::BadRequest => {
+                self.call_as(Request::ListSessions { archived: false })
+                    .await
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// How the server says its devices reach it now (`get_server_route`):
     /// its addresses and the proxy headers they need. `None` from a server
     /// from before this, one that doesn't give it to this login, or when
@@ -1424,22 +1453,55 @@ fn prefer_last(endpoints: &mut [String], last: Option<&str>) {
     }
 }
 
-/// Race health, upgrade and authenticated login together. A LAN server that
-/// answers health but stalls at the WebSocket must not hold up mobile data.
+/// One address, all the way to the login. With a pinned key the connection
+/// itself shows whether the server is there, three round trips sooner than
+/// asking for its health first would. What the health check knows is why it
+/// isn't, in words for the owner.
+async fn reach(
+    e: &str,
+    config: &ServerConfig,
+) -> Result<(String, Connected<Transport>), (Option<String>, Failure)> {
+    let nobody = |words: String| (None, Failure::retry(words));
+    let health = async || match probe(&[e.to_string()], &config.headers).await {
+        Ok(_) => Ok(()),
+        Err(err) => Err(nobody(err.to_string())),
+    };
+    let pinned = !config.server_key.is_empty();
+    if !pinned {
+        // The login travels readable here: only to what says it is Tessera.
+        health().await?;
+    }
+    let (endpoint, line) = (normalize(e), WriteProgress::new());
+    let silence = async {
+        tokio::time::sleep(NOBODY).await;
+        if line.heard() || !pinned {
+            // Slow, not silent: what is opened has time limits of its own.
+            std::future::pending::<()>().await;
+        }
+    };
+    let opened = tokio::select! {
+        opened = open(&endpoint, config, line.clone()) => opened,
+        () = silence => {
+            let words = unreached(std::iter::once(format!("{e}: {NO_ANSWER}")));
+            return Err(nobody(words));
+        }
+    };
+    match opened {
+        Ok(ws) => Ok((endpoint, ws)),
+        Err(err) => {
+            // The server's own word needs no other. Else: is it there at all?
+            if pinned && !err.signed_out {
+                health().await?;
+            }
+            Err((Some(endpoint), err))
+        }
+    }
+}
+
+/// Race upgrade and authenticated login together. A LAN server that
+/// answers but stalls at the WebSocket must not hold up mobile data.
 async fn connect_any(config: &ServerConfig) -> ConnectResult<Transport> {
-    let checks = config
-        .endpoints
-        .iter()
-        .map(|e| async move {
-            let endpoint = probe(std::slice::from_ref(e), &config.headers)
-                .await
-                .map_err(|err| (None, Failure::retry(err.to_string())))?;
-            open(&endpoint, config)
-                .await
-                .map(|ws| (endpoint.clone(), ws))
-                .map_err(|err| (Some(endpoint), err))
-        })
-        .collect();
+    let checks = config.endpoints.iter().map(|e| reach(e, config)).collect();
     match race_ready(checks, Duration::from_millis(400)).await {
         Ok((_, ready)) => Ok(ready),
         Err(errors) => {
@@ -1667,10 +1729,18 @@ fn ws_request(
     Ok(request)
 }
 
+/// A small message (a letter typed, an answer) leaves at once, without
+/// waiting a way there and back for the acknowledgement of the one before.
+async fn dial(host: &str, port: u16) -> std::io::Result<tokio::net::TcpStream> {
+    let tcp = tokio::net::TcpStream::connect((host, port)).await?;
+    let _ = tcp.set_nodelay(true);
+    Ok(tcp)
+}
+
 async fn upgrade(
     request: tungstenite::handshake::client::Request,
+    progress: WriteProgress,
 ) -> Result<(Socket, WriteProgress), Failure> {
-    let progress = WriteProgress::new();
     // Plain only to the server on this computer; elsewhere a proxy may answer.
     let plain = request.uri().path() == "/api/ws";
     let connect = async {
@@ -1686,7 +1756,7 @@ async fn upgrade(
                 } else {
                     80
                 });
-        let tcp = tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))
+        let tcp = dial(host.trim_matches(['[', ']']), port)
             .await
             .map_err(tungstenite::Error::Io)?;
         // Below TLS: buffered plaintext alone is not evidence of wire progress.
@@ -1739,7 +1809,11 @@ async fn upgrade(
 
 /// Open a socket to `endpoint`: encrypted when a server key is pinned,
 /// otherwise the plain token socket.
-async fn open(endpoint: &str, config: &ServerConfig) -> Result<Connected<Transport>, Failure> {
+async fn open(
+    endpoint: &str,
+    config: &ServerConfig,
+    line: WriteProgress,
+) -> Result<Connected<Transport>, Failure> {
     if config.server_key.is_empty() {
         // Without a pinned key the token would travel readable: only to the
         // server on this computer.
@@ -1752,15 +1826,23 @@ async fn open(endpoint: &str, config: &ServerConfig) -> Result<Connected<Transpo
         if let Ok(v) = HeaderValue::from_str(&format!("Bearer {}", config.token)) {
             request.headers_mut().insert("authorization", v);
         }
-        let (ws, progress) = upgrade(request).await?;
+        let (ws, progress) = upgrade(request, line).await?;
         return Ok((ws, Link::Plain, progress));
     }
     let key = tessera_secure::unb64(&config.server_key)
         .map_err(|_| Failure::fatal("the saved server key is corrupt; pair again"))?;
-    let (mut ws, progress) = upgrade(ws_request(endpoint, "/api/secure", &config.headers)?).await?;
+    // The first handshake message goes with the address, so the answer comes
+    // with the open socket, and once more as a frame: a server from before
+    // this looks for it only there. (A key made for this one connection,
+    // nothing secret.)
+    let (initiator, first) =
+        tessera_secure::Initiator::start(&key).map_err(|e| Failure::fatal(e.to_string()))?;
+    let early = tessera_secure::b64(&first)
+        .replace('+', "%2B")
+        .replace('/', "%2F");
+    let secure = format!("/api/secure?first={early}");
+    let (mut ws, progress) = upgrade(ws_request(endpoint, &secure, &config.headers)?, line).await?;
     let setup = async {
-        let (initiator, first) =
-            tessera_secure::Initiator::start(&key).map_err(|e| Failure::fatal(e.to_string()))?;
         ws.send(tungstenite::Message::Binary(first.into()))
             .await
             .map_err(|e| Failure::retry(e.to_string()))?;
@@ -1770,9 +1852,19 @@ async fn open(endpoint: &str, config: &ServerConfig) -> Result<Connected<Transpo
             .map_err(|e| Failure::fatal(e.to_string()))?;
         let (mut sealer, mut opener) = (channel.sealer, channel.opener);
         opener.set_limit(tessera_proto::MAX_SERIALIZED_RESPONSE_BYTES);
+        // On this computer the bytes cost nothing.
+        let packed = !is_loopback_endpoint(endpoint) && tessera_secure::packing_works();
+        let unpacks = packed.then(|| {
+            opener.allow_packed();
+            Unpacks {
+                from: 100,
+                words: Some(tessera_secure::WORDS_NUMBER),
+            }
+        });
         let auth = serde_json::to_vec(&SessionAuth {
             token: config.token.clone(),
             proof: None,
+            unpacks,
         })
         .map_err(|e| Failure::fatal(e.to_string()))?;
         for f in sealer
@@ -1888,6 +1980,42 @@ mod tests {
         }))
     }
 
+    #[tokio::test]
+    async fn a_small_message_doesnt_wait_for_the_one_before() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = dial("127.0.0.1", server.local_addr().unwrap().port())
+            .await
+            .unwrap();
+        assert!(tcp.nodelay().unwrap());
+    }
+
+    /// Without a health check in front: somebody else's computer at a home
+    /// address takes the connection and is still nobody, as soon as ever.
+    #[tokio::test(start_paused = true)]
+    async fn an_address_that_takes_the_connection_and_says_nothing_is_nobody() {
+        let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", door.local_addr().unwrap());
+        let config = ServerConfig {
+            endpoints: vec![address.clone()],
+            headers: BTreeMap::new(),
+            token: "none".into(),
+            server_key: tessera_secure::b64(&[9; 32]),
+        };
+        let start = tokio::time::Instant::now();
+        let Err((endpoint, failure)) = connect_any(&config).await else {
+            panic!("connected to nobody")
+        };
+        assert!(start.elapsed() < Duration::from_secs(6));
+        assert_eq!(endpoint, None);
+        assert!(!failure.fatal);
+        assert_eq!(
+            failure.message,
+            format!(
+                "couldn't reach the server ({address}: no answer (not reachable from this network))"
+            )
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_stalled_write_has_a_deadline() {
         let start = tokio::time::Instant::now();
@@ -1968,6 +2096,9 @@ mod tests {
         }
         let log = Log(Arc::default());
         let writer = log.clone();
+        // (With one listener alone, `tracing` asks only the thread that comes to
+        // a line first whether anybody wants it. That may be another test's.)
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
             .without_time()
@@ -2252,7 +2383,7 @@ mod tests {
         };
         let failed = tokio::time::timeout(
             Duration::from_secs(2),
-            open("http://192.0.2.1:7878", &config),
+            open("http://192.0.2.1:7878", &config, WriteProgress::new()),
         )
         .await
         .expect("refused before connecting");

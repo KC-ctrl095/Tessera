@@ -254,6 +254,7 @@ export default function TermView(props: TermViewProps) {
   };
 
   const draw = (seq: number, data: Uint8Array) => {
+    let whole = 0;
     if (seq < next) {
       // The kept output again (after a reconnect), counted anew: only what follows is drawn.
       acked = Math.min(acked, seq);
@@ -261,13 +262,16 @@ export default function TermView(props: TermViewProps) {
       seq = next;
       if (!data.length) return ack();
     } else if (seq > next) {
-      // A jump past what was dropped while nobody showed it: the screen is drawn afresh.
+      // A jump past what was dropped while nobody showed it: the screen is drawn afresh, from the first whole line on.
       term.reset();
       drawn = acked = seq;
+      // (A program that draws the whole screen writes few of them, and is asked to draw it again.)
+      whole = data.subarray(0, 4096).indexOf(10) + 1;
+      term.write("\x1b[2mOlder output isn't kept\x1b[0m\r\n");
     }
     next = seq + data.length;
     const end = next;
-    term.write(data, () => {
+    term.write(data.subarray(whole), () => {
       if (end > drawn) drawn = end;
       ack();
     });

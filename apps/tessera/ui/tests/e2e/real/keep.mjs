@@ -79,6 +79,7 @@ const openBrowser = async () => {
 await serve();
 spawnSync(TESSERA_BIN, ["sessions", "--plain"], { env, timeout: 20000 });
 const db = new DatabaseSync(path.join(home, "tessera.db"));
+db.exec("PRAGMA busy_timeout = 10000"); // (The server writes too.)
 db.exec("PRAGMA busy_timeout = 10000");
 db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)").run("setup_completed", "1");
 db.close();

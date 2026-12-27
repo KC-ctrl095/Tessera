@@ -47,7 +47,7 @@ fn base_prompt_tokens(req: &serde_json::Value) -> (u64, Vec<(String, u64)>) {
                         .as_str()
                         .unwrap_or("")
                         .to_string(),
-                    parameters: t["function"]["parameters"].clone(),
+                    parameters: t["function"]["parameters"].clone().into(),
                 })
                 .collect()
         })

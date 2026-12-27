@@ -26,6 +26,7 @@ const imports = code => {
   return found;
 };
 const hash = code => createHash('sha256').update(code).digest('hex');
+process.env.TESSERA_STARTUP_PROOF = '1';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const outDir = await mkdtemp(path.join(os.tmpdir(), 'tessera-eager-proof-'));
 let moved;

@@ -184,14 +184,17 @@ impl Inner {
         if report.attempt.is_empty() {
             return;
         }
-        let Ok(entries) = self.store.history(parent) else {
+        // Nobody read it before there was the helper.
+        let Ok(Some((helper, _))) = self.store.get_session(child) else {
             return;
         };
-        if let Some(e) = entries.iter().rev().find(|e| {
-            matches!(&e.body,
+        let read = |body: &EntryBody| {
+            matches!(body,
             EntryBody::ToolResult{tool, details:Some(d), artifact:None,..}
             if tool=="agents" && d["report_child"]==child && d["report_attempt"]==report.attempt)
-        }) {
+        };
+        let found = (self.store).late_result(parent, helper.created_at, &report.attempt, read);
+        if let Ok(Some(e)) = found {
             let mut line = format!("{}; you read its report at entry {}.", report.label, e.seq);
             if let Some(note) = &report.note {
                 line.push(' ');
@@ -1141,7 +1144,7 @@ impl Inner {
     }
 
     /// The tools a definition allows (`None`: all the session may have).
-    fn child_tools(&self, spec: &SubagentSpec) -> Option<Vec<&'static str>> {
+    pub(super) fn child_tools(&self, spec: &SubagentSpec) -> Option<Vec<&'static str>> {
         let allow = spec.tools.as_ref()?;
         let reg = self.registry.read();
         Some(
@@ -2874,7 +2877,7 @@ impl Inner {
 
     /// Continue a finished subagent with a follow-up: it keeps its context
     /// (and worktree), gets a fresh budget, and reports again.
-    fn message_child(
+    pub(super) fn message_child(
         self: &Arc<Self>,
         parent: &str,
         which: &str,
@@ -2977,9 +2980,13 @@ impl Inner {
         }
         let mut reservation = self.reserve_capacity(parent, 1)?;
         let parent_rt = self.rt(parent).map_err(|e| e.message)?;
-        let (ceiling, parent_stops) = {
+        let (ceiling, parent_stops, approvals_on) = {
             let pst = parent_rt.st.lock();
-            (self.effective_permission(&pst), pst.turn_stops.clone())
+            (
+                self.effective_permission(&pst),
+                pst.turn_stops.clone(),
+                pst.approvals_on.clone(),
+            )
         };
         let capped = {
             let mut st = rt.st.lock();
@@ -2993,8 +3000,10 @@ impl Inner {
             st.install_cancel();
             st.turn_stops = parent_stops.clone();
             st.internal.turn_marks = parent_stops.clone();
-            // Its new turn belongs to the parent's current one.
+            // Its new turn belongs to the parent's current one, and asks where
+            // that one asks.
             st.next_turn_stops = Some(parent_stops);
+            st.approvals_on = approvals_on;
             st.budget = None;
             st.internal.helper_budget = None;
             st.info.status = SessionStatus::Running;

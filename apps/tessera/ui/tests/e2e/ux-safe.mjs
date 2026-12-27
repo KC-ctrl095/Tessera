@@ -116,6 +116,20 @@ run(async () => {
       check(await p.eval(`document.querySelector('.dialog-text').textContent.includes('all paired apps until you change it again')`), `${tag}: widening terminal access names the lasting policy`);
       await p.click('.dialog-actions .btn:not([type=submit])');
       check((await rpc('terminal_status')).settings.access === 'sandboxed', `${tag}: cancel leaves the server terminal setting alone`);
+      // Turned on: the button says yes to what is asked.
+      await rpc('set_terminal_settings', { settings: { access: 'off', idle_minutes: 30 } });
+      await open(p, 'safety', '#new-chat-permission');
+      await open(p, 'terminal', '.term-settings');
+      await p.click('#server-terminal-access [data-access="sandboxed"]');
+      await p.waitFor(node('.dialog-text'));
+      await sleep(260);
+      const asks = await p.eval(`(() => { const m = document.querySelector('.dialog-text').closest('.modal'); return [m.getAttribute('aria-label'), m.querySelector('.dialog-actions button[type=submit]').textContent.trim()]; })()`);
+      check(asks.join(' ') === 'Allow sandboxed terminals on this server? Allow terminals', `${tag}: turning terminals on is asked and answered in the same words`, asks);
+      await shot('terminal-on');
+      await p.click('.dialog-actions button[type=submit]');
+      let access = '';
+      for (let i = 0; i < 40 && access !== 'sandboxed'; i++) { await sleep(50); access = (await rpc('terminal_status')).settings.access; }
+      check(access === 'sandboxed', `${tag}: …and they are on`, access);
       await open(p, 'secrets', '.cred-machines');
       await fits('.settings-body', 'password settings');
       await shot('passwords');

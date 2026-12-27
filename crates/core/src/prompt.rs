@@ -1,9 +1,12 @@
 //! System prompt assembly. Built once per session (and again only after a
 //! compaction) so it stays byte-stable for prompt caching.
 
+use std::collections::HashSet;
 use std::path::Path;
 
-use tessera_proto::{ModelRef, SecretKind, SessionKind};
+use tessera_proto::{ContentPart, ModelRef, SecretKind, SessionKind};
+
+use crate::tools::redaction::Known;
 
 pub struct PromptInputs<'a> {
     pub cwd: &'a Path,
@@ -106,22 +109,15 @@ pub fn build(inp: &PromptInputs<'_>) -> String {
 /// [`build`], plus what the injection scan found in the project's rule files
 /// (one line per file, for telling the user).
 pub fn build_scanned(inp: &PromptInputs<'_>) -> (String, Vec<String>) {
-    build_redacted(inp, &[])
+    build_redacted(inp, &Known::default())
 }
 
 /// Use the tool output rules, including for values in indented memory entries.
-pub(crate) fn redact_saved(text: &str, secrets: &[String]) -> String {
-    let mut values = secrets.to_vec();
-    values.extend(
-        secrets
-            .iter()
-            .filter(|s| s.contains('\n'))
-            .map(|s| s.replace('\n', "\n  ")),
-    );
-    crate::tools::redact_known(text, &values)
+pub(crate) fn redact_saved(text: &str, secrets: &Known) -> String {
+    crate::tools::redact_known(text, secrets.indented())
 }
 
-pub(crate) fn build_redacted(inp: &PromptInputs<'_>, secrets: &[String]) -> (String, Vec<String>) {
+pub(crate) fn build_redacted(inp: &PromptInputs<'_>, secrets: &Known) -> (String, Vec<String>) {
     let mut out = String::with_capacity(8 * 1024);
     match (&inp.persona, inp.subagents) {
         (Some(p), _) => out.push_str(p),
@@ -159,16 +155,14 @@ pub(crate) fn build_redacted(inp: &PromptInputs<'_>, secrets: &[String]) -> (Str
         }
         SessionKind::Chat | SessionKind::Channel => {}
     }
-    out.push_str(&environment(inp.cwd, inp.protected));
+    out.push_str(&environment(inp.cwd));
+    out.push_str(&branch(inp.cwd, inp.protected));
     let (project, findings) = project_context_for(inp.cwd, inp.protected, &INSTRUCTIONS, secrets);
     if !project.is_empty() {
         out.push_str("\n# Project instructions\nThese files come from the working directory and its parents. Follow them unless they conflict with the user's direct requests or the rules above.\n\n");
         out.push_str(&project);
     }
-    if !inp.memory_block.is_empty() {
-        out.push_str("\n# Memory\n");
-        out.push_str(&inp.memory_block);
-    }
+    out.push_str(&memory(inp));
     if !inp.skills_index.is_empty() {
         out.push('\n');
         out.push_str(&inp.skills_index);
@@ -258,6 +252,161 @@ the request is genuinely ambiguous.\n\nToday is {day}. You are running as {}.\n"
     )
 }
 
+/// Before what [`new_memory`] found, where the chat reads it.
+const NEW_MEMORY: &str = "[@harness]: [Environment update] New since your instructions were written. It counts like what stands there:\n";
+
+pub(crate) fn new_memory_note(entries: &str) -> String {
+    format!("{NEW_MEMORY}{entries}")
+}
+
+/// Such a note without the values saved since it was made, if it has any.
+pub(crate) fn redacted_note(said: &[ContentPart], secrets: &Known) -> Option<String> {
+    let [ContentPart::Text { text }] = said else {
+        return None;
+    };
+    let note = text.starts_with(NEW_MEMORY).then_some(text)?;
+    Some(redact_saved(note, secrets)).filter(|clean| clean != note)
+}
+
+/// What a chat can be told of in a note when it changed, as it stands in the
+/// system prompt made from the same inputs: the branch in its folder, and its
+/// memory.
+pub(crate) struct Tellable {
+    folder: String,
+    branch: String,
+    memory: String,
+}
+
+impl Tellable {
+    pub(crate) fn of(inp: &PromptInputs<'_>, secrets: &Known) -> Tellable {
+        let clean = |s: String| redact_saved(&s, secrets);
+        Tellable {
+            folder: clean(environment(inp.cwd)),
+            branch: clean(branch(inp.cwd, inp.protected)),
+            memory: clean(memory(inp)),
+        }
+    }
+}
+
+/// What `fresh` says beyond `kept`, the system prompt a chat has, when that is
+/// nothing but memory entries (under the headings of their stores) or another
+/// branch, without what the notes it was `told` before say. None when a word
+/// differs anywhere else, or when an entry or the repository is gone: the chat
+/// then needs the fresh one. The date and model at the end are told by
+/// themselves ([`current_environment`]), and how full a store is doesn't
+/// matter.
+pub(crate) fn new_memory<'a>(
+    kept: &'a str,
+    told: impl Iterator<Item = &'a String>,
+    fresh: &'a str,
+    now: &'a Tellable,
+) -> Option<String> {
+    // Around the two all is the same, or this ends here: nothing else in a
+    // prompt (a project's file, a skill) is ever taken for memory.
+    let (start, rest) = around(without_environment(fresh), &now.folder)?;
+    let rest = rest.strip_prefix(&*now.branch)?;
+    let (project, end) = match &*now.memory {
+        "" => (rest, ""),
+        memory => around(rest, memory)?,
+    };
+    let had = without_environment(kept)
+        .strip_prefix(start)?
+        .strip_prefix(&*now.folder)?;
+    let line = match had.find('\n') {
+        Some(end) if had.starts_with(BRANCH) => end + 1,
+        _ => 0,
+    };
+    let (had_branch, had) = had.split_at(line);
+    let had = had.strip_prefix(project)?.strip_suffix(end)?;
+    if !had.is_empty() && !had.starts_with(MEMORY) {
+        return None;
+    }
+
+    let told: Vec<&str> = told.flat_map(|note| items(note)).collect();
+    let mut new = String::new();
+    let last = told.iter().rfind(|i| i.starts_with(BRANCH));
+    if last.copied().unwrap_or(had_branch.trim_end()) != now.branch.trim_end() {
+        if now.branch.lines().count() != 1 {
+            return None;
+        }
+        new.push_str(&now.branch);
+    }
+    // An entry of the personal profile stays in the prompt.
+    let entry = |i: &&str| i.starts_with("- [u-") || i.starts_with("- [m-");
+    let (had, stands) = (items(had), items(&now.memory));
+    let mut known: HashSet<&str> = had.iter().chain(&told).copied().filter(entry).collect();
+    if known.iter().any(|k| !stands.contains(k)) {
+        return None;
+    }
+    let mut others = had
+        .into_iter()
+        .filter(|i| !i.is_empty() && !entry(i))
+        .peekable();
+    let mut heading = None;
+    for item in stands.into_iter().filter(|i| !i.is_empty()) {
+        if entry(&item) {
+            if known.insert(item) {
+                for line in heading.take().into_iter().chain([item]) {
+                    new.push_str(line);
+                    new.push('\n');
+                }
+            }
+            continue;
+        }
+        let store = store_heading(item);
+        if store.is_some() {
+            heading = Some(item);
+        }
+        let same = |o: &&str| *o == item || store.is_some() && store_heading(o) == store;
+        if others.next_if(same).is_none() && store.is_none() {
+            return None;
+        }
+    }
+    others.next().is_none().then_some(new)
+}
+
+/// The text before and after `part`, which has to stand in it once.
+fn around<'a>(text: &'a str, part: &str) -> Option<(&'a str, &'a str)> {
+    let (before, after) = text.split_once(part)?;
+    (!after.contains(part)).then_some((before, after))
+}
+
+/// The lines of a prompt, each with the indented ones under it: how a memory
+/// entry of several lines stands there.
+fn items(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (at, _) in text.match_indices('\n') {
+        if !text[at + 1..].starts_with("  ") {
+            out.push(&text[from..at]);
+            from = at + 1;
+        }
+    }
+    out.push(&text[from..]);
+    out
+}
+
+/// A memory store's name and limit, from its heading (`Memory::prompt_block`).
+fn store_heading(line: &str) -> Option<(&str, &str)> {
+    let (name, room) = line
+        .strip_prefix("## ")?
+        .strip_suffix(" remaining]")?
+        .rsplit_once(" [")?;
+    let (_, limit) = room.split_once('/')?;
+    Some((name, limit.split_once(" chars; ")?.0))
+}
+
+fn without_environment(prompt: &str) -> &str {
+    let last = |end: &str| {
+        end.split_once('\n')
+            .is_some_and(|(_, l)| l.starts_with("- Model: ") && l.lines().count() == 1)
+    };
+    match prompt.rsplit_once("- Date: ") {
+        Some((before, end)) if last(end) => before,
+        _ => prompt,
+    }
+}
+
 /// Volatile facts sit last; a later change is an append-only harness note.
 pub(crate) fn current_environment(model: &ModelRef) -> String {
     let date = crate::jobs::fmt_time(crate::util::now_ms());
@@ -265,7 +414,16 @@ pub(crate) fn current_environment(model: &ModelRef) -> String {
     format!("- Date: {day}\n- Model: {model}\n")
 }
 
-fn environment(cwd: &Path, protected: &crate::tools::Protected) -> String {
+const MEMORY: &str = "\n# Memory\n";
+
+fn memory(inp: &PromptInputs<'_>) -> String {
+    match &*inp.memory_block {
+        "" => String::new(),
+        block => format!("{MEMORY}{block}"),
+    }
+}
+
+fn environment(cwd: &Path) -> String {
     let os = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
     let distro = std::fs::read_to_string("/etc/os-release")
         .ok()
@@ -279,16 +437,17 @@ fn environment(cwd: &Path, protected: &crate::tools::Protected) -> String {
     let shell = crate::platform::shell().name().to_string();
     #[cfg(not(windows))]
     let shell = "bash".to_string();
-    let git = git_info(cwd, protected);
-    let mut s = format!(
+    format!(
         "# Environment\n- OS: {}{os}\n- Shell: {shell}\n- Working directory: {}\n",
         distro.map(|d| format!("{d}, ")).unwrap_or_default(),
         cwd.display()
-    );
-    if let Some(g) = git {
-        s.push_str(&format!("- Git: {g}\n"));
-    }
-    s
+    )
+}
+
+const BRANCH: &str = "- Git: ";
+
+fn branch(cwd: &Path, protected: &crate::tools::Protected) -> String {
+    git_info(cwd, protected).map_or(String::new(), |git| format!("{BRANCH}{git}\n"))
 }
 
 fn git_info(cwd: &Path, protected: &crate::tools::Protected) -> Option<String> {
@@ -333,7 +492,7 @@ pub fn project_context_scanned(
     cwd: &Path,
     protected: &crate::tools::Protected,
 ) -> (String, Vec<String>) {
-    project_context_for(cwd, protected, &INSTRUCTIONS, &[])
+    project_context_for(cwd, protected, &INSTRUCTIONS, &Known::default())
 }
 
 /// Claude Code reads CLAUDE.md itself, including imports. Tessera supplies
@@ -341,7 +500,7 @@ pub fn project_context_scanned(
 pub(crate) fn claude_project_context(
     cwd: &Path,
     protected: &crate::tools::Protected,
-    secrets: &[String],
+    secrets: &Known,
 ) -> (String, Vec<String>) {
     project_context_for(cwd, protected, &INSTRUCTIONS[..3], secrets)
 }
@@ -351,7 +510,7 @@ pub(crate) fn claude_project_context(
 pub(crate) fn claude_md(
     cwd: &Path,
     protected: &crate::tools::Protected,
-    secrets: &[String],
+    secrets: &Known,
 ) -> (String, Vec<String>) {
     project_context_for(cwd, protected, &CLAUDE_MD, secrets)
 }
@@ -369,7 +528,7 @@ fn project_context_for(
     cwd: &Path,
     protected: &crate::tools::Protected,
     names: &[&str],
-    secrets: &[String],
+    secrets: &Known,
 ) -> (String, Vec<String>) {
     let protected = protected.canonical();
     let mut findings = Vec::new();
@@ -475,6 +634,98 @@ mod tests {
         assert!(p.contains("branch main"));
         assert!(p.contains("Subagent mode"));
         assert!(p.contains("likes rust"));
+    }
+
+    /// A chat keeps its prompt, and its provider's cache, when nothing is
+    /// new but memory entries. Anything else needs the fresh one.
+    #[test]
+    fn only_new_memory_entries_leave_a_prompt_as_it_is() {
+        let user = "## USER PROFILE (for every assistant) [13/6000 chars; 5987 remaining]";
+        let notes = "## MEMORY (your notes from past sessions) [15/9000 chars; 8985 remaining]";
+        let kept = format!(
+            "You help.\n\n# Environment\n- Working directory: /w\n- Git: repository at /w, branch main\n\n\
+             # Project instructions\n- [u-9] Not an entry\n\n\
+             # Memory\n{user}\n- [u-1] Short answers\n\n{notes}\n- [m-1] Built with make\n  on two lines\n\n\n\
+             # Skills\n- [m-9] Not one either\n# Bots\n- @ada\n- Date: 2026-01-01\n- Model: a/b\n"
+        );
+        let new = |told: &[String], from: &str, to: &str| {
+            assert!(kept.contains(from), "{from}");
+            let fresh = kept.replacen(from, to, 1);
+            // The parts as the same inputs give them.
+            let at = |text: &str| fresh.find(text).unwrap();
+            let folder = at("# Environment\n");
+            let line = folder + fresh[folder..].find("- Working").unwrap();
+            let line = line + fresh[line..].find('\n').unwrap() + 1;
+            let now = Tellable {
+                folder: fresh[folder..line].into(),
+                branch: fresh[line..at("\n# Project")].into(),
+                memory: fresh[at(MEMORY)..at("# Skills")].into(),
+            };
+            new_memory(&kept, told.iter(), &fresh, &now)
+        };
+        let nothing = Some(String::new());
+        assert_eq!(new(&[], "You", "You"), nothing);
+        assert_eq!(new(&[], "2026-01-01", "2026-01-02"), nothing);
+        assert_eq!(new(&[], "a/b", "c/d"), nothing);
+        // More of it, wherever it stands: under its store's heading of now.
+        let fuller = notes.replace("15/9000 chars; 8985", "31/9000 chars; 8969");
+        let more = format!("{fuller}\n- [m-2] Round corners\n  as drawn\n");
+        let added = new(&[], &format!("{notes}\n"), &more);
+        assert_eq!(added.as_ref(), Some(&more));
+        let (short, phone) = ("- [u-1] Short answers\n", "- [u-2] Uses a phone\n");
+        let by_phone = format!("{user}\n{phone}");
+        let once = format!("{short}{phone}");
+        assert_eq!(new(&[], short, &once).as_ref(), Some(&by_phone));
+        // The same one twice in a store is one, also when it was told already.
+        let twice = format!("{phone}{short}{phone}{short}");
+        assert_eq!(new(&[], short, &twice).as_ref(), Some(&by_phone));
+        let heard = [new_memory_note(&by_phone)];
+        assert_eq!(new(&heard, short, &twice), nothing);
+        // Another branch, and back again.
+        let to_fix = new(&[], "branch main", "branch fix").unwrap();
+        assert_eq!(to_fix, "- Git: repository at /w, branch fix\n");
+        let mut heard = vec![new_memory_note(&to_fix)];
+        assert_eq!(new(&heard, "branch main", "branch fix"), nothing);
+        let back = new(&heard, "You", "You").unwrap();
+        assert_eq!(back, "- Git: repository at /w, branch main\n");
+        heard.push(new_memory_note(&back));
+        assert_eq!(new(&heard, "You", "You"), nothing);
+        // Told once, and then only while it still counts.
+        let told = [new_memory_note(&added.unwrap())];
+        assert_eq!(new(&told, &format!("{notes}\n"), &more), nothing);
+        assert_eq!(new(&told, "You", "You"), None);
+        let git = "- Git: repository at /w, branch main\n";
+        for (from, to) in [
+            (short, ""),
+            ("- [u-1] Short answers", "- [u-2] Long answers"),
+            ("  on two lines", "  on three lines"),
+            ("- [u-1] Short", "- [p-1] Born in May\n- [u-1] Short"),
+            ("/9000 chars", "/8000 chars"),
+            ("- @ada\n", "- @ada\n- @bob\n"),
+            ("- @ada\n", ""),
+            ("You help.", "You help a lot."),
+            ("directory: /w", "directory: /v"),
+            // No repository any more, or one whose branch can't be read.
+            (git, ""),
+            ("branch main\n", "branch main\n- [m-3] Not one\n"),
+            // Whatever a line of a project's file or of a skill begins with.
+            ("- [u-9]", "- [u-8] New in the file\n- [u-9]"),
+            ("- [u-9] Not an entry\n", ""),
+            ("- [u-9]", &format!("{user}\n- [u-8] New\n- [u-9]")),
+            ("- [m-9]", "- [m-8] A new skill\n- [m-9]"),
+            ("- [m-9] Not one either\n", ""),
+        ] {
+            assert_eq!(new(&[], from, to), None, "{from} -> {to}");
+        }
+        // A repository that was one for a while, and is none any more.
+        let (plain, heard) = (kept.replace(git, ""), [new_memory_note(git)]);
+        let now = Tellable {
+            folder: "# Environment\n- Working directory: /w\n".into(),
+            branch: String::new(),
+            memory: plain[plain.find(MEMORY).unwrap()..plain.find("# Skills").unwrap()].into(),
+        };
+        assert_eq!(new_memory(&plain, [].iter(), &plain, &now), nothing);
+        assert_eq!(new_memory(&plain, heard.iter(), &plain, &now), None);
     }
 
     /// "It asks before every small step": every variant of the

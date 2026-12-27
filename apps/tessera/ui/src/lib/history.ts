@@ -1,6 +1,6 @@
 // Work done only after the reader asks for older history.
 import { TranscriptDeriver, turnText } from "./transcript";
-import { produce, unwrap } from "solid-js/store";
+import { $RAW, produce, unwrap } from "solid-js/store";
 import { connectionGeneration } from "./connectionGeneration";
 import type { Entry } from "../proto/Entry";
 import { api, ensureLoaded, historyPaging, loadOlderHistory, loadSession, state, setState, type ToolResultEntry } from "./store";
@@ -8,6 +8,8 @@ import { api, ensureLoaded, historyPaging, loadOlderHistory, loadSession, state,
 // Readers capture their viewport at the commit boundary, not before the fetch.
 export const beforePrepend = new Map<string, Set<() => Promise<void>>>();
 
+/** What the store is to take as it is. It looks through all it is given for things of its own, here the whole chat at every page. */
+const asIs = <T extends object>(value: T): T => new Proxy(value, { get: (it, key) => key === $RAW ? it : Reflect.get(it, key) });
 const resultsOf = (entries: Entry[]) => Object.fromEntries(entries.filter((e): e is ToolResultEntry => e.kind === "tool_result").map((e) => [e.call_id, e]));
 
 export async function prependHistory(id: string): Promise<void> {
@@ -28,8 +30,9 @@ export async function prependHistory(id: string): Promise<void> {
     const first = d.entries[0]?.seq ?? Number.MAX_SAFE_INTEGER;
     const entries = snap.entries.filter((entry) => entry.seq < first);
     if (entries.length) {
-      d.entries = [...entries, ...unwrap(d.entries)];
-      d.results = { ...resultsOf(entries), ...unwrap(d.results) };
+      d.entries = asIs([...entries, ...unwrap(d.entries)]);
+      // One by one: a step on the page hears only of its own. (A later one under the same name stays.)
+      for (const [id, result] of Object.entries(resultsOf(entries))) d.results[id] ??= result;
       d.entriesVersion++;
     }
     d.hasOlderHistory = snap.history_before != null;

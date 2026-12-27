@@ -53,9 +53,9 @@ export function fingerprint(serverKey: Uint8Array): string {
 
 const Point = ed25519.Point;
 const ORDER = Point.Fn.ORDER;
-// The `spake2` crate's constants for Ed25519 (python-spake2's M and N).
-const M = Point.fromBytes(hexToBytes("15cfd18e385952982b6a8f8c7854963b58e34388c8e6dae891db756481a02312"));
-const N = Point.fromBytes(hexToBytes("f04f2e7eb734b2a8f8b472eaf9c3c632576ac64aea650b496a8a20ff00e583c3"));
+// The `spake2` crate's constants for Ed25519 (python-spake2's M and N), worked out when a browser pairs.
+const M = () => Point.fromBytes(hexToBytes("15cfd18e385952982b6a8f8c7854963b58e34388c8e6dae891db756481a02312"));
+const N = () => Point.fromBytes(hexToBytes("f04f2e7eb734b2a8f8b472eaf9c3c632576ac64aea650b496a8a20ff00e583c3"));
 const ID_DEVICE = utf8ToBytes("tessera device");
 const ID_SERVER = utf8ToBytes("tessera server");
 
@@ -101,14 +101,14 @@ export function pairStart(code: string): { message: Uint8Array; finish(serverMes
   const pwScalar = passwordScalar(pw);
   const x = randomScalar();
   // X = B·x + M·pw, sent as 'A' and the point.
-  const ours = Point.BASE.multiply(x).add(M.multiply(pwScalar)).toBytes();
+  const ours = Point.BASE.multiply(x).add(M().multiply(pwScalar)).toBytes();
   return {
     message: concatBytes(new Uint8Array([0x41]), ours),
     finish(theirMessage) {
       if (theirMessage.length !== 33 || theirMessage[0] !== 0x42) throw new Error("the server's pairing answer was invalid");
       const theirs = theirMessage.subarray(1);
       // K = (Y − N·pw)·x, then the transcript hash.
-      const k = Point.fromBytes(theirs).add(N.multiply(pwScalar).negate()).multiply(x).toBytes();
+      const k = Point.fromBytes(theirs).add(N().multiply(pwScalar).negate()).multiply(x).toBytes();
       const shared = sha256(concatBytes(sha256(pw), sha256(ID_DEVICE), sha256(ID_SERVER), ours, theirs, k));
       const salt = utf8ToBytes("tessera pairing v1");
       const toServer = hkdf(sha256, shared, salt, utf8ToBytes("device to server"), 32);
@@ -178,6 +178,10 @@ export class Opener {
   private size = 0;
   private key: Uint8Array;
   private limit: number;
+  /** The server was told that it may send packed messages. */
+  unpacks = false;
+  /** The message `open` gave last is one: `unpack` it. */
+  packed = false;
   constructor(key: Uint8Array, limit = 64 << 20) {
     this.key = key;
     this.limit = limit;
@@ -193,15 +197,52 @@ export class Opener {
     }
     this.n++;
     const flag = plain[0];
-    if (flag > 1) throw new Error("invalid frame flag");
+    this.packed = this.unpacks && flag === 3;
+    if (flag > 1 && !this.packed) throw new Error("invalid frame flag");
     this.size += plain.length - 1;
     if (this.size > this.limit) throw new Error("message too large");
     this.parts.push(plain.subarray(1));
-    if (flag !== 1) return null;
+    if (!flag) return null;
     const whole = concatBytes(...this.parts);
     this.parts = [];
     this.size = 0;
     return whole;
+  }
+}
+
+/** What this browser can unpack, for the login. (Smaller messages are here sooner than unpacked.) */
+export function unpacks() {
+  if (mispacked) return undefined;
+  try {
+    new DecompressionStream("deflate-raw");
+    return { from: 2048 };
+  } catch {
+    return undefined;
+  }
+}
+
+/** A packed message couldn't be opened here. Asked for the same again the server would send the same bytes: no more of them. */
+let mispacked = false;
+
+/** The words of a packed message. One that would become larger than `limit` is refused where it passes it. */
+export async function unpack(message: Uint8Array, limit = 64 << 20): Promise<string> {
+  return unpacked(message, limit).catch((e) => {
+    mispacked = true;
+    throw e;
+  });
+}
+async function unpacked(message: Uint8Array, limit: number): Promise<string> {
+  const stream = new Blob([message as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  const text = new TextDecoder();
+  let size = 0, words = "";
+  for (const from = stream.getReader(); ; ) {
+    const { done, value } = await from.read();
+    if (done) return words + text.decode();
+    if ((size += value.length) > limit) {
+      void from.cancel();
+      throw new Error("message too large");
+    }
+    words += text.decode(value, { stream: true });
   }
 }
 
@@ -242,7 +283,8 @@ export function handshake(serverKey: Uint8Array): { message: Uint8Array; finish(
   mixHash(serverKey);
   // -> e, es
   const e = x25519.utils.randomSecretKey();
-  const ePub = x25519.getPublicKey(e);
+  // The plain way: getPublicKey works out a table for thousands of them first, and a page needs one.
+  const ePub = x25519.getSharedSecret(e, x25519.GuBytes);
   mixHash(ePub);
   mixKey(x25519.getSharedSecret(e, serverKey));
   const message = concatBytes(ePub, encryptAndHash(EMPTY));
@@ -257,7 +299,7 @@ export function handshake(serverKey: Uint8Array): { message: Uint8Array; finish(
       try {
         decryptAndHash(reply.subarray(32));
       } catch {
-        throw new Error("The server failed to prove its identity (a different server, or its key changed). Pair this browser again.");
+        throw new Error("The server failed to prove its identity (a different server, or its key changed). Pair again.");
       }
       e.fill(0);
       const [send, receive] = noiseHkdf(ck, EMPTY);
@@ -318,7 +360,7 @@ export async function dropDeviceKey(): Promise<void> {
 /** This session's proof that the browser holds its key: a signature over the handshake hash. */
 export async function prove(handshakeHash: Uint8Array): Promise<string> {
   const pair = await stored<CryptoKeyPair | undefined>("readonly", (s) => s.get("device"));
-  if (!pair?.privateKey) throw new Error("This browser's key is gone (its site data was cleared). Pair it again.");
+  if (!pair?.privateKey) throw new Error("This browser's key is gone (its site data was cleared). Pair again.");
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, concatBytes(BROWSER_PROOF, handshakeHash));
   return b64(new Uint8Array(sig));
 }

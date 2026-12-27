@@ -5,7 +5,6 @@ import { setPhase } from "./app";
 import { tileParts } from "./dragState";
 import { setPrefs } from "./prefs";
 import { state } from "./store";
-import { setupOpen } from "./ui";
 import { ownRow } from "./util";
 import { firstFreeWorkspace, getSyncState, startPage, switchWorkspace, workspace } from "./workspace";
 
@@ -37,7 +36,6 @@ export async function enterApp(): Promise<void> {
     // A new Tessera: its first chat says where the rest is (components/chat/Beginning.tsx).
     if (!Object.keys(state.sessions).length) setPrefs("hints", "next", false);
     await (await beginning.load())?.offerAi();
-    if (setupOpen()) await until(() => document.querySelector(".setup-wizard"), 3000);
   }
   setPhase("app");
 }

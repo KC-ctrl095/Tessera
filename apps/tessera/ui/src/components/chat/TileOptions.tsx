@@ -23,6 +23,7 @@ import { daybreakAvailable, daybreakOffer, setPaneDaybreak } from "../../lib/day
 import { api, botById, call, isBotDm, isBusy, modelLabel, refreshProviders, state, upsertSession, type SessionState } from "../../lib/store";
 import { openBotEditor, setOverviewOpen, toastError } from "../../lib/ui";
 import { openBotProfile } from "../BotEditor";
+import { describeSchedule, validSchedule } from "../../lib/schedule";
 import { fmtCost, fmtTokens, plural, tildify, touchUi } from "../../lib/util";
 import { isPrivatePane, toggleMaximize, workspace } from "../../lib/workspace";
 import { Icon, type IconName } from "../icons";
@@ -123,7 +124,7 @@ export function TileOptions(props: {
   /** Its rows change. A sheet keeps its height, so the rows stay under the thumb. */
   const go = (to?: Page) => {
     const from = page();
-    if (dialog.closest(".as-sheet")) dialog.style.minHeight = `${dialog.offsetHeight}px`;
+    dialog.style.minHeight = dialog.closest(".as-sheet") ? `${dialog.offsetHeight}px` : "";
     setPage(to);
     dialog.closest(".popover")!.scrollTop = 0;
     dialog.querySelector<HTMLElement>(to ? ".opt-back" : `[data-page="${from}"]`)?.focus({ preventScroll: true });
@@ -315,6 +316,9 @@ function AllowedRow(props: { key: string; all: () => Allowed[] }) {
   const takeBack = async () => {
     if (going()) return;
     setGoing(true);
+    // Its row goes, the menu keeps its height: one that opened upwards would bring another choice under the pointer.
+    const menu = row.closest<HTMLElement>(".tile-opts")!;
+    menu.style.minHeight = `${menu.offsetHeight}px`;
     const next = row.nextElementSibling?.querySelector<HTMLElement>(".icon-btn") ?? row.parentElement?.querySelector<HTMLElement>("[aria-checked=true], .opt-back");
     try {
       const had = row.contains(document.activeElement);
@@ -330,19 +334,21 @@ function AllowedRow(props: { key: string; all: () => Allowed[] }) {
     <div ref={row} class="opt-allowed">
       <button type="button" class="menu-item" aria-expanded={open()} onClick={() => setOpen(!open())}>
         <span class="menu-text">
-          <span class="menu-label">{upper(it().words)}</span>
+          <span class="menu-label">{upper(inWords(it().words))}</span>
           <Show when={it().whose}><span class="menu-desc">{it().whose}</span></Show>
           <Show when={open()}><span class="menu-desc">{`Covers ${it().covers || "requests like the one you allowed"}.`}</span></Show>
-          <Show when={open() && it().asked}><span class="menu-desc">{`Allowed for: ${it().asked}`}</span></Show>
+          <Show when={open() && it().asked && it().asked !== it().words}><span class="menu-desc">{`Allowed for: ${inWords(it().asked!)}`}</span></Show>
         </span>
       </button>
-      <button type="button" class="icon-btn" aria-label={`Take back: ${it().words}`} data-tip="Take back" disabled={going()} onClick={() => void takeBack()}>
+      <button type="button" class="icon-btn" aria-label={`Take back: ${inWords(it().words)}`} data-tip="Take back" disabled={going()} onClick={() => void takeBack()}>
         <Icon name="x" size={15} />
       </button>
     </div>
   );
 }
 const upper = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** A schedule by when it comes, as on its card: "Every day at 6:00 PM · Frost check" (the server has "0 18 * * * · …"). */
+const inWords = (s: string) => s.replace(/^(.+?)(?= · )/, (at) => (validSchedule(at) ? describeSchedule(at) : at));
 
 const Line = () => <div class="menu-sep" role="separator" />;
 

@@ -19,6 +19,7 @@ async fn usage(engine: &Engine) -> UsageReport {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         },
     )
     .await

@@ -253,7 +253,8 @@ export function Workspace(props: { drawer: boolean }) {
     const id = (now.full ?? was.full)!, o = seen(was, id), n = seen(now, id), tile = el(id);
     if (!tile) return;
     // The text has its new width from the first frame on. Where the surface is still wider than that, its shadow is the surface.
-    const on = { zIndex: 8, boxShadow: `0 0 0 4000px ${getComputedStyle(tile).backgroundColor}` };
+    // (`add` to no transform at all is the same. But WebKit then moves it with its edge, in one picture, not ahead of it.)
+    const on = { composite: "add" as const, zIndex: 8, boxShadow: `0 0 0 4000px ${getComputedStyle(tile).backgroundColor}` };
     move(tile, [
       { ...on, transform: `translate(${o.x - n.x}px, ${o.y - n.y}px)`, clipPath: `inset(0 ${n.w - o.w}px ${n.h - o.h}px 0)` },
       { ...on, transform: "none", clipPath: "inset(0)" },

@@ -1,9 +1,10 @@
 // An answer never moves when its turn ends. What it was written under folds away above it (the plan, a report on the
 // way, the last note), the row with Copy and More comes in under it, the line above the message box goes: its words
-// stay where they stood, in every frame that is painted. On a page that scrolls, on one that has nothing to scroll,
-// held at its opening, and followed at its end.
-// One thing comes before that: what was asked stays in view. A few closing words get the note before them back over
-// them, and where the question would have to leave the view for it, the note has its old place and they go under it.
+// stay where they stood, in every frame that is painted. Held at its opening, and followed at its end.
+// Two things come before that. What was asked stays in view: a few closing words get the note before them back over them,
+// and where the question would have to leave the view for it, the note has its old place and they go under it. And a chat
+// that has room for all it holds stands whole in the view (stays-whole.mjs): the question doesn't move, no gap is left
+// over it, and the answer goes up once, in the frame in which something folds away over it.
 import { SHOTS, check, device, finish, mock, run, signIn, sleep } from './cdp.mjs';
 
 const only = process.env.ONLY?.split(',');
@@ -97,10 +98,12 @@ run(async () => {
       const most = Math.max(...[...r.first, ...r.last].map(Math.abs));
       const state = await p.eval(`({ folded: !${t}.querySelector('.plan-block, .work-note, .work-report'), way: !!document.querySelector('.pane.focused .jump-latest'), line: ${t}.querySelector('.item-fold .turn-fold-sum')?.textContent })`);
       // (In the first of these the note that comes back would push the question out: they change places once instead.)
-      const under = n === 1;
-      check(r.live > 3 && r.ended > 10 && !r.gone && state.folded && (under ? r.asked <= 1 && r.path.length === 2 && most < 60 : most <= 1) && state.way === (lines === 40 && !latest),
+      // (Nor does it on a page that has room for everything: the answer goes up there with what folds away, once and at once.)
+      const under = n === 1, whole = !history && lines < 40, by = r.path.at(-1)[1] - r.path[0][1];
+      check(r.live > 3 && r.ended > 10 && !r.gone && state.folded && (whole ? r.asked <= 1 && r.path.length === 2 && (under ? by > 0 && by < 60 : by < 0) : most <= 1) && state.way === (lines === 40 && !latest),
         under ? `${name} ${what}: the question stays where it is when the turn ends, and the answer goes under the note that is back, once (${most.toFixed(1)}px)`
-          : `${name} ${what}: the answer stays where it is when the turn ends (at most ${most.toFixed(1)}px)`, { path: r.path, asked: r.asked, live: r.live, ended: r.ended, gone: r.gone, ...state });
+          : whole ? `${name} ${what}: the question stays where it is when the turn ends, and the answer goes up once, with what folds away over it (${most.toFixed(1)}px)`
+            : `${name} ${what}: the answer stays where it is when the turn ends (at most ${most.toFixed(1)}px)`, { path: r.path, asked: r.asked, live: r.live, ended: r.ended, gone: r.gone, ...state });
       if (n === 3 || n === 9) await p.shot(`${SHOTS}/end-${name}-${n}.png`);
     }
     // Words that end their message together with a call are no answer: they stay grey, also in the moment before the

@@ -208,6 +208,23 @@ run(async () => {
     await q.waitFor(`document.querySelector('.bot-editor #be-name')`, 8000);
     check(!(await q.eval(`!!document.querySelector('.bot-editor .bot-tasks, .bot-editor #bot-chat-access')`)), "a new bot on a phone starts short too");
     await q.shot(`${SHOTS}/homes-new-bot-phone-${theme}.png`);
+    // Every picture but one belongs to a bot already: the next new one gets that.
+    await ui(q, `m.setBotEditor(null)`);
+    await sleep(400);
+    const left = await q.eval(`Promise.all([__mod('lib/store.ts'), __mod('avatars/index.ts')]).then(([s, a]) => {
+      const all = a.ALL_AVATARS.map((x) => 'm:' + x.id), left = all.splice(${theme === "dark" ? 7 : 31}, 1)[0], one = JSON.parse(JSON.stringify(s.state.bots[0]));
+      s.setState('bots', all.map((avatar, i) => ({ ...one, id: 'bot_taken' + i, handle: 'taken' + i, name: 'Taken ' + i, avatar })));
+      return left;
+    })`);
+    await ui(q, `m.openBotEditor(null)`);
+    await q.waitFor(`document.querySelector('.bot-editor #be-name')`, 8000);
+    await q.eval(`(() => { const e = document.querySelector('.bot-editor #be-name'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set.call(e, 'Storeroom'); e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await q.clickText(".be-actions button", "Create and edit");
+    const list = await wsClient("Homes bots");
+    let newest;
+    for (let i = 0; i < 40 && !newest; i++) (await sleep(150), newest = (await list.rpc("list_bots", {})).result.find((b) => b.name === "Storeroom"));
+    check(!!newest && newest.avatar === left, "a new bot gets a picture that no other bot has", { left, got: newest?.avatar });
+    list.close();
     check(!q.errors.length, "no page errors (phone)", q.errors);
     await q.close();
   }

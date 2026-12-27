@@ -11,34 +11,33 @@ import { Unfold } from "./settings/kit";
 
 /** Named models in the chart; the rest fold into one. */
 const MAX_SERIES = 7;
-const SLOTS = 16;
+/** The colours in usage.css. */
+const SLOTS = 24;
 
 // ── colours ──────────────────────────────────────────────────────────────
 
-/** The biggest models of the whole history have a colour of their own, the same in every view and after a restart. */
+/**
+ * A model keeps the colour it was first drawn in, in every view and after a restart. Those drawn last stand at the
+ * end: with every colour given away, a new model takes the one that wasn't seen for longest.
+ */
 const own = new Map<string, number>(lsGet<[string, number][]>("tessera.usage.colors", []));
-function claim(biggest: string[]) {
-  const keep = new Set(biggest.slice(0, SLOTS));
-  for (const key of keep) {
-    if (own.has(key)) continue;
-    const taken = new Set([...own].filter(([k]) => keep.has(k)).map(([, s]) => s));
+function slotsFor(keys: string[]): number[] {
+  for (const k of keys) {
+    const slot = own.get(k);
+    if (slot === undefined) continue;
+    own.delete(k);
+    own.set(k, slot);
+  }
+  for (const k of keys) {
+    if (own.has(k)) continue;
+    if (own.size >= SLOTS) own.delete(own.keys().next().value!);
+    const taken = new Set(own.values());
     let slot = 0;
     while (taken.has(slot)) slot++;
-    for (const [k, s] of own) if (s === slot) own.delete(k);
-    own.set(key, slot);
+    own.set(k, slot);
   }
   lsSet("tessera.usage.colors", [...own]);
-}
-/** A colour for each of these: its own, the others get what is left. */
-function slotsFor(keys: string[]): number[] {
-  const taken = new Set(keys.map((k) => own.get(k)));
-  let free = 0;
-  return keys.map((k) => {
-    const mine = own.get(k);
-    if (mine !== undefined) return mine;
-    while (taken.has(free)) free++;
-    return free++;
-  });
+  return keys.map((k) => own.get(k)!);
 }
 
 interface Series {
@@ -77,8 +76,6 @@ export function UsageChart(props: {
   what: string;
   byModel: boolean;
   name: (model: string) => string;
-  /** The models of the whole history by size (once it is here): the first ones keep their colours. */
-  biggest: string[];
   onWin: (win: Span) => void;
   onPick: (pick: Span | null) => void;
   onOpen: (span: Span) => void;
@@ -87,7 +84,7 @@ export function UsageChart(props: {
   children?: JSX.Element;
   /** The numbers behind one column, for the table. */
   totals: (span: Span) => UsageTotals;
-  columns: { head: string; cell: (t: UsageTotals) => string; title?: (t: UsageTotals) => string }[];
+  columns: { head: string; cell: (t: UsageTotals, span: Span) => string; title?: (t: UsageTotals) => string }[];
 }) {
   let wrap!: HTMLDivElement;
   let svg!: SVGSVGElement;
@@ -121,15 +118,12 @@ export function UsageChart(props: {
   /** What a column counts: nothing after today. */
   const counted = (c: Span): Span => (unit() === "hour" ? c : [c[0], Math.min(c[1], props.today + 1)]);
 
-  /** (Before anything is drawn: a colour given later would only be seen on the next visit.) */
-  const claimed = createMemo(on(() => props.biggest.join("\n"), (all) => { if (all) claim(props.biggest); return all; }));
   /** The models drawn one by one (biggest first in the time shown) and the rest. */
   const series = createMemo<Series[]>((was) => {
     if (held() && was.length) return was;
     if (!props.byModel) return [{ key: "", label: "All models", color: "var(--series-1)" }];
     const ranked = [...props.track.models.keys()].map((k) => [k, add(k, props.win)] as const).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
     const named = ranked.slice(0, ranked.length > MAX_SERIES + 1 ? MAX_SERIES : MAX_SERIES + 1).map(([k]) => k);
-    claimed();
     const slots = slotsFor(named), out = named.map((key, i) => ({ key, label: props.name(key), color: `var(--series-${slots[i] + 1})` }));
     if (ranked.length > named.length) out.push({ key: "", label: `${ranked.length - named.length} other models`, color: "var(--series-other)" });
     return out;
@@ -671,7 +665,7 @@ export function UsageChart(props: {
                   {(r) => (
                     <tr>
                       <th scope="row">{spanText(r.c, props.today)}</th>
-                      <For each={props.columns}>{(c) => <td title={c.title?.(r.t)}>{c.cell(r.t)}</td>}</For>
+                      <For each={props.columns}>{(c) => <td title={c.title?.(r.t)}>{c.cell(r.t, r.c)}</td>}</For>
                     </tr>
                   )}
                 </For>

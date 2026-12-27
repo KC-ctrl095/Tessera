@@ -24,11 +24,13 @@ use std::path::Path;
 use base64::Engine;
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
+use similar::TextDiff;
 use tessera_proto::{ContentPart, plain_text};
 
 use super::filecache::{FileCache, RangeSet};
 use super::images::{self, mime_for_path as is_image};
 use super::linemap::{LineMap, Mapped, split_lines};
+use super::redaction::Known;
 use super::{Risk, Tool, ToolCtx, ToolKind, ToolOutput, arg_str, opt_str, opt_u64};
 
 const DEFAULT_LIMIT: usize = 1000;
@@ -60,15 +62,32 @@ pub fn file_tag(content: &str) -> String {
 /// Check the object opened for this operation, not an earlier resolution.
 /// A different approval target requires a new call; never silently widen it.
 pub(crate) fn startup_path(path: &Path) -> bool {
-    let canon = super::canonical(path);
-    crate::node::server_startup_paths(dirs::home_dir().as_deref())
+    startup_places()(path)
+}
+
+/// [`startup_path`] for all the words of one command: where the startup files
+/// are, some of them through links, is looked up once, now.
+pub(crate) fn startup_places() -> impl Fn(&Path) -> bool {
+    let places: Vec<_> = crate::node::server_startup_paths(dirs::home_dir().as_deref())
         .iter()
-        .any(|p| canon.starts_with(super::canonical(p)))
+        .map(|p| super::canonical(p))
+        .collect();
+    move |path| {
+        let canon = super::canonical(path);
+        // (What is below a place has the place's own name on its way.)
+        let parts: Vec<_> = canon.iter().collect();
+        let named = |place: &Path| place.file_name().is_none_or(|name| parts.contains(&name));
+        places.iter().filter(|place| named(place)).any(|place| {
+            #[cfg(test)]
+            crate::platform::counted::note_here("compared with a startup file");
+            canon.starts_with(place)
+        })
+    }
 }
 
 pub(crate) fn startup_write(tool: &str, args: &Value, ctx: &ToolCtx) -> bool {
     matches!(tool, "write" | "edit")
-        && ctx.host.sandbox().is_some()
+        && ctx.host.sandboxed()
         && super::patch::written(tool, args)
             .iter()
             .any(|p| startup_path(&ctx.resolve(p)))
@@ -88,7 +107,7 @@ pub(crate) fn authorize_file(path: &Path, ctx: &ToolCtx, write: bool) -> Result<
         Risk::Block { reason } => Err(reason),
         Risk::Ask { key, .. }
             if (mode != tessera_proto::PermissionMode::Auto
-                || (write && ctx.host.sandbox().is_some() && startup_path(path)))
+                || (write && ctx.host.sandboxed() && startup_path(path)))
                 && !super::patch::cleared(ctx.cleared.as_deref(), &key) =>
         {
             Err(
@@ -120,18 +139,12 @@ pub(crate) async fn authorized_bytes(
 ) -> Result<Vec<u8>, String> {
     let path = path.to_path_buf();
     let ctx = ctx.clone();
-    tokio::task::spawn_blocking(move || authorized_bytes_sync(&path, &ctx, max))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-pub(crate) fn authorized_bytes_sync(
-    path: &Path,
-    ctx: &ToolCtx,
-    max: u64,
-) -> Result<Vec<u8>, String> {
-    let opened = super::file_object::Opened::open(path).map_err(|e| e.to_string())?;
-    authorized_opened_bytes(&opened, ctx, max)
+    let read = move || {
+        let opened = super::file_object::Opened::open(&path).map_err(|e| e.to_string())?;
+        authorized_opened_bytes(&opened, &ctx, max)
+    };
+    let read = tokio::task::spawn_blocking(read);
+    read.await.map_err(|e| e.to_string())?
 }
 
 pub(crate) fn authorized_opened_bytes(
@@ -139,11 +152,22 @@ pub(crate) fn authorized_opened_bytes(
     ctx: &ToolCtx,
     max: u64,
 ) -> Result<Vec<u8>, String> {
-    use std::io::Read as _;
     authorize_file(&opened.path, ctx, false)?;
     if super::credential_file(&opened.path) {
         return Err("Credential files cannot be copied by this operation.".into());
     }
+    allowed_bytes(opened, ctx, max, false)
+}
+
+/// The rest of [`authorized_opened_bytes`], once it is decided about the
+/// file's place: it has to be there still, before and after it is read.
+/// `only_text`: see [`super::file_object::Opened::read_whole`].
+pub(crate) fn allowed_bytes(
+    opened: &super::file_object::Opened,
+    ctx: &ToolCtx,
+    max: u64,
+    only_text: bool,
+) -> Result<Vec<u8>, String> {
     opened.check_path().map_err(|e| e.to_string())?;
     let meta = opened.file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() > max {
@@ -152,10 +176,8 @@ pub(crate) fn authorized_opened_bytes(
     if ctx.cancel.is_cancelled() {
         return Err("The read was cancelled.".into());
     }
-    let mut bytes = Vec::new();
-    (&opened.file)
-        .take(max.saturating_add(1))
-        .read_to_end(&mut bytes)
+    let bytes = opened
+        .read_whole(&meta, max, only_text)
         .map_err(|e| e.to_string())?;
     opened.check_path().map_err(|e| e.to_string())?;
     if ctx.cancel.is_cancelled() || bytes.len() as u64 > max {
@@ -167,6 +189,17 @@ pub(crate) fn authorized_opened_bytes(
 pub(crate) async fn authorized_text(path: &Path, ctx: &ToolCtx) -> Result<String, String> {
     String::from_utf8(authorized_bytes(path, ctx, 16 * 1024 * 1024).await?)
         .map_err(|e| e.to_string())
+}
+
+/// `String::from_utf8_lossy`, which goes through a text character by
+/// character: nearly every file is fine as it is, and that is seen much faster.
+pub(super) fn text_of(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.into();
+    }
+    #[cfg(test)]
+    crate::platform::counted::note_here("texts gone through");
+    String::from_utf8_lossy(bytes)
 }
 
 pub struct Read;
@@ -591,10 +624,10 @@ async fn read_opened(
         ));
         return (out, None);
     }
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let text = text_of(&bytes).into_owned();
     let offset = opt_u64(args, "offset").unwrap_or(1).max(1) as usize;
     let secrets = ctx.host.secrets();
-    let policy = (&secrets[..], ctx.host.redact_patterns());
+    let policy = (&secrets, ctx.host.redact_patterns());
     if let Some(column) = column {
         // An excerpt is not a full line the model can replace by line number.
         return (read_columns(&text, offset, column, max_bytes, policy), None);
@@ -622,7 +655,7 @@ async fn read_opened(
 
 /// Both ordinary reads and explicit column reads use the same coordinate
 /// space: the complete line after redaction, not a slice of the raw file.
-fn clean_line(line: &str, (secrets, patterns): (&[String], bool)) -> (String, usize) {
+fn clean_line(line: &str, (secrets, patterns): (&Known, bool)) -> (String, usize) {
     let (visible, hidden) = crate::scan::strip_hidden(line);
     (super::redaction::text(&visible, secrets, patterns), hidden)
 }
@@ -641,7 +674,7 @@ fn read_columns(
     offset: usize,
     column: u64,
     max_bytes: usize,
-    policy: (&[String], bool),
+    policy: (&Known, bool),
 ) -> ToolOutput {
     let Some(line) = text.lines().nth(offset - 1) else {
         return ToolOutput::error(format!("There is no line {offset}."));
@@ -697,7 +730,7 @@ fn render_view_within(
     offset: usize,
     limit: usize,
     max_bytes: usize,
-    policy: Option<(&[String], bool)>,
+    policy: Option<(&Known, bool)>,
 ) -> View {
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len();
@@ -977,7 +1010,7 @@ fn unseen_write(ctx: &ToolCtx, path: &Path, bytes: &[u8], content: &str) -> Opti
         return None;
     }
     // The tag a read shows (lossy for text that isn't UTF-8).
-    let text = String::from_utf8_lossy(bytes);
+    let text = text_of(bytes);
     let now = file_tag(&text);
     if cache.version(&ctx.session_id, path, &now).is_some() {
         return None;
@@ -1122,7 +1155,7 @@ fn opened_write_risk(canon: &Path, path: &Path, ctx: &ToolCtx) -> Risk {
     // command sandbox on, commands can read them but never change them (a
     // change would run outside the sandbox at the next start), and nor can
     // these tools, whatever the permission mode.
-    if ctx.host.sandbox().is_some()
+    if ctx.host.sandboxed()
         && crate::node::server_program_paths(dirs::home_dir().as_deref())
             .iter()
             .any(|k| canon.starts_with(super::canonical(k)))
@@ -1134,8 +1167,8 @@ fn opened_write_risk(canon: &Path, path: &Path, ctx: &ToolCtx) -> Risk {
             ),
         };
     }
-    if let Some((spec, _)) = ctx.host.sandbox()
-        && spec.programs.iter().any(|k| canon.starts_with(k))
+    if let Some(programs) = ctx.host.kept_programs()
+        && programs.iter().any(|k| canon.starts_with(k))
     {
         return Risk::Block {
             reason: format!(
@@ -1167,7 +1200,7 @@ fn opened_write_risk(canon: &Path, path: &Path, ctx: &ToolCtx) -> Risk {
         };
     }
     let s = canon.to_string_lossy();
-    if sensitive(canon) || (ctx.host.sandbox().is_some() && startup_path(canon)) {
+    if sensitive(canon) || (ctx.host.sandboxed() && startup_path(canon)) {
         return Risk::Ask {
             reason: format!("Changes a system or start-up file\n{s}"),
             key: super::file_key("write", canon),
@@ -1238,16 +1271,23 @@ pub(crate) fn sensitive(p: &Path) -> bool {
 
 /// (+lines, −lines, unified diff)
 pub fn diff_stats(old: &str, new: &str, name: &str) -> (usize, usize, String) {
-    diff_stats_redacted(old, new, name, &[])
+    diff_stats_redacted(&compare(old, new), name, &Known::default())
 }
 
-fn diff_stats_redacted(
-    old: &str,
-    new: &str,
+/// The old and the new text, line by line.
+type Compared<'t> = TextDiff<'t, 't, 't, str>;
+
+fn compare<'t>(old: &'t str, new: &'t str) -> Compared<'t> {
+    #[cfg(test)]
+    crate::platform::counted::note_here("texts compared");
+    TextDiff::from_lines(old, new)
+}
+
+fn diff_stats_redacted<'t>(
+    diff: &'t Compared<'t>,
     name: &str,
-    secrets: &[String],
+    secrets: &Known,
 ) -> (usize, usize, String) {
-    let diff = similar::TextDiff::from_lines(old, new);
     let mut added = 0;
     let mut removed = 0;
     for change in diff.iter_all_changes() {
@@ -1274,8 +1314,7 @@ fn diff_stats_redacted(
 /// Compact post-edit view: changed regions with *new* line numbers, so the
 /// model can keep editing without re-reading. Also returns the new line
 /// numbers it showed.
-fn change_preview(old: &str, new: &str, secrets: &[String]) -> (String, Vec<usize>) {
-    let diff = similar::TextDiff::from_lines(old, new);
+fn change_preview(diff: &Compared<'_>, secrets: &Known) -> (String, Vec<usize>) {
     let mut out = String::new();
     let mut lines = Vec::new();
     let mut shown = 0;
@@ -1372,27 +1411,26 @@ pub(crate) async fn commit(
     .map_err(|e| format!("Cannot write {display}: {e}"))?;
     let base = old.unwrap_or("");
     let secrets = ctx.host.secrets();
-    let (added, removed, diff) = diff_stats_redacted(base, new, display, &secrets);
-    let (preview, shown) = change_preview(base, new, &secrets);
+    // (A big file is compared once for the result and once for the numbers of
+    // its lines.)
+    let compared = compare(base, new);
+    let (added, removed, diff) = diff_stats_redacted(&compared, display, &secrets);
+    let (preview, shown) = change_preview(&compared, &secrets);
+    let tag = file_tag(new);
     if let Some(cache) = ctx.host.file_cache() {
+        let (session, now) = (&ctx.session_id, (new, tag.as_str()));
         if whole {
-            cache.wrote(&ctx.session_id, path, old, new, 1..=new.lines().count());
+            let all = 1..=new.lines().count();
+            cache.wrote(session, path, old, now, None, all);
         } else {
-            let written = LineMap::new(base, new)
-                .changed_lines()
-                .map(|i| i + 1)
-                .collect::<Vec<_>>();
-            cache.wrote(
-                &ctx.session_id,
-                path,
-                old,
-                new,
-                written.into_iter().chain(shown),
-            );
+            let map = LineMap::new(base, new);
+            let written: Vec<_> = map.changed_lines().map(|i| i + 1).collect();
+            let written = written.into_iter().chain(shown);
+            cache.wrote(session, path, old, now, Some(map), written);
         }
     }
     Ok(Committed {
-        tag: file_tag(new),
+        tag,
         added,
         removed,
         diff,
@@ -2874,11 +2912,66 @@ mod tests;
 mod redaction_tests {
     use super::*;
 
+    /// Every text was gone through character by character.
+    #[test]
+    fn a_text_is_taken_as_it_is_and_only_a_broken_one_is_mended() {
+        let mut x = 7u32;
+        let mut dice = |n: u32| {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (x >> 16) % n
+        };
+        let parts: [&[u8]; 8] = [
+            b"text ",
+            b"\n",
+            "é".as_bytes(),
+            "日本".as_bytes(),
+            b"\0",
+            b"\xff",
+            b"\xe6\x97",
+            b"\xed\xa0\x80",
+        ];
+        let mut broken = 0;
+        for round in 0..2000 {
+            let some = if round % 2 == 0 { 5 } else { 8 };
+            let bytes: Vec<u8> = (0..dice(30))
+                .flat_map(|_| parts[dice(some) as usize].to_vec())
+                .collect();
+            assert_eq!(text_of(&bytes), String::from_utf8_lossy(&bytes));
+            broken += usize::from(std::str::from_utf8(&bytes).is_err());
+        }
+        assert_eq!(crate::platform::counted::here("texts gone through"), broken);
+        assert!((500..=1000).contains(&broken), "{broken}");
+    }
+
+    /// For the result, the preview, the changed lines and what the chat has
+    /// seen of the file the two texts were compared four times.
+    #[tokio::test]
+    async fn an_edit_compares_the_old_and_the_new_text_twice() {
+        use crate::platform::counted::here;
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::tools::canonical(dir.path());
+        let (ctx, _data) = crate::engine::test_support::sandboxed_ctx(&base).await;
+        std::fs::write(base.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        Read.run(json!({"path": "a.txt"}), &ctx).await;
+        here("texts compared");
+        for (tool, args) in [
+            (
+                &Edit as &dyn Tool,
+                json!({"path": "a.txt", "replace": [{"old": "two", "new": "2"}]}),
+            ),
+            (&Write, json!({"path": "a.txt", "content": "one\n2\n3\n"})),
+        ] {
+            let out = tool.run(args, &ctx).await;
+            assert!(!out.is_error, "{out:?}");
+            assert_eq!(here("texts compared"), 2, "{}", tool.name());
+        }
+    }
+
     #[tokio::test]
     async fn only_reads_apply_the_pattern_check_before_numbering() {
         let (ctx, _dir) = crate::engine::test_support::read_ctx(Some("fixture-value"), true).await;
         let line = "token = lookup() # fixture-value";
-        let saved = ["fixture-value".into()];
+        let saved = vec!["fixture-value".into()].into();
         let known = "token = lookup() # [REDACTED]";
         assert_eq!(
             clean_line(line, (&saved, true)).0,
@@ -2886,11 +2979,11 @@ mod redaction_tests {
         );
         assert_eq!(clean_line(line, (&saved, false)).0, known);
         assert!(
-            diff_stats_redacted("", line, "app.py", &saved)
+            diff_stats_redacted(&compare("", line), "app.py", &saved)
                 .2
                 .contains(known)
         );
-        assert!(change_preview("", line, &saved).0.contains(known));
+        assert!(change_preview(&compare("", line), &saved).0.contains(known));
         assert_eq!(crate::tools::fit_output(line, &ctx, "test").0, known);
     }
 
@@ -2899,12 +2992,14 @@ mod redaction_tests {
         let secret = "fixture-value-123456";
         let old = format!("{}{}\nold\n", "a".repeat(290), secret);
         let new = old.replace("\nold\n", "\nnew\n");
-        let preview = change_preview(&old, &new, &[secret.into()]).0;
+        let compared = compare(&old, &new);
+        let preview = change_preview(&compared, &vec![secret.into()].into()).0;
         assert!(!preview.contains(&secret[..10]));
         assert!(preview.contains("new"));
         let old = format!("{}{}\nold\n", "a".repeat(199_960), secret);
         let new = old.replace("\nold\n", "\nnew\n");
-        let diff = diff_stats_redacted(&old, &new, "notes.txt", &[secret.into()]).2;
+        let compared = compare(&old, &new);
+        let diff = diff_stats_redacted(&compared, "notes.txt", &vec![secret.into()].into()).2;
         assert!(!diff.contains(&secret[..10]));
     }
 }

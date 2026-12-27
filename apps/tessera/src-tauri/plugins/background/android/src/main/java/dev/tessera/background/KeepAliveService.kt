@@ -70,7 +70,7 @@ class KeepAliveService : Service() {
   override fun onCreate() {
     super.onCreate()
     began = SystemClock.elapsedRealtime()
-    expiry.arm(BackgroundBudget.deadline(began, true))
+    expiry.arm(BackgroundBudget.deadline(began, true), true)
   }
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -82,7 +82,7 @@ class KeepAliveService : Service() {
       return START_NOT_STICKY
     }
     val signingIn = intent?.getBooleanExtra(EXTRA_SIGNING_IN, false) == true
-    if (signingIn) expiry.arm(BackgroundBudget.deadline(began, true, true))
+    if (signingIn) expiry.arm(BackgroundBudget.deadline(began, true, true), true)
     val notification = Notifications.keepAlive(this, Keeping(
       intent?.getBooleanExtra(EXTRA_ALWAYS, false) == true,
       intent?.getBooleanExtra(EXTRA_OFFLINE, false) == true,

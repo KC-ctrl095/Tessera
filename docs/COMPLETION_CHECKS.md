@@ -131,6 +131,36 @@ it. Unaccepted reports retain the old resume boundary and force full ledger
 redelivery, composing with confirmed-ledger receipts. Conversation rewind also
 clears the cache. Pending/actionable work and independent criteria still check.
 
+## An answer that says it goes on by itself
+
+"I'll look again in an hour", or a training left running in the background, or let
+go of so that it runs on by itself (`nohup train &`, `systemd-run`): when nothing
+brings the agent back (no `job` `wake`, no helper at work, no queued
+message), the chat would rest until its person writes and look as if it had
+stopped. The harness then asks once in that turn, with the same
+`[Completion check]` label and the same hidden acknowledgement
+(`engine/job_wakes.rs`, `come_back_note`). The agent sets the wake, says that it
+can't go on by itself, or answers with the mark alone when there is nothing to go
+on with, such as a server that just keeps running.
+
+- Asked only in chats that may wake: the person's own, with or without a bot, not
+  read-only, not private, not a helper's, a scheduled run's or one that answers
+  another bot.
+- A command is asked about once, however many turns it runs on. One that listens
+  on a port is taken for a server and never asked about.
+- Work that was let go of is known by its command line, here and on another
+  computer (`tools/bash/queue/words.rs`, `runs_on`), and only in the turn that
+  did so. The question then shows how to follow it: a background command that ends
+  when the work does, and the wake on that.
+- What an answer promises is read from its first and last four sentences
+  (`promises_to_go_on`): who does it, and when. A condition ("if it fails"), a
+  question, a quote, code or anything the person has to do first is no promise.
+  In another language than English nothing is recognized, but a command that is
+  left running or let go of is asked about all the same.
+- It comes before the check of the plan, and that one doesn't come while the chat
+  waits: what is open is what it waits for.
+- While a wake is set the turn isn't announced as finished.
+
 ## Complete path map
 
 | Surface | Production path / symbol | Treatment |

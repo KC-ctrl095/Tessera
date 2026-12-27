@@ -1,7 +1,8 @@
 // Reader-only paging and search jumps stay out of the initial chat bundle.
 import { createEffect, createRoot, type Setter } from "solid-js";
 import type { Follow } from "../../lib/follow";
-import { historyPaging, loadOlderHistory, type SessionState } from "../../lib/store";
+import { connectionGeneration } from "../../lib/connectionGeneration";
+import { historyPaging, loadOlderHistory, onBootstrapped, setState, state, type SessionState } from "../../lib/store";
 import { beforePrepend, historyTo } from "../../lib/history";
 import { itemSeq, type Item } from "../../lib/transcript";
 import { jumpTarget, setJumpTarget, toastError } from "../../lib/ui";
@@ -16,6 +17,8 @@ export interface HistoryHost {
   follow: Follow;
   /** Offer the way back to the end, or not. */
   setDetached: (v: boolean) => void;
+  /** All that is there has been in view. */
+  seen: () => void;
   running: () => boolean;
   pickReading: (target?: HTMLElement) => void;
   /** Open the folded turn holding entry `seq`, if one does. */
@@ -66,7 +69,10 @@ export function watchReading(h: HistoryHost, measure: () => void): void {
   const look = () => {
     height = h.content.offsetHeight;
     const go = h.follow.ahead;
-    h.setDetached(h.follow.gap() - go > 1 && end.getBoundingClientRect().top - go - 1 > h.scroller.parentElement!.getBoundingClientRect().bottom);
+    const below = h.follow.gap() - go > 1 && end.getBoundingClientRect().top - go - 1 > h.scroller.parentElement!.getBoundingClientRect().bottom;
+    h.setDetached(below);
+    // With the end in view nothing is new to the reader. What comes after they leave it is.
+    if (!below) h.seen();
   };
   // (A row that came between a scroll and its event is still to be made room for, before this frame is drawn.)
   const scrolled = () => { if (h.content.offsetHeight === height) look(); };
@@ -120,7 +126,10 @@ export async function showEarlier(h: HistoryHost): Promise<void> {
     h.pickReading();
     const view = h.scroller.getBoundingClientRect();
     anchors = [];
-    for (const el of h.content.querySelectorAll<HTMLElement>(":scope > .item")) {
+    // (Never a row of a page out of view: the browser would lay that page out just to say where the row is.)
+    const rows = [...h.content.querySelectorAll<HTMLElement>(":scope > :is(.item, .item-page)")].flatMap((el) =>
+      !el.matches(".item-page") ? el : el.getBoundingClientRect().bottom < view.top ? [] : [...el.children] as HTMLElement[]);
+    for (const el of rows) {
       const r = el.getBoundingClientRect();
       if (r.bottom < view.top) continue;
       anchors.push({ el, top: r.top });
@@ -138,12 +147,19 @@ export async function showEarlier(h: HistoryHost): Promise<void> {
       await prepare();
       if (h.alive()) h.setLimit((n) => n + 60);
     } else if (s.hasOlderHistory) {
-      const page = historyPaging.pages.get(s.info.id);
-      await loadOlderHistory(s.info.id);
+      const { id } = s.info, page = historyPaging.pages.get(id), connection = connectionGeneration();
+      const away = () => state.conn.state !== "connected", cut = () => away() || connection !== connectionGeneration();
+      if (!away()) await loadOlderHistory(id).catch((e) => { if (!cut()) throw e; });
+      // Without a network it waits for one, and the line above says so.
+      if (away() && h.alive()) {
+        setState("sessions", id, "loadingOlderHistory", true);
+        await new Promise<void>((back) => { const off = onBootstrapped(() => { off(); back(); }); });
+        if (state.sessions[id]) setState("sessions", id, "loadingOlderHistory", false);
+      }
       if (!h.alive()) return;
       h.setLimit((n) => n + Math.max(60, h.items().length - before));
-      // Hidden-only pages still advance. Continue only this explicit top-read.
-      if (h.items().length <= before && s.hasOlderHistory && historyPaging.pages.get(s.info.id) !== page) {
+      // Hidden-only pages still advance. Continue only this explicit top-read, also when the line broke on the way.
+      if (h.items().length <= before && s.hasOlderHistory && (historyPaging.pages.get(id) !== page || cut())) {
         await frame();
         if (h.alive() && !h.follow.following && h.scroller.scrollTop < 200) {
           pending.delete(h);

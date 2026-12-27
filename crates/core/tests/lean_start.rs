@@ -90,7 +90,7 @@ fn prompt_tokens(req: &Value) -> u64 {
                 .map(|t| tessera_core::llm::ToolSpec {
                     name: t["function"]["name"].as_str().unwrap_or("").into(),
                     description: t["function"]["description"].as_str().unwrap_or("").into(),
-                    parameters: t["function"]["parameters"].clone(),
+                    parameters: t["function"]["parameters"].clone().into(),
                 })
                 .collect()
         })

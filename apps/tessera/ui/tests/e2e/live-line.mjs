@@ -130,6 +130,14 @@ async function reviewDevice([name, width, height, touch, scale, theme]) {
   // (The line keeps to how much was done before that.)
   await waitLabel(p, '7 actions');
   await p.waitFor(q(`${pane} .approval`));
+  // Opened, it counts the same: what waits for a yes is no action yet.
+  const pressed = (open) => p.eval(`${q(slot)}.click()`).then(() => p.waitFor(`${q(slot)}.getAttribute('aria-expanded') === '${open}'`));
+  await pressed(true);
+  await sleep(300);
+  const opened = await p.eval(`({ says: ${q(slot)}.querySelector('.turn-fold-sum').textContent, steps: document.querySelectorAll('${pane} .work-step').length })`);
+  check(opened.says === '7 actions' && opened.steps > 0, 'Opened while a card waits, the line says the same number', opened);
+  await pressed(false);
+  await waitLabel(p, '7 actions');
   check(await p.eval(`(card => /Changes files/.test(card?.textContent) && card.textContent.includes('mv handbook/draft.md handbook/checklist.md'))(${q(`${pane} .work-note ~ .approval`)})`), 'Approval still has its own control below the turn, which says for what');
   if (!base) {
     check(await p.eval(`!${q(`${pane} .turn-time`)} && ${idleLoops}.length === 0`) && (await signLooks(p, mark)).length === 1, 'The mark waits still while approval is needed');

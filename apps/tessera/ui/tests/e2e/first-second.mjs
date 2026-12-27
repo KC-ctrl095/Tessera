@@ -220,5 +220,39 @@ run(async () => {
   await finger("touchEnd");
   check(!q.errors.length, "no page errors", q.errors);
   await q.close();
+
+  console.log("— what the models are called, on a slow line");
+  await mock("/__mock/reset");
+  await mock("/__mock/mosaics/reset");
+  const s = await device();
+  await s.viewport(1316, 822);
+  // Everything the head and the last answer's line ever said, from the first picture on.
+  await s.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.__names = []; (function look() { const pane = document.querySelector('.pane.focused'), now = pane?.querySelector('.model-chip-name') && ['.model-chip-name', '.turn-foot.last .turn-meta'].map((q) => pane.querySelector(q)?.textContent ?? null); if (now) now.forEach((t, i) => { const all = __names[i] ??= []; if (t !== null && t !== all.at(-1)) all.push(t); }); requestAnimationFrame(look); })()` });
+  await signIn(s, "Slow line");
+  const known = `__mod('lib/store.ts').then((m) => m.state.providersLoaded)`;
+  const called = async (open, shot) => {
+    await ws(s, `return (${open}, 1)`);
+    await s.waitFor(known);
+    await sleep(900);
+    await mock("/__mock/slow?back=30000");
+    await s.eval("window.__before = true");
+    await s.send("Page.reload");
+    await s.waitFor("!window.__before && window.__names?.length", 30000);
+    await s.shot(`${SHOTS}/first-second-names-${shot}.png`);
+    await s.waitFor(known, 30000);
+    await sleep(300);
+    await mock("/__mock/slow");
+    return s.eval("__names");
+  };
+  const chat = `m.openSession('${CHATS[0]}', { pane: m.workspace.focused() })`;
+  let said = await called(chat, "chat");
+  check(said[0].length === 1 && /^Claude \w+ \d/.test(said[0][0]) && said[1].length === 1 && said[1][0].startsWith(`${said[0][0]} · `), "an open chat: from the first picture on the name that stood there last time", said);
+  said = await called(`m.newChat({ pane: m.workspace.focused() })`, "new");
+  check(said[0].length === 1 && /^Claude \w+ \d/.test(said[0][0]), "a new chat: the model it will have", said);
+  await s.eval(`localStorage.removeItem('tessera.models')`);
+  said = await called(chat, "unknown");
+  check(said[0].length === 2 && said[0][0] === "" && said[1].length === 2 && said[1][1] === `${said[0][1]} · ${said[1][0]}`, "one this device never knew: none until it is known", said);
+  check(!s.errors.length, "no page errors", s.errors);
+  await s.close();
   finish();
 });

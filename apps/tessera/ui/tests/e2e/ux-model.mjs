@@ -148,9 +148,18 @@ run(async () => {
       await settings(p,'models');
       await p.waitFor(el('#switch-accounts-at-limit'));
       check(await p.eval(`${el('#switch-accounts-at-limit')}.innerText.includes('work account to a personal one') && [...document.querySelectorAll('.provider')].some(p => p.textContent.includes('Work') && p.textContent.includes('Not signed in') && p.querySelector('.btn-primary'))`), `${tag}: second account names the missing sign-in and cross-account effect`);
+      // The AI of the model for new chats goes, others are still there.
+      const forNew = () => p.eval(`[...document.querySelectorAll('.role-row[data-role="default"] .role-pick-text span')].map(e => e.textContent)`);
+      const its = await p.eval(`__mod('lib/store.ts').then(m => m.state.server.default_model.provider)`), was = await forNew();
       for (const id of [second.id,'openai-codex','anthropic','local','openrouter','claude-code']) {
         const has = await p.eval(`__mod('lib/store.ts').then(m => m.state.providers.some(p => p.id === ${q(id)}))`);
         if (has) await rpc(p,'remove_provider',{id});
+        if (id !== its) continue;
+        await p.waitFor(`__mod('lib/store.ts').then(m => !m.state.providers.some(p => p.id === ${q(its)}))`);
+        await sleep(300);
+        const now = await forNew();
+        check(was.length === 2 && now.join() === 'None yet', `${tag}: with its AI removed there is no model for new chats yet`, { was, now });
+        await capture(p,'model-removed',tag,'.default-model');
       }
       await p.waitFor(`document.querySelectorAll('.models-connected .provider').length === 0`);
       check(await p.eval(`${el('.models-none')}.textContent.includes('Nothing is ready') && document.querySelectorAll('.model-connect-label').length === 3`), `${tag}: no account shows the three ways to connect`);

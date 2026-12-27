@@ -68,3 +68,33 @@ test('what stands around the chats never looks for something deep inside itself'
   const dir = new URL('../src/styles/', import.meta.url), files = fs.readdirSync(dir).filter((f) => f.endsWith('.css'));
   assert.deepEqual(files.flatMap((f) => deep(fs.readFileSync(new URL(f, dir), 'utf8')).map((r) => `${f}: ${r}`)), []);
 });
+
+/** Without what stands in brackets: what the part says itself. */
+const itself = (part) => { while (/\([^()]*\)/.test(part)) part = part.replace(/\([^()]*\)/g, ''); return part; };
+/** `rule` and the rules inside its brackets: `.a:is(.b, c + d)` → itself, `.b`, `c + d`. */
+const inside = (rule) => [rule, ...[...rule.matchAll(/:(?:is|where|not|has)\(/g)].flatMap(({ index, 0: { length } }) => {
+  let deep = 1, end = index + length;
+  while (deep) deep += { '(': 1, ')': -1 }[rule[end++]] ?? 0;
+  return cut(rule.slice(index + length, end - 1), ',');
+})];
+/** The rules of `css` in which what stands before a `+` or `~` has no class, id or attribute of its own. */
+function nameless(css) {
+  const found = [];
+  for (const [, head] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{};]+)\{/g)) {
+    if (head.trim().startsWith('@')) continue;
+    const bare = (rule) => cut(rule, '+~').slice(0, -1).some((side) => !/[.#[]/.test(itself(cut(side, ' >\n\t').at(-1))));
+    for (const rule of cut(head, ',')) if (inside(rule).some(bare)) found.push(rule);
+  }
+  return found;
+}
+// The browser can't tell whom such a rule is about: it tries it for every element that comes or goes anywhere, by
+// styling all that any of these rules could mean, everything for a `* + *`, in the whole of what the element stands in.
+// Going up through a long chat, each row that came styled all others anew (a page took over a second on a slow phone).
+// "Every one but the first" is `:not(:first-child)`.
+test('no style begins at something nameless beside it', () => {
+  assert.deepEqual(nameless('.a > * + *, .a > b + .c, .a > :is(.b, .c) + .d, .a b:not(.c) ~ i, .a + b + .c, .a > :is(b, b + i), .a:not(.b:has(> b ~ i)) { top: 0 } @media (x) { li + li { top: 0 } }'),
+    ['.a > * + *', '.a > b + .c', '.a > :is(.b, .c) + .d', '.a b:not(.c) ~ i', '.a + b + .c', '.a > :is(b, b + i)', '.a:not(.b:has(> b ~ i))', 'li + li']);
+  assert.deepEqual(nameless('/* li + li {} */ .a + *, .a > b.c + d, [data-x]:is(b) ~ i, #a:not(.b) + .c, .a > :not(:first-child), .a:nth-child(n + 5) b, .a > .b:not(.c:is(d)) + e, .a:has(+ .b), .a:has(.b ~ c, > d) > :is(b, .c + d) { top: calc(1px + 2px) }'), []);
+  const dir = new URL('../src/styles/', import.meta.url), files = fs.readdirSync(dir).filter((f) => f.endsWith('.css'));
+  assert.deepEqual(files.flatMap((f) => nameless(fs.readFileSync(new URL(f, dir), 'utf8')).map((r) => `${f}: ${r}`)), []);
+});

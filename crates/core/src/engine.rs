@@ -18,14 +18,17 @@ use crate::approval::{self, Answer, Outcome as ApprovalOutcome};
 use crate::auth::{AuthStore, CODEX_PROVIDER, Credential};
 use crate::config::{Config, ModelConfig, Paths, ProviderConfig};
 use crate::context;
-use crate::llm::{ErrorKind, LlmEvent, LlmRequest, LlmResponse, Msg, pictures, retry};
+use crate::llm::{ErrorKind, LlmEvent, LlmRequest, LlmResponse, Msg, Said, pictures, retry};
 use crate::memory::Memory;
 use crate::providers::{Providers, Work};
 use crate::store::{SessionInternal, StopMarks, Store};
+use crate::tools::redaction::Known;
 use crate::tools::{self, Registry, Risk, ToolCtx, ToolHost, ToolOutput, meta::SubTask};
 use crate::util::{new_id, now_ms, one_line};
 
 mod accounts;
+mod apart;
+pub use apart::pictures_apart;
 mod attempts;
 mod boards;
 mod bot_access;
@@ -69,6 +72,8 @@ mod restart_waits;
 mod rewind;
 mod scheduled_checks;
 mod security;
+mod settle;
+pub(crate) use settle::{at_work, awake, names_a_password};
 mod signin;
 mod small;
 mod snapshot;
@@ -86,6 +91,8 @@ mod web_access;
 mod webview;
 mod winding;
 
+#[cfg(feature = "cost")]
+mod cost;
 #[cfg(test)]
 mod efficiency_tests;
 #[cfg(test)]
@@ -95,7 +102,11 @@ mod provider_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
+mod settle_tests;
+#[cfg(test)]
 mod signin_tests;
+#[cfg(test)]
+mod step_cost_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -106,7 +117,7 @@ use loops::{Guardrails, LoopLimits};
 pub use machines::{NodeConn, is_node_request};
 pub use memory::{ConnStats, MemoryReport};
 pub(crate) use notes::{MAX_ASSET as NOTE_PICTURE_MAX, asset_refs as note_asset_refs};
-pub(crate) use notify::mime_of;
+pub(crate) use notify::{lies_down, mime_of};
 pub use terminals::{
     TermConn, is_command_check_request, is_ordered_terminal_request, is_terminal_request,
     is_update_request,
@@ -157,9 +168,13 @@ const STOPPED_SINCE: &str = "Tessera was stopped on this computer while this was
 
 pub(crate) struct Inner {
     paths: Paths,
+    /// Which of its own places a link leads to, looked up once: mostly none.
+    behind_links: std::sync::OnceLock<Vec<(PathBuf, PathBuf)>>,
     config: RwLock<Config>,
     store: Store,
     auth: Arc<AuthStore>,
+    /// What `redaction_secrets` gave last, and the stored values it was made of.
+    known: Mutex<Option<(Known, Known)>>,
     /// ChatGPT sign-ins on their way (engine/signin.rs).
     sign_ins: signin::SignIns,
     providers: Providers,
@@ -236,6 +251,8 @@ pub(crate) struct Inner {
     /// Bot conversations another chat asked something in (as this start found
     /// them).
     asked: Mutex<Vec<(String, crate::store::AskedBy)>>,
+    /// What this start still has to see to in chats of an older Tessera.
+    settling: settle::Settling,
     /// Chats a client opened while the others are still being taken up.
     opened: Mutex<HashSet<String>>,
     taking_up: std::sync::atomic::AtomicBool,
@@ -265,6 +282,8 @@ pub(crate) struct Inner {
     give_back: Arc<memory::GiveBack>,
     /// Wakes the scheduler early (a job was saved, a device connected).
     sched: tokio::sync::Notify,
+    /// It has a scheduler: the server, not a terminal's own engine.
+    serves: bool,
     job_admissions: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     active_checks: Mutex<HashMap<String, CancellationToken>>,
     wake_gate: Mutex<()>,
@@ -336,15 +355,6 @@ fn only_once(request: &mut ApprovalRequest) {
     request.once = true;
     request.covers.clear();
     request.covers_short.clear();
-}
-
-/// What the last stop of the server cut off.
-struct Interrupted {
-    /// The chats that go on by themselves.
-    resume: Vec<String>,
-    /// Those with commands that wait again for their turn.
-    waiting: Vec<String>,
-    worktrees: Vec<crate::worktree::WorktreeState>,
 }
 
 /// A subagent running in the background for a parent session.
@@ -456,6 +466,16 @@ struct Rt {
     ask_now: tokio::sync::Notify,
 }
 
+impl Rt {
+    fn new(st: RtState) -> Arc<Self> {
+        Arc::new(Self {
+            used: eviction::used_now(),
+            ask_now: tokio::sync::Notify::new(),
+            st: Mutex::new(st),
+        })
+    }
+}
+
 type HandoffReceipt = Arc<Mutex<Option<crate::store::Attempt>>>;
 
 #[derive(Default)]
@@ -474,6 +494,11 @@ struct RtState {
     prompt_helpers: Option<bool>,
     /// A handoff can narrow access for one turn in an existing thread.
     prompt_personal: bool,
+    /// The system prompt it had until what it says may have changed.
+    prompt_before: Option<String>,
+    /// The work state's versions before and after a `task` call, until Claude
+    /// Code shows it read the call's result (cleared with each turn).
+    ledger_steps: HashMap<String, (String, String)>,
     internal: SessionInternal,
     running: bool,
     cancel: Option<CancellationToken>,
@@ -483,6 +508,9 @@ struct RtState {
     claude_coupled_work: bool,
     /// Commands Claude Code runs in the background for this chat.
     claude_commands: u32,
+    /// Times it set itself to go on at (its own tools): they come as long as
+    /// its process stays.
+    claude_wakes: usize,
     /// The same by call, with what they are.
     claude_background: Vec<command_steps::ClaudeCommand>,
     /// How those of them ended whose steps don't say it yet.
@@ -493,6 +521,9 @@ struct RtState {
     awaits: Vec<String>,
     /// Dropped once a chat taken up after a restart has got going.
     got_going: Option<tokio_util::sync::DropGuard>,
+    /// When something last came in: a turn in which nothing does for
+    /// `agent.chat_max_hours` is paused (`last_moved`).
+    moved: tokio::time::Instant,
     /// Its calls that wait for a free processor, and since when one does (`commands.rs`).
     in_line: Option<(u32, std::time::Instant)>,
     /// The user's Stop counts when the turn was accepted (here and on each
@@ -572,6 +603,9 @@ struct RtState {
     /// A rewind is under way: what its kept Claude Code starts by itself
     /// doesn't go on (see `engine/rewind.rs`).
     rewinding: bool,
+    /// What the files held that a rewind would undo when the person was shown
+    /// them last (its dry run): by path, the hash.
+    files_shown: HashMap<String, String>,
     /// Cancel live Voice Link sessions before this chat becomes unavailable.
     voice_link_epoch: CancellationToken,
 }
@@ -579,6 +613,15 @@ struct RtState {
 impl RtState {
     fn invalidate_voice_link(&mut self) {
         std::mem::take(&mut self.voice_link_epoch).cancel();
+    }
+
+    /// Something the system prompt says may have changed: it is built again
+    /// for the next request, and kept if it isn't needed (`system_prompt`).
+    fn prompt_due(&mut self) {
+        if let Some(prompt) = self.internal.system_prompt.take() {
+            self.prompt_before = Some(prompt);
+        }
+        self.internal.bot_prompts.clear();
     }
 }
 
@@ -667,6 +710,13 @@ impl Engine {
         self.0.no_free_processor.store(full, ordering);
     }
 
+    /// The same with its memory: whether there is room for another Claude Code
+    /// before its message, whatever the tests of a busy computer find.
+    #[doc(hidden)]
+    pub fn free_memory_for_test(&self, enough: bool) {
+        *self.0.claude.memory_for_test.lock() = Some(enough);
+    }
+
     /// Queue private voice preparation only when a real server is listening.
     pub fn start_voice_preparation(&self) {
         self.0
@@ -680,6 +730,9 @@ impl Engine {
     /// by hand leaves nothing behind.
     pub async fn shutdown(&self) {
         self.begin_shutdown();
+        if let Err(e) = self.0.store.keep_all_seen() {
+            tracing::warn!("could not save when each device was here last: {e:#}");
+        }
         let tunnel = self.0.tunnel.lock().take();
         if let Some(t) = tunnel {
             t.stop();
@@ -784,9 +837,11 @@ impl Engine {
             terminals: terminals::Terminals::new(&paths, &terminal_config, me.clone()),
             claude_setup: claude_setup::ClaudeSetup::new(me.clone()),
             paths,
+            behind_links: Default::default(),
             config: RwLock::new(config),
             store,
             auth,
+            known: Mutex::default(),
             providers,
             registry: RwLock::new(Registry::builtin()),
             model_checks: Default::default(),
@@ -809,6 +864,7 @@ impl Engine {
             turn_ended: tokio::sync::Notify::new(),
             give_back: Default::default(),
             sched: tokio::sync::Notify::new(),
+            serves: opts.scheduler,
             job_admissions: Mutex::new(HashMap::new()),
             active_checks: Mutex::new(HashMap::new()),
             wake_gate: Mutex::new(()),
@@ -840,6 +896,7 @@ impl Engine {
             cut_off: Default::default(),
             going_on: Default::default(),
             asked: Default::default(),
+            settling: Default::default(),
             opened: Default::default(),
             taking_up: Default::default(),
             tunnel: Mutex::new(None),
@@ -862,6 +919,7 @@ impl Engine {
             last_talk: Mutex::new(None),
             me: me.clone(),
         });
+        inner.settle_before_reading();
         inner.claude_code_restore();
         inner.claude_folders_restore();
         inner
@@ -875,10 +933,11 @@ impl Engine {
         // Only the serving process (the one running jobs) resumes unattended
         // work; it claims those sessions now so the scheduler can't start a
         // second run of the same job meanwhile.
-        let Interrupted {
+        let settle::Interrupted {
             resume,
             waiting,
             worktrees,
+            ..
         } = inner.mark_interrupted(opts.scheduler)?;
         // Protect new publications before any interrupted helper can resume.
         let new_results = Arc::new(crate::store::ResultRefs::default());
@@ -969,12 +1028,11 @@ impl Engine {
             // Serving: bring a Tessera-managed Cloudflare tunnel back up.
             inner.resume_tunnel();
         }
-        if !worktrees.is_empty() {
-            let sandbox = inner.sandbox_spec();
-            tokio::spawn(async move {
-                crate::worktree::prune_results_at_start(worktrees, &new_results, sandbox.as_ref())
-                    .await;
-            });
+        // (It must know of every helper's kept work, or it would throw some away.)
+        if !inner.store.unsettled.any() {
+            inner.prune_worktrees(&tokio::runtime::Handle::current(), worktrees, new_results);
+        } else if opts.scheduler {
+            inner.settle_the_rest(worktrees, new_results);
         }
         Ok(Self(inner))
     }
@@ -1303,7 +1361,7 @@ impl Inner {
                         false,
                         lean,
                         None,
-                        |_| {},
+                        |st| self.claude_new_chat(st, device),
                     )
                     .map_err(|e| bad(e.to_string()))?;
                 to_value(rt.st.lock().info.clone())
@@ -1314,10 +1372,12 @@ impl Inner {
             } => {
                 self.opened_now(&session_id);
                 let me = self.clone();
+                let apart = apart::wanted();
                 tokio::task::spawn_blocking(move || {
                     let _activity = crate::activity::enter(&crate::activity::SNAPSHOT);
                     me.store.keep_job_chat(&session_id).map_err(internal)?;
-                    to_value(me.snapshot(&session_id, since_seq.unwrap_or(0))?)
+                    let since = since_seq.unwrap_or(0);
+                    to_value(me.snapshot_with_page(&session_id, since, None, apart)?)
                 })
                 .await
                 .map_err(internal)?
@@ -1329,6 +1389,7 @@ impl Inner {
             } => {
                 self.opened_now(&session_id);
                 let me = self.clone();
+                let apart = apart::wanted();
                 tokio::task::spawn_blocking(move || {
                     let _activity = crate::activity::enter(&crate::activity::SNAPSHOT);
                     me.store.keep_job_chat(&session_id).map_err(internal)?;
@@ -1336,6 +1397,7 @@ impl Inner {
                         &session_id,
                         0,
                         Some((before_seq, limit.unwrap_or(120))),
+                        apart,
                     )?)
                 })
                 .await
@@ -1420,8 +1482,11 @@ impl Inner {
                         st.internal.bot_prompts.clear();
                         st.internal.claude_secure_entry = false;
                         claude_code::renew_claude_context(&mut st.internal);
-                        st.internal.claude_context_epoch =
-                            st.internal.claude_context_epoch.wrapping_add(1);
+                        // (Before its first message there is nothing to renew.)
+                        if st.info.last_seq > 0 {
+                            st.internal.claude_context_epoch =
+                                st.internal.claude_context_epoch.wrapping_add(1);
+                        }
                     }
                     if let Some(p) = pinned.filter(|p| *p != st.info.pinned) {
                         st.info.pinned = p;
@@ -1453,6 +1518,7 @@ impl Inner {
                 if switched {
                     self.recount(&rt).await;
                 }
+                self.claude_chosen_anew(&rt);
                 // New chats on that model start at the level picked here.
                 if let Some((m, level)) = picked
                     && let Some(all) = self.providers.choose_thinking(&m, level)
@@ -1536,6 +1602,50 @@ impl Inner {
                 to_value(self.set_goal(&session_id, &goal, start, client_id)?)
             }
             Request::TryAgain { session_id } => to_value(self.try_again(&session_id)?),
+            Request::GetReady { session_id } => {
+                self.claude_get_ready(self.rt(&session_id)?);
+                Ok(Value::Null)
+            }
+            Request::GetNewChatReady {
+                cwd,
+                model,
+                bot_id,
+                thinking,
+                permission,
+                fast,
+                subagents,
+            } => {
+                let bot = bot_id.filter(|b| !b.is_empty()).map(|id| {
+                    self.find_bot(&id)
+                        .ok_or_else(|| bad(format!("no bot `{id}`")))
+                });
+                let bot = bot.transpose()?;
+                let kind = SessionKind::Chat;
+                let made = self.new_session(
+                    cwd,
+                    model,
+                    None,
+                    kind,
+                    None,
+                    permission,
+                    bot.as_ref(),
+                    false,
+                    false,
+                    false,
+                );
+                let mut st = made.map_err(|e| bad(e.to_string()))?;
+                // (As `UpdateSession` does.)
+                if let Some(t) = thinking {
+                    let info = self.providers.model_info(&st.info.model);
+                    st.info.thinking = info.map_or(t, |info| {
+                        crate::thinking::clamp(t, &info.thinking, info.default_thinking)
+                    });
+                }
+                st.info.fast = fast.unwrap_or(st.info.fast);
+                st.info.subagents = subagents.unwrap_or(st.info.subagents);
+                self.claude_get_new_chat_ready(st, device);
+                Ok(Value::Null)
+            }
             Request::StopCommand {
                 session_id,
                 call_id,
@@ -1658,7 +1768,9 @@ impl Inner {
                 }
                 Ok(Value::Null)
             }
-            Request::NegotiateEvents => Ok(json!(true)),
+            Request::NegotiateEvents | Request::NegotiatePictures | Request::FollowChats { .. } => {
+                Ok(json!(true))
+            }
             Request::ListBoards { .. }
             | Request::GetBoard { .. }
             | Request::CreateBoard { .. }
@@ -1834,9 +1946,10 @@ impl Inner {
                     let stopped =
                         self.stop_background(session_id, None) + self.stop_bot_handoffs(session_id);
                     self.job_stopped_while_waiting(&rt, stopped);
-                    crate::tools::bash::stop_session_jobs(session_id);
-                    for child in children {
-                        crate::tools::bash::stop_session_jobs(&child.id);
+                    let children = children.iter().map(|child| child.id.as_str());
+                    for id in children.chain([session_id.as_str()]) {
+                        crate::tools::bash::stop_session_jobs(id);
+                        self.claude.end_left(id);
                     }
                 }
                 // A process parked between turns has no known coupled work.
@@ -2727,12 +2840,14 @@ impl Inner {
             reads_now: true,
             moves_queued: true,
             try_again: true,
+            gets_ready: true,
             commands: true,
             takes_typed: Some(self.takes_typed().into()),
             command_checks: true,
             job_requests_v2: true,
             job_reminders: true,
             light_events: true,
+            pictures_apart: true,
             bot_chat_access: true,
             home: dirs::home_dir()
                 .unwrap_or_else(|| self.default_cwd())
@@ -2751,8 +2866,7 @@ impl Inner {
         for rt in self.live_sessions() {
             let mut st = rt.st.lock();
             if !st.info.internal {
-                st.internal.system_prompt = None;
-                st.internal.bot_prompts.clear();
+                st.prompt_due();
             }
         }
     }
@@ -2766,8 +2880,7 @@ impl Inner {
     fn invalidate_prompts_preserving_claude(&self, keep: Option<&str>) {
         for rt in self.live_sessions() {
             let mut st = rt.st.lock();
-            st.internal.system_prompt = None;
-            st.internal.bot_prompts.clear();
+            st.prompt_due();
             if keep != Some(st.info.id.as_str()) {
                 st.internal.claude_secure_entry = false;
                 claude_code::renew_claude_context(&mut st.internal);
@@ -3511,6 +3624,8 @@ impl Inner {
                 parent_ceiling,
                 prompt_helpers: None,
                 prompt_personal: false,
+                prompt_before: None,
+                ledger_steps: HashMap::new(),
                 info,
                 internal,
                 running: false,
@@ -3518,12 +3633,14 @@ impl Inner {
                 foreground_helper_batches: 0,
                 claude_coupled_work: false,
                 claude_commands: 0,
+                claude_wakes: 0,
                 folder: Default::default(),
                 claude_background: Vec::new(),
                 claude_ended: Vec::new(),
                 held_calls: None,
                 awaits: Vec::new(),
                 got_going: None,
+                moved: tokio::time::Instant::now(),
                 in_line: None,
                 turn_stops: StopMarks::default(),
                 next_turn_stops: None,
@@ -3558,6 +3675,7 @@ impl Inner {
                 work_span: None,
                 now: Default::default(),
                 rewinding: false,
+                files_shown: Default::default(),
                 voice_link_epoch: CancellationToken::new(),
             }),
         });
@@ -3630,6 +3748,7 @@ impl Inner {
         }
         crate::tools::bash::stop_session_jobs(&session_id);
         self.claude.close_for(&session_id);
+        self.claude.end_left(&session_id);
         self.sessions.lock().remove(&session_id);
         self.store.delete_session(&session_id).map_err(internal)?;
         self.web_read_failures.forget(&session_id);
@@ -3717,6 +3836,40 @@ impl Inner {
             Some(p) => (true, self.store.private_owner(&p.info.id).flatten()),
             None => (private, owner.map(str::to_string)),
         };
+        let mut st = self.new_session(
+            cwd, model, title, kind, parent, permission, bot, private, internal, lean,
+        )?;
+        // Publish an accepted helper in its initial live state, not as a
+        // finished chat that becomes busy a second update later.
+        initialize(&mut st);
+        self.store.put_session(&st.info, &st.internal)?;
+        let info = st.info.clone();
+        if private {
+            self.store.set_private_owner(&info.id, owner.as_deref());
+        }
+        let rt = Rt::new(st);
+        #[cfg(test)]
+        self.lock_order_hooks.before_session_insert();
+        self.sessions.lock().insert(info.id.clone(), rt.clone());
+        let _ = self.events.send(Event::SessionUpdated { session: info });
+        Ok(rt)
+    }
+
+    /// What a new session starts with. Nobody knows of it yet.
+    #[allow(clippy::too_many_arguments)]
+    fn new_session(
+        &self,
+        cwd: Option<String>,
+        model: Option<ModelRef>,
+        title: Option<String>,
+        kind: SessionKind,
+        parent: Option<&RtState>,
+        permission: Option<PermissionMode>,
+        bot: Option<&Bot>,
+        private: bool,
+        internal: bool,
+        lean: bool,
+    ) -> Result<RtState> {
         // A private chat has no working directory of its own (no file tools).
         let cwd = if private {
             dirs::home_dir().map(|h| h.display().to_string())
@@ -3834,12 +3987,7 @@ impl Inner {
             working_for: None,
         };
         // Decided once, so the tool set (and the prompt cache) stays fixed.
-        let lsp = !private
-            && self
-                .lsp
-                .read()
-                .as_ref()
-                .is_some_and(|l| !l.detect(&cwd).is_empty());
+        let lsp = !private && self.lsp.read().as_ref().is_some_and(|l| l.any(&cwd));
         let internal = SessionInternal {
             titled: title.is_some(),
             delegated_recall: parent.and_then(|p| p.internal.delegated_recall.clone()),
@@ -3851,26 +3999,30 @@ impl Inner {
         let approvals_on = parent
             .map(|p| p.approvals_on.clone())
             .unwrap_or_else(|| info.id.clone());
-        let mut st = RtState {
+        Ok(RtState {
             permission_ceiling: permissions::PermissionCeiling::new(info.permission),
             parent_ceiling: parent
                 .filter(|_| kind == SessionKind::Subagent)
                 .map(|p| (p.info.id.clone(), p.permission_ceiling.clone())),
             prompt_helpers: None,
             prompt_personal: false,
-            info: info.clone(),
+            prompt_before: None,
+            ledger_steps: HashMap::new(),
+            info,
             internal,
             running: false,
             cancel: None,
             foreground_helper_batches: 0,
             claude_coupled_work: false,
             claude_commands: 0,
+            claude_wakes: 0,
             folder: Default::default(),
             claude_background: Vec::new(),
             claude_ended: Vec::new(),
             held_calls: None,
             awaits: Vec::new(),
             got_going: None,
+            moved: tokio::time::Instant::now(),
             in_line: None,
             turn_stops: StopMarks::default(),
             next_turn_stops: None,
@@ -3905,30 +4057,14 @@ impl Inner {
             work_span: None,
             now: Default::default(),
             rewinding: false,
+            files_shown: Default::default(),
             voice_link_epoch: CancellationToken::new(),
-        };
-        // Publish an accepted helper in its initial live state, not as a
-        // finished chat that becomes busy a second update later.
-        initialize(&mut st);
-        self.store.put_session(&st.info, &st.internal)?;
-        if private {
-            self.store.set_private_owner(&info.id, owner.as_deref());
-        }
-        let info = st.info.clone();
-        let rt = Arc::new(Rt {
-            used: eviction::used_now(),
-            ask_now: tokio::sync::Notify::new(),
-            st: Mutex::new(st),
-        });
-        #[cfg(test)]
-        self.lock_order_hooks.before_session_insert();
-        self.sessions.lock().insert(info.id.clone(), rt.clone());
-        let _ = self.events.send(Event::SessionUpdated { session: info });
-        Ok(rt)
+        })
     }
 
+    #[cfg(test)]
     fn snapshot(&self, id: &str, since: u64) -> Result<SessionSnapshot, ApiError> {
-        self.snapshot_with_page(id, since, None)
+        self.snapshot_with_page(id, since, None, false)
     }
 
     fn snapshot_with_page(
@@ -3936,27 +4072,45 @@ impl Inner {
         id: &str,
         since: u64,
         page: Option<(Option<u64>, u32)>,
+        apart: bool,
     ) -> Result<SessionSnapshot, ApiError> {
         let rt = self.rt(id)?;
-        let st = rt.st.lock();
-        let (entries, history_before, history_revision) = if let Some((before, limit)) = page {
-            let page = self
-                .store
-                .entries_page(id, before, limit)
-                .map_err(internal)?;
-            (page.entries, page.before, page.revision)
-        } else {
-            (
-                self.store
-                    .entries_to_send(id, since, MAX_SERIALIZED_RESPONSE_BYTES)
-                    .map_err(internal)?,
-                None,
-                self.store.history_revision(id).map_err(internal)?,
-            )
+        let read = |(before, limit)| {
+            let page = self.store.entries_page_for(id, before, limit, apart);
+            page.map_err(internal)
         };
+        // Its pictures can be megabytes: a turn at work doesn't wait for them.
+        let ahead = page.map(read).transpose()?;
+        let st = rt.st.lock();
+        let (entries, history_before, history_revision) =
+            if let Some((ask, mut got)) = page.zip(ahead) {
+                if got.revision != self.store.history_revision(id).map_err(internal)? {
+                    got = read(ask)?;
+                } else if ask.0.is_none() {
+                    // What was said since.
+                    let last = got.entries.last().map_or(0, |e| e.seq);
+                    got.entries
+                        .extend(self.store.entries(id, last).map_err(internal)?);
+                }
+                (got.entries, got.before, got.revision)
+            } else {
+                (
+                    self.store
+                        .entries_to_send(id, since, MAX_SERIALIZED_RESPONSE_BYTES)
+                        .map_err(internal)?,
+                    None,
+                    self.store.history_revision(id).map_err(internal)?,
+                )
+            };
         let mut check = None;
         let entries = entries
             .into_iter()
+            .map(|mut e| {
+                if apart {
+                    crate::store::tell_of_pictures(id, &mut e);
+                }
+                e
+            })
             .filter_map(|e| {
                 let asks = matches!(&e.body, EntryBody::User { .. })
                     && tessera_proto::is_protocol_entry(&e);
@@ -4170,6 +4324,8 @@ impl Inner {
             new_int.reviewed_seq = new_int.reviewed_seq.min(seq + 1);
             new_int.reviewable_seq = new_int.reviewable_seq.map(|end| end.min(seq + 1));
             new_int.trim_review_skips(seq);
+            // The note that told the day or the model may stand behind it.
+            new_int.environment = None;
         }
         self.store
             .put_session(&new_info, &new_int)
@@ -4347,7 +4503,7 @@ impl Inner {
     }
 
     fn append(&self, rt: &Rt, body: EntryBody) -> Result<Entry> {
-        self.give_back.step();
+        self.give_back.look();
         self.append_entry(rt, body, false)
     }
 
@@ -4382,12 +4538,15 @@ impl Inner {
                 st.internal.cut_offs = 0;
             }
             if ack {
-                st.internal.completion_pending = None;
-                st.internal.completion_acknowledged = st
-                    .info
-                    .task
-                    .as_ref()
-                    .map(crate::tools::meta::completion_state);
+                // (Empty: it was asked about something else, `come_back_note`.)
+                let asked = st.internal.completion_pending.take();
+                if asked.is_some_and(|state| !state.is_empty()) {
+                    st.internal.completion_acknowledged = st
+                        .info
+                        .task
+                        .as_ref()
+                        .map(crate::tools::meta::completion_state);
+                }
             } else if matches!(&entry.body, EntryBody::Assistant { content, .. }
                 if !content.iter().any(|p| matches!(p, AssistantPart::ToolCall { .. })))
             {
@@ -4412,9 +4571,17 @@ impl Inner {
             EntryBody::Assistant { content, .. }
                 if !tessera_proto::is_protocol_entry(&entry)
                     && content.iter().any(|p| matches!(p, AssistantPart::Text { text } if !tessera_proto::trim_answer_text(text).is_empty())) => {
-                self.store.answer_turn_through(&id, entry.seq).ok().map(|turn| {
-                    tessera_proto::turn_answer_line(&turn).unwrap_or_default().to_owned()
-                })
+                // The line comes from the newest message with words, whatever the
+                // turn did before it: reading that again made each step of a long
+                // turn cost more than the last. Only a check's bare mark can hang
+                // on the entry before it.
+                let line = |turn: &[Entry]| tessera_proto::turn_answer_line(turn).unwrap_or_default().to_owned();
+                if tessera_proto::check_ack_parts(content) {
+                    let turn = self.store.answer_turn_through(&id, entry.seq);
+                    turn.ok().map(|turn| line(&turn))
+                } else {
+                    Some(line(std::slice::from_ref(&entry)))
+                }
             }
             _ => None,
         };
@@ -4423,6 +4590,7 @@ impl Inner {
             // Kept in the store under the chat's lock by `append_or_steer`
             // and recorded here after: a later entry may be in already.
             st.info.last_seq = st.info.last_seq.max(entry.seq);
+            st.moved = tokio::time::Instant::now();
             // Its place in the lists moves when the person writes and when a turn
             // ends (`finish_admission`), never at a step in between. A helper's
             // is its last entry: how long it took is counted from that.
@@ -4495,6 +4663,23 @@ impl Inner {
         Ok(entry)
     }
 
+    /// When something last came into a chat or into one of its helpers at
+    /// work. (Looked up here: a helper never waits for its chat's lock.)
+    fn last_moved(&self, rt: &Rt) -> tokio::time::Instant {
+        let (id, own) = {
+            let st = rt.st.lock();
+            (st.info.id.clone(), st.moved)
+        };
+        let of_helper = |rt: Arc<Rt>| {
+            let st = rt.st.lock();
+            let its =
+                st.info.kind == SessionKind::Subagent && st.info.parent_id.as_deref() == Some(&*id);
+            (its && chat_now::at_work(st.info.status)).then_some(st.moved)
+        };
+        let helpers = self.live_sessions().into_iter().filter_map(of_helper);
+        helpers.fold(own, Ord::max)
+    }
+
     fn notice(&self, rt: &Rt, level: NoticeLevel, text: impl Into<String>) {
         let _ = self.append(
             rt,
@@ -4527,288 +4712,6 @@ impl Inner {
         if let Ok(json) = serde_json::to_string(&running) {
             let _ = std::fs::write(self.planned_restart_file(), json);
         }
-    }
-
-    /// Mark sessions that were running when the harness stopped. Returns
-    /// those that continue by themselves (`agent.resume_on_restart`, only
-    /// when `resume` is allowed): scheduled jobs and chats running in `auto`
-    /// permission by default. Interactive chats wait for the user.
-    fn mark_interrupted(&self, resume: bool) -> Result<Interrupted> {
-        let mut worktrees = Vec::new();
-        let mut waiting = Vec::new();
-        use crate::config::ResumeOnRestart;
-        let mode = self.config.read().agent.resume_on_restart;
-        // What a planned stop cut off continues whatever the setting (that is
-        // for crashes and reboots): all that was at work, also what began
-        // after the stop had written its list.
-        let mut clean = false;
-        let planned: HashSet<String> = if resume {
-            let list = std::fs::read_to_string(self.planned_restart_file()).ok();
-            clean = list.is_some();
-            let ids = list
-                .and_then(|j| serde_json::from_str::<Vec<String>>(&j).ok())
-                .unwrap_or_default();
-            ids.into_iter().collect()
-        } else {
-            HashSet::new()
-        };
-        if resume {
-            self.restart_proof(clean)?;
-        }
-        let goes_on = clean || mode != ResumeOnRestart::Off;
-        // Names from before each was looked through for passwords, once.
-        let look = self.store.kv_get(NAMES_VEILED)?.is_none();
-        let mut out = Vec::new();
-        let mut interrupted_parents = HashSet::new();
-        for id in self.store.all_session_ids()? {
-            let Some((mut info, mut internal)) = self.store.get_session(&id)? else {
-                continue;
-            };
-            if resume && self.commands_after(&id, &mut internal.commands, goes_on) {
-                waiting.push(id.clone());
-            }
-            let cut_off = self.commands_cut_off(&id, &mut info, &internal.commands);
-            // Pending attempts, including setup interrupted before Running,
-            // get one immutable restart terminal and boundary.
-            // There are no slots or waiters yet, including for old terminal rows
-            // saved with a stale flag. Continued helpers rejoin the queue afresh.
-            let mut closed = std::mem::take(&mut info.helper_queued) | cut_off;
-            closed |= info.local_model_wait.take().is_some();
-            closed |= info.waiting.take().is_some();
-            closed |= chat_now::after_restart(&mut info, &mut internal);
-            // Others ask a bot only in a channel. (In older versions a branch
-            // of one took that along.)
-            closed |= info.kind == SessionKind::Chat && internal.asked_by.take().is_some();
-            if let Some(spec) = internal.subagent.as_mut() {
-                closed |= std::mem::take(&mut spec.queued);
-                if let Some(wt) = &spec.worktree {
-                    worktrees.push(wt.clone());
-                }
-            }
-            for a in &mut internal.attempts {
-                closed |= a.finish(
-                    crate::store::AttemptOutcome::Interrupted,
-                    info.last_seq,
-                    None,
-                );
-            }
-            if closed {
-                self.store.put_session(&info, &internal)?;
-            }
-            // Kept with its marks by an older version ("## Why the lower bed").
-            let plain = crate::util::plain_preview(&info.preview, "", 140);
-            let marked = !plain.is_empty() && plain != info.preview;
-            if marked {
-                info.preview = plain;
-            }
-            // A chat whose first turn never finished (stopped by a restart)
-            // was never named: it takes its first message's words. So does
-            // one that was called after a helper's report.
-            let named = if info.kind == SessionKind::Job {
-                title::without_date(&info.title).map(|name| (name.to_string(), false))
-            } else if info.kind == SessionKind::Chat
-                && (!internal.titled || title::from_a_report(&info.title))
-            {
-                let entries = self.store.entries(&id, 0).ok();
-                let first = entries.and_then(|es| title::first(&es));
-                first.map(|first| (self.veiled(first.name()), first.only_files))
-            } else {
-                None
-            };
-            let mut renamed = named.is_some();
-            if let Some((name, by_file)) = named {
-                info.title = name;
-                internal.titled = true;
-                internal.titled_by_file = by_file;
-            } else if look {
-                let name = self.veiled(info.title.clone());
-                renamed = name != info.title;
-                info.title = name;
-            }
-            if (marked || renamed)
-                && !matches!(
-                    info.status,
-                    SessionStatus::Running
-                        | SessionStatus::AwaitingApproval
-                        | SessionStatus::Compacting
-                )
-            {
-                self.store.put_session(&info, &internal)?;
-            }
-            if resume && let Some((_, marks)) = &internal.report_wake {
-                // The server cannot restore the gathering timer. Claim the
-                // idle lead before the scheduler can start a second run.
-                if goes_on
-                    && info.status == SessionStatus::Idle
-                    && !info.archived
-                    && self.running_here_since(marks)
-                {
-                    out.push(id.clone());
-                } else {
-                    internal.report_wake = None;
-                    self.store.put_session(&info, &internal)?;
-                }
-            }
-            if internal.claude_dependencies {
-                // CLI background commands have no child session and leave an
-                // Idle parent. Their runtime roster cannot survive a restart.
-                internal.claude_dependencies = false;
-                reset_interrupted_completion(&mut internal);
-                self.store.put_session(&info, &internal)?;
-            }
-            // Nothing is left to do for it but what was sent meanwhile, which
-            // waited for the compaction only.
-            if self.only_compacted(&info) {
-                info.status = SessionStatus::Idle;
-                internal.goes_on = self.lost_its_turn(&info, true);
-                self.store.put_session(&info, &internal)?;
-            }
-            if resume && goes_on && self.lost_its_turn(&info, internal.goes_on) {
-                out.push(id.clone());
-            }
-            if resume && let Some(ask) = &internal.asked_by {
-                self.asked.lock().push((id.clone(), ask.clone()));
-            }
-            // Another program (the command line) looked in between the stop
-            // and this start, and marked it already.
-            let marked_meanwhile =
-                info.status == SessionStatus::Interrupted && planned.contains(&id);
-            if !matches!(
-                info.status,
-                SessionStatus::Running
-                    | SessionStatus::AwaitingApproval
-                    | SessionStatus::Compacting
-            ) && !marked_meanwhile
-            {
-                if resume && goes_on && self.report_is_due(&info, &internal) {
-                    out.push(id.clone());
-                }
-                if self.tell_commands_ended(&id, &mut internal)
-                    && let Some((now, _)) = self.store.get_session(&id)?
-                {
-                    self.store.put_session(&now, &internal)?;
-                }
-            } else {
-                let asked = info.status == SessionStatus::AwaitingApproval;
-                info.status = SessionStatus::Interrupted;
-                if let Some(parent) = &info.parent_id {
-                    interrupted_parents.insert(parent.clone());
-                }
-                reset_interrupted_completion(&mut internal);
-                self.store.put_session(&info, &internal)?;
-                if let Some(spec) = internal.subagent.as_mut() {
-                    spec.interrupted_by_restart = true;
-                    self.store.put_session(&info, &internal)?;
-                }
-                self.cut_off.lock().insert(id.clone());
-                let unattended = info.kind == SessionKind::Job
-                    || (info.kind == SessionKind::Chat && info.permission == PermissionMode::Auto);
-                // A subagent at work when an update stopped the server goes on
-                // too, and reports to its chat as it would have (not Claude
-                // Code's: Claude Code resumes those itself; not a memory review).
-                let helper = info.kind == SessionKind::Subagent
-                    && (info.parent_id.is_none()
-                        || (info.parent_call.is_some() && internal.subagent.is_none())
-                        || info.internal);
-                let auto = resume
-                    && !info.private
-                    // How deep it was in bots asking bots isn't known (data
-                    // from before that was written down).
-                    && !(info.kind == SessionKind::Channel
-                        && internal.delegated_recall.is_some()
-                        && internal.asked_by.is_none())
-                    && !helper
-                    && !internal.stopped
-                    // Cut off again and again before it got anywhere: it may
-                    // be what stops the server.
-                    && internal.cut_offs < 3
-                    && !self.job_starts_again(&info)
-                    && (clean
-                        || internal.goes_on
-                        || match mode {
-                            ResumeOnRestart::Off => false,
-                            ResumeOnRestart::All => true,
-                            ResumeOnRestart::Unattended => unattended,
-                        });
-                // Before its turn came nothing of it can have stopped the server.
-                let began = !internal.goes_on;
-                internal.goes_on = auto;
-                if !auto {
-                    internal.cut_offs = 0;
-                } else if began && !asked && !clean && !self.only_rested(&id) {
-                    internal.cut_offs += 1;
-                }
-                if auto {
-                    // Whoever waited for its answer gets it as a message, and
-                    // is owed one from here on.
-                    if let Some(ask) = internal.asked_by.as_mut().filter(|a| !a.done) {
-                        ask.waits = false;
-                        info.working_for.get_or_insert_with(|| ask.work.clone());
-                    }
-                    // Still at work for the next start, should this one end
-                    // before the chat's turn comes.
-                    info.status = SessionStatus::Running;
-                    self.going_on.lock().insert(id.clone());
-                }
-                self.store.put_session(&info, &internal)?;
-                // Work that goes on by itself shows that it does.
-                if !auto {
-                    chat_now::cut_off(&mut info.now);
-                    self.store.put_session(&info, &internal)?;
-                    let text = if info.kind == SessionKind::Subagent {
-                        "Cut off by a restart."
-                    } else {
-                        "Cut off by a restart. Send a message to continue."
-                    };
-                    let _ = self.store.append(
-                        &id,
-                        EntryBody::Notice {
-                            level: NoticeLevel::Warning,
-                            text: text.into(),
-                            learned: Vec::new(),
-                        },
-                    );
-                    self.tell_commands_ended(&id, &mut internal);
-                    if let Some((now, _)) = self.store.get_session(&id)? {
-                        info = now;
-                        self.store.put_session(&info, &internal)?;
-                    }
-                }
-                if auto {
-                    out.push(id);
-                } else if info.kind == SessionKind::Job {
-                    self.job_run_finished(
-                        &id,
-                        "interrupted",
-                        "The server stopped while it ran; open its chat to continue.",
-                    );
-                }
-                if !auto && info.working_for.is_some() {
-                    self.handoff_cut_off(&mut info, &internal);
-                    self.store.put_session(&info, &internal)?;
-                }
-            }
-        }
-        // Even an idle parent loses the dependency its old mark relied on.
-        for id in interrupted_parents {
-            if let Some((info, mut internal)) = self.store.get_session(&id)? {
-                reset_interrupted_completion(&mut internal);
-                self.store.put_session(&info, &internal)?;
-            }
-        }
-        if look {
-            self.store.kv_set(NAMES_VEILED, "1")?;
-        }
-        // Forgotten only now: this start may have failed on the way (a full
-        // disk), and the next one has to know them too.
-        if resume {
-            let _ = std::fs::remove_file(self.planned_restart_file());
-        }
-        Ok(Interrupted {
-            resume: out,
-            waiting,
-            worktrees,
-        })
     }
 
     /// Load the sessions to resume and mark them running.
@@ -5029,6 +4932,11 @@ impl Inner {
         client_id: Option<String>,
     ) -> Result<(Waiting, uploads::UploadBatch), ApiError> {
         valid_message_id(client_id.as_ref())?;
+        // (Where a picture is says something to a device only.)
+        let sent = |p: &ContentPart| !matches!(p, ContentPart::Image { data, .. } if data.at_hand().is_none());
+        if !content.iter().all(sent) {
+            return Err(bad("a picture came without its data"));
+        }
         let rt = self.rt(session_id)?;
         self.check_bot_chat(&rt.st.lock())?;
         self.store.keep_job_chat(session_id).map_err(internal)?;
@@ -5353,10 +5261,10 @@ impl Inner {
                 st.internal.stopped &= cancel.is_cancelled();
                 if !st.continues_turn {
                     st.internal.asks.clear();
+                    st.forget_waits();
                 }
                 st.claude_limit_notified = false;
                 st.claude_limit_window = None;
-                st.forget_waits();
             }
             let continued = {
                 let mut st = rt.st.lock();
@@ -5422,14 +5330,31 @@ impl Inner {
                 };
                 tokio::pin!(work);
                 if let Some(hours) = hours {
-                    match tokio::time::timeout(
-                        std::time::Duration::from_secs(u64::from(hours) * 3600),
-                        &mut work,
-                    )
-                    .await
-                    {
-                        Ok(outcome) => outcome,
-                        Err(_) => {
+                    // The time in which nothing new came into the chat, not
+                    // the turn's own: long work goes on for as long as it
+                    // takes. (Until 0.3.1 the clock cut it off in the middle.)
+                    let limit = std::time::Duration::from_secs(u64::from(hours) * 3600);
+                    let mut until = tokio::time::Instant::now() + limit;
+                    let ended = loop {
+                        tokio::select! {
+                            biased;
+                            () = tokio::time::sleep_until(until) => {}
+                            outcome = &mut work => break Some(outcome),
+                        }
+                        let moved = self.last_moved(&rt) + limit;
+                        until = if rt.st.lock().info.status == SessionStatus::Idle {
+                            // Its answer is in: what it left running has a
+                            // limit of its own (`BackgroundWait`).
+                            tokio::time::Instant::now() + limit
+                        } else if moved > until {
+                            moved
+                        } else {
+                            break None;
+                        };
+                    };
+                    match ended {
+                        Some(outcome) => outcome,
+                        None => {
                             turn_cancel.cancel();
                             let sid = rt.st.lock().info.id.clone();
                             self.dismiss_approvals_for(&sid);
@@ -5440,7 +5365,7 @@ impl Inner {
                                 tokio::time::timeout(std::time::Duration::from_secs(10), &mut work)
                                     .await;
                             self.notice(&rt, NoticeLevel::Warning,
-                            format!("Paused after {hours} hours in one turn. Send a message to continue."));
+                            format!("Paused after {hours} hour{} without anything new. Send a message to continue.", if hours == 1 { "" } else { "s" }));
                             Outcome::Done
                         }
                     }
@@ -5450,6 +5375,7 @@ impl Inner {
             };
             self.providers.release_slot(&rt.st.lock().info.id);
             rt.st.lock().got_going = None;
+            self.claude.turn_over(&rt.st.lock().info.id);
             self.finish_redactions(&rt);
             // Cut off by a planned stop: no error, no "Stopped", and the
             // session stays marked running, so the next start continues it.
@@ -5643,10 +5569,11 @@ impl Inner {
             }
             // Long work (overnight, say) ended while the user is likely away.
             // It goes on while its own helpers work (their reports start the
-            // next turn) or a queued message is next: one notification at
-            // the end of all of it, never "Finished" while work continues.
-            let goes_on =
-                matches!(outcome, Outcome::Done) && (!now.is_empty() || self.helpers_at_work(&id));
+            // next turn), a queued message is next or it waits to go on by
+            // itself: one notification at the end of all of it, never
+            // "Finished" while work continues.
+            let goes_on = matches!(outcome, Outcome::Done)
+                && (!now.is_empty() || self.helpers_at_work(&id) || self.waits_by_itself(&id));
             let began = {
                 let mut st = rt.st.lock();
                 let mut span = st.work_span.take().unwrap_or(began);
@@ -6158,25 +6085,12 @@ impl Inner {
                     seen
                 } else {
                     let sid = rt.st.lock().info.id.clone();
-                    let Ok(entries) = self.store.history(&sid) else {
+                    let Ok(ids) = self.store.call_ids(&sid) else {
                         return Outcome::Failed(
                             "Could not read chat history to check tool call IDs. No calls from this reply were run.".into(),
                         );
                     };
-                    used_call_ids.insert(
-                        entries
-                            .iter()
-                            .filter_map(|e| match &e.body {
-                                EntryBody::Assistant { content, .. } => Some(content),
-                                _ => None,
-                            })
-                            .flatten()
-                            .filter_map(|p| match p {
-                                AssistantPart::ToolCall { id, .. } => Some(id.clone()),
-                                _ => None,
-                            })
-                            .collect(),
-                    )
+                    used_call_ids.insert(ids)
                 };
                 for part in &mut content {
                     if let AssistantPart::ToolCall { id, .. } = part {
@@ -6343,6 +6257,24 @@ impl Inner {
                                 && let Some(note) = self.verify_note(rt, &mut guard, turn_from)
                             {
                                 checked = true;
+                                let _ = self.append(
+                                    rt,
+                                    EntryBody::User {
+                                        content: vec![ContentPart::text(note)],
+                                        author: Some("harness".into()),
+                                    },
+                                );
+                                continue;
+                            }
+                            // … whether the chat goes on by itself as it says
+                            // (after that check too: else it just stops), …
+                            if !nudged.back
+                                && !asks
+                                && !repeated
+                                && let Some(note) =
+                                    self.come_back_note(rt, turn_from, guard.runs_on.as_ref())
+                            {
+                                (checked, nudged.back) = (true, true);
                                 let _ = self.append(
                                     rt,
                                     EntryBody::User {
@@ -6554,6 +6486,7 @@ impl Inner {
         if st.no_tool_calls || is_room(&st.info) {
             return false;
         }
+        let may_wake = self.may_wake(&st);
         drop(st);
         let EntryBody::Assistant { content, .. } = &entry.body else {
             return false;
@@ -6566,7 +6499,8 @@ impl Inner {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        loops::announces_action(&text)
+        // (Not now but later: `come_back_note` asks for that.)
+        loops::announces_action(&text) && !(may_wake && job_wakes::promises_to_go_on(&text))
     }
 
     /// `model` writes edits as `apply_patch` patches (GPT/Codex), and those
@@ -6760,26 +6694,35 @@ impl Inner {
     }
 
     fn permitted_tools(&self, st: &RtState) -> Vec<crate::llm::ToolSpec> {
+        self.permitted(st)
+            .iter()
+            .map(|t| t.spec().clone())
+            .collect()
+    }
+
+    /// Those tools themselves, for who only asks whether one is among them.
+    fn permitted(&self, st: &RtState) -> Vec<Arc<crate::tools::Registered>> {
         let Ok(speaker) = self.check_actor(st) else {
             return Vec::new();
         };
         let memory = self.config.read().memory.enabled;
-        let mut specs = self
-            .registry
-            .read()
-            .specs(self.effective_permission(st), st.depth, memory);
+        let mode = self.effective_permission(st);
+        let mut tools: Vec<_> = (self.registry.read())
+            .available(mode, st.depth, memory)
+            .cloned()
+            .collect();
         if let Some(only) = &st.tools_only {
-            specs.retain(|t| only.contains(&t.name.as_str()));
+            tools.retain(|t| only.contains(&t.name()));
         }
         // The persisted role also applies before a queued helper runs, and
         // when a finished helper is loaded again after eviction or restart.
         if let Some(allow) = st.internal.subagent.as_ref().and_then(|s| s.tools.as_ref()) {
-            specs.retain(|t| crate::agents::tool_allowed(allow, &t.name));
+            tools.retain(|t| crate::agents::tool_allowed(allow, t.name()));
         }
         if st.info.private {
             // Private chats: the web, nothing that reads or writes local state.
-            specs.retain(|t| matches!(t.name.as_str(), "web_search" | "web_fetch"));
-            return specs;
+            tools.retain(|t| matches!(t.name(), "web_search" | "web_fetch"));
+            return tools;
         }
         // The memory review curates the bot's memory whatever its preset
         // (`tools_only` already limits it to memory and skills).
@@ -6788,7 +6731,7 @@ impl Inner {
             .filter(|_| !st.info.internal)
             .and_then(crate::bots::allowed_tools)
         {
-            specs.retain(|t| allowed.iter().any(|a| a == &t.name));
+            tools.retain(|t| allowed.iter().any(|a| a == t.name()));
         }
         // message_bot only when someone is reachable.
         let bots = self.all_bots();
@@ -6797,32 +6740,33 @@ impl Inner {
             .iter()
             .any(|b| crate::bots::may_hand_to(speaker.as_ref(), b, chats));
         if !reachable || st.bot_depth >= 3 {
-            specs.retain(|t| t.name != "message_bot");
+            tools.retain(|t| t.name() != "message_bot");
         }
         if !self.helpers_enabled(st) {
-            specs.retain(|t| !matches!(t.name.as_str(), "agent" | "agents"));
+            tools.retain(|t| !matches!(t.name(), "agent" | "agents"));
         }
         // Do not advertise computers this actor cannot use at all.
         let (machines, desktop) = self.usable_machines(st, speaker.as_ref());
         if !machines {
-            specs.retain(|t| t.name != "machines");
+            tools.retain(|t| t.name() != "machines");
         }
         if !desktop {
-            specs.retain(|t| t.name != "desktop");
+            tools.retain(|t| t.name() != "desktop");
         }
         // lsp only where a language server matched the directory at creation
         // (and not read-only, where starting one would run project code).
-        let read_only = self.effective_permission(st) == PermissionMode::ReadOnly;
-        if !self
-            .lsp
-            .read()
-            .as_ref()
-            .is_some_and(|l| !l.detect(Path::new(&st.info.cwd)).is_empty())
-            || (read_only && !self.config.read().lsp.in_read_only)
+        let read_only = mode == PermissionMode::ReadOnly;
+        if tools.iter().any(|t| t.name() == "lsp")
+            && (!self
+                .lsp
+                .read()
+                .as_ref()
+                .is_some_and(|l| l.any(Path::new(&st.info.cwd)))
+                || (read_only && !self.config.read().lsp.in_read_only))
         {
-            specs.retain(|t| t.name != "lsp");
+            tools.retain(|t| t.name() != "lsp");
         }
-        specs
+        tools
     }
 
     /// The tools the model may call now: none while it writes a report.
@@ -6900,12 +6844,18 @@ impl Inner {
             && (st.prompt_helpers != Some(helpers)
                 || st.prompt_personal != memory.can_read_personal())
         {
-            st.internal.system_prompt = None;
-            st.internal.bot_prompts.clear();
+            st.prompt_due();
             st.prompt_helpers = Some(helpers);
             st.prompt_personal = memory.can_read_personal();
         }
         let secrets = self.redaction_secrets();
+        for (_, note) in &mut st.internal.prompt_added {
+            let clean = crate::prompt::redact_saved(note, &secrets);
+            if clean != *note {
+                st.internal.thinking_before = st.info.last_seq + 1;
+                *note = clean;
+            }
+        }
         let room = is_room(&st.info);
         let speaker = self.speaker_bot(st);
         if room {
@@ -7032,27 +6982,26 @@ impl Inner {
             blocks.extend(self.lean_start_prompt_line(st));
         }
         blocks.extend(self.mcp_later_prompt_line(st));
-        let (mut prompt, project_findings) = crate::prompt::build_redacted(
-            &crate::prompt::PromptInputs {
-                cwd: &cwd,
-                model: &self.effective_model(st),
-                kind: st.info.kind,
-                memory_block,
-                skills_index,
-                extra: cfg.agent.instructions.as_deref(),
-                tool_names: vec![],
-                persona: speaker.as_ref().map(crate::bots::persona),
-                blocks,
-                protected: &self.protected_paths(),
-                subagents: helpers,
-                small: !room && self.small_state(st).is_some(),
-                lean,
-            },
-            &secrets,
-        );
+        let (model, protected) = (self.effective_model(st), self.protected_paths());
+        let inputs = crate::prompt::PromptInputs {
+            cwd: &cwd,
+            model: &model,
+            kind: st.info.kind,
+            memory_block,
+            skills_index,
+            extra: cfg.agent.instructions.as_deref(),
+            tool_names: vec![],
+            persona: speaker.as_ref().map(crate::bots::persona),
+            blocks,
+            protected: &protected,
+            subagents: helpers,
+            small: !room && self.small_state(st).is_some(),
+            lean,
+        };
+        let (mut prompt, project_findings) = crate::prompt::build_redacted(&inputs, &secrets);
         // `[tuning] read_paths = false`: `read` is offered without `paths`;
         // `plan_alongside = false`: no word on when to update the plan.
-        let tuning = cfg.tuning_for(&self.effective_model(st));
+        let tuning = cfg.tuning_for(&model);
         if tuning.read_paths == Some(false) {
             prompt = prompt.replacen(crate::prompt::READ_SEVERAL, "", 1);
         }
@@ -7066,11 +7015,35 @@ impl Inner {
                 st.internal.bot_prompts.insert(b.id, prompt.clone());
             }
             _ => {
+                // Nothing new but memory entries: the chat keeps the prompt it
+                // has and reads them after what was said so far. Its provider
+                // then still finds the whole chat in its cache. Not in a
+                // channel, where not every bot may read the same ones.
+                let before = st.prompt_before.take().filter(|_| !room);
+                let kept = before.and_then(|before| {
+                    let before = crate::prompt::redact_saved(&before, &secrets);
+                    let told = st.internal.prompt_added.iter().map(|(_, note)| note);
+                    let now = crate::prompt::Tellable::of(&inputs, &secrets);
+                    let new = crate::prompt::new_memory(&before, told, &prompt, &now)?;
+                    Some((before, new))
+                });
+                let mut edited = false;
+                match kept {
+                    Some((before, new)) => {
+                        prompt = before;
+                        if !new.is_empty() {
+                            let note = crate::prompt::new_memory_note(&new);
+                            st.internal.prompt_added.push((u64::MAX, note));
+                        }
+                    }
+                    None => edited = !std::mem::take(&mut st.internal.prompt_added).is_empty(),
+                }
                 // Changed mid-chat (a setting, a new credential): reasoning
-                // written under the old prompt isn't replayed. Claude refuses
-                // it, and the prompt cache starts over here anyway.
+                // written under the old prompt, or behind a note that is gone,
+                // isn't replayed. Claude refuses it, and the prompt cache
+                // starts over here anyway.
                 let digest = prompt_digest(&prompt);
-                if st.internal.prompt_digest.is_some_and(|d| d != digest) {
+                if edited || st.internal.prompt_digest.is_some_and(|d| d != digest) {
                     st.internal.thinking_before = st.info.last_seq + 1;
                 }
                 st.internal.prompt_digest = Some(digest);
@@ -7082,18 +7055,43 @@ impl Inner {
 
     /// Every value that must never reach a model: credentials, vault
     /// secrets and the server's private key (the E2EE identity).
-    fn redaction_secrets(&self) -> Vec<String> {
-        let mut v = self.auth.secrets();
-        if let Ok(text) = std::fs::read_to_string(self.paths.data_dir.join("identity.key"))
-            && let Some(secret) = text.lines().nth(1).map(str::trim).filter(|s| s.len() >= 16)
+    fn redaction_secrets(&self) -> Known {
+        let own = self.auth.secrets();
+        let Some(key) = self.identity_secret() else {
+            return own;
+        };
+        let mut kept = self.known.lock();
+        if let Some((of, all)) = &*kept
+            && of.is(&own)
+            && all.last() == Some(&key)
         {
-            v.push(secret.to_string());
+            return all.clone();
         }
-        v
+        let all: Known = own.iter().cloned().chain([key]).collect::<Vec<_>>().into();
+        *kept = Some((own, all.clone()));
+        all
     }
 
-    /// Tessera's own credentials and settings, off limits to every tool.
+    fn identity_secret(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.paths.data_dir.join("identity.key")).ok()?;
+        let secret = text.lines().nth(1)?.trim();
+        (secret.len() >= 16).then(|| secret.to_string())
+    }
+
+    /// Tessera's own credentials and settings, off limits to every tool: what
+    /// a path or a command is compared with, so under both names where a link
+    /// leads there.
     fn protected_paths(&self) -> crate::tools::Protected {
+        let own = self.own_places();
+        let links = self.behind_links.get_or_init(|| own.behind_links());
+        own.under_both_names(links)
+    }
+
+    /// The same places once, as they are set up: for the sandbox, which looks
+    /// behind links itself, and to show.
+    fn own_places(&self) -> crate::tools::Protected {
+        #[cfg(test)]
+        crate::platform::counted::note("the protected folders", &self.paths.data_dir);
         let mut roots = vec![self.paths.data_dir.clone(), self.paths.config_dir.clone()];
         roots.extend(crate::config::Paths::app_data_dir());
         roots.extend(crate::tools::Protected::android_signing_dirs(
@@ -7202,6 +7200,7 @@ impl Inner {
             }
             let append = st.internal.environment.is_some()
                 || st.internal.system_prompt.is_some()
+                || st.prompt_before.is_some()
                 || !st.internal.bot_prompts.is_empty()
                 || st.internal.claude_code.is_some()
                 || !st.internal.claude_code_bots.is_empty();
@@ -7230,12 +7229,23 @@ impl Inner {
         self.refresh_environment(rt)?;
         let id = rt.st.lock().info.id.clone();
         let entries = self.store.context_history(&id)?;
+        // A request may wait for minutes, and points at the chat's entries.
+        // Where the store doesn't keep those for long (little memory, a
+        // private chat), it would hold all of them, also what isn't sent.
+        let stays = Arc::strong_count(&entries) > 1 && !crate::budget::get().small;
         let mut st = rt.st.lock();
         if st.internal.ledger_shown.is_none() {
             compaction::history_edited(&mut st);
         }
         let system = self.system_prompt(&mut st);
-        let p = self.build_request(&st, &entries, system, self.tool_specs(&st));
+        let last = entries.last().map_or(0, |e| e.seq);
+        for (after, _) in &mut st.internal.prompt_added {
+            *after = (*after).min(last);
+        }
+        let mut p = self.build_request(&st, &entries, system, self.tool_specs(&st));
+        if !stays {
+            p.request.messages.iter_mut().for_each(|m| _ = m.own());
+        }
         let cal = st.internal.calibration(&p.model);
         st.recount_due = false;
         st.info.context.tokens = p.estimate.calibrated(cal);
@@ -7249,7 +7259,7 @@ impl Inner {
     fn build_request(
         &self,
         st: &RtState,
-        entries: &[Entry],
+        entries: &Arc<Vec<Entry>>,
         system: String,
         mut tools: Vec<crate::llm::ToolSpec>,
     ) -> Prepared {
@@ -7331,7 +7341,7 @@ impl Inner {
             }
             (p.request.daybreak || st.info.private, st.here.clone())
         };
-        let _asking = memory::Asking::new(&p.estimate);
+        let _asking = memory::Asking::new(&p.request, &p.estimate);
         let chain = if pinned {
             Vec::new()
         } else {
@@ -7594,13 +7604,9 @@ impl Inner {
         if let Some(info) = self.providers.model_info(to) {
             r.thinking = crate::thinking::clamp(r.thinking, &info.thinking, info.default_thinking);
         }
-        for m in &mut r.messages {
-            if let Msg::Assistant(parts) = m {
-                parts.retain(|p| !matches!(p, AssistantPart::Thinking { .. }));
-            }
-        }
+        r.messages.iter_mut().for_each(Msg::drop_thinking);
         r.messages
-            .retain(|m| !matches!(m, Msg::Assistant(parts) if parts.is_empty()));
+            .retain(|m| !matches!(m.said(), Said::Assistant([])));
         r.max_output = self.providers.model_info(to).and_then(|i| {
             self.reply_cap(
                 to,
@@ -9886,12 +9892,14 @@ impl Inner {
             }
             let seq = rt.st.lock().info.last_seq;
             let entries = self.store.context_history(id)?;
-            let first = title::first(&entries)
+            // (A long first turn may have folded what it began with.)
+            let all = self.store.history(id)?;
+            let first = title::first(&all)
                 .filter(|first| !first.only_files)
                 .map(|first| one_line(&self.veiled(first.said), 300))
                 .and_then(|words| serde_json::to_string(&words).ok());
             // A short remark that came later must not name it.
-            if title::goes_on(&entries) {
+            if title::goes_on(&all) {
                 return Err(anyhow!("the chat went on"));
             }
             let st = rt.st.lock();
@@ -10231,6 +10239,11 @@ impl Inner {
         // leaves them out), are the server's: an omitted limit stays, 0
         // clears it.
         let before = self.store.jobs()?.into_iter().find(|j| j.id == job.id);
+        // Still open somewhere, or in a list that is behind: saving it there
+        // doesn't bring it back.
+        if session.is_none() && !creating && before.is_none() {
+            return Err(ApiError::new(ErrorCode::NotFound, "This task was deleted.").into());
+        }
         if let Some(session) = session {
             let viewers = self.schedule_viewers(session);
             if !creating {
@@ -10304,6 +10317,11 @@ impl Inner {
         } else {
             job.runs = 0;
             job.ended = None;
+            // (Made from another one, it hasn't run yet.)
+            job.last_run = None;
+            job.last_session = None;
+            job.last_status = None;
+            job.last_end = None;
         }
         job.until = job.until.filter(|u| *u > 0);
         job.max_runs = job.max_runs.filter(|m| *m > 0);
@@ -10350,6 +10368,12 @@ impl Inner {
             )?;
         } else {
             self.store.put_job(&job)?;
+        }
+        // The chat of its last run, still going maybe, is called the same.
+        if let Some(old) = before.as_ref().filter(|old| old.name != job.name)
+            && let Some(Ok(rt)) = job.last_session.as_deref().map(|id| self.rt(id))
+        {
+            self.retitle(&rt, &old.name, job.name.clone());
         }
         self.cancel_check(&job.id);
         self.sched.notify_one();
@@ -11042,11 +11066,16 @@ impl Inner {
         changed
     }
 
-    fn view_for(&self, entries: &[Entry], st: &RtState) -> context::View {
+    fn view_for(&self, entries: &Arc<Vec<Entry>>, st: &RtState) -> context::View {
         self.view_before(entries, st, None)
     }
 
-    fn view_before(&self, entries: &[Entry], st: &RtState, cut: Option<u64>) -> context::View {
+    fn view_before(
+        &self,
+        entries: &Arc<Vec<Entry>>,
+        st: &RtState,
+        cut: Option<u64>,
+    ) -> context::View {
         let labels = self.author_labels(entries, st);
         let speaker = self.speaker_id(st);
         let handle = |id: &str| labels.get(id).cloned().unwrap_or_default();
@@ -11112,6 +11141,10 @@ impl Inner {
             return Err(bad(format!("@{handle} is reserved; pick another handle")));
         }
         let existing = self.bots.read().iter().find(|b| b.id == bot.id).cloned();
+        // Still open somewhere: saving it there doesn't bring it back.
+        if existing.is_none() && !bot.id.is_empty() {
+            return Err(ApiError::new(ErrorCode::NotFound, "This bot was deleted."));
+        }
         if self
             .bots
             .read()
@@ -11243,6 +11276,9 @@ impl Inner {
             bots.retain(|b| b.id != bot.id);
             bots.push(bot.clone());
         }
+        if let Some(e) = existing.as_ref().filter(|e| e.handle != bot.handle) {
+            self.handle_changed_for_bots(&e.handle, &bot.handle);
+        }
         // A model set in the bot's editor (a new bot's, or a changed one) is
         // the owner's own word, and the editor says its chats switch: they
         // may follow it to another provider (`follow_bot`).
@@ -11256,7 +11292,7 @@ impl Inner {
             let mut st = rt.st.lock();
             self.publish_permission(&st);
             if st.info.bot_id.as_deref() == Some(bot.id.as_str()) {
-                st.internal.system_prompt = None;
+                st.prompt_due();
                 st.internal
                     .claude_code
                     .iter_mut()
@@ -11867,6 +11903,8 @@ impl Inner {
         {
             let mut st = rt.st.lock();
             st.depth = 0;
+            // It asks nothing of its chat, which may leave memory without it.
+            st.parent_ceiling = None;
             st.tools_only = Some(if may_skill {
                 vec!["memory", "skill_manage", "skill"]
             } else {
@@ -12200,9 +12238,6 @@ fn instructs(author: Option<&str>) -> bool {
 /// The store key for the thinking level the user last picked per model.
 const MODEL_THINKING_KEY: &str = "model_thinking";
 
-/// The store key that says that no chat's name has a password in it.
-const NAMES_VEILED: &str = "names_veiled";
-
 /// Below this many tokens a model's window is small: it is shown memory
 /// within the stores' old sizes (`Memory::prompt_block_for`).
 const SMALL_WINDOW: u64 = 64_000;
@@ -12297,6 +12332,8 @@ struct Nudged {
     repeat: bool,
     /// After a final reply that said it would act and called nothing.
     action: bool,
+    /// After one that goes on later, with nothing set for that (`come_back_note`).
+    back: bool,
 }
 
 /// Replies one answer may take when each is cut off at its longest.
@@ -13133,11 +13170,16 @@ impl ToolHost for Host {
             .ok()
             .and_then(|rt| rt.st.lock().info.task.clone())
     }
-    fn set_ledger(&self, session_id: &str, mut ledger: TaskLedger) -> Result<()> {
+    fn set_ledger(&self, session_id: &str, call_id: &str, mut ledger: TaskLedger) -> Result<()> {
         let rt = self.0.rt(session_id).map_err(|e| anyhow!(e.message))?;
         ledger.updated_at = crate::util::now_ms();
         {
             let mut st = rt.st.lock();
+            if self.0.runs_claude_code(&st)
+                && let Some(step) = claude_code::own_step(st.info.task.as_ref(), &ledger)
+            {
+                st.ledger_steps.insert(call_id.to_string(), step);
+            }
             let RtState { info, internal, .. } = &mut *st;
             crate::claude_code::reconcile_tasks(
                 info.task.as_ref().map_or(&[], |task| task.plan.as_slice()),
@@ -13363,6 +13405,10 @@ impl ToolHost for Host {
     ) -> Result<(), String> {
         self.0.arm_job_wake(id, wake, cancel)
     }
+    fn may_wake(&self, session: &str) -> bool {
+        let rt = self.0.live_session(session);
+        rt.is_some_and(|rt| self.0.may_wake(&rt.st.lock()))
+    }
     fn delete_job(&self, session: &str, id: &str) -> Result<bool> {
         let gate = self.0.job_gate(id);
         let _admission = gate.lock();
@@ -13403,7 +13449,7 @@ impl ToolHost for Host {
     fn http(&self) -> reqwest::Client {
         self.0.providers.http().clone()
     }
-    fn secrets(&self) -> Vec<String> {
+    fn secrets(&self) -> Known {
         self.0.redaction_secrets()
     }
     fn redact_patterns(&self) -> bool {
@@ -13453,11 +13499,23 @@ impl ToolHost for Host {
     fn sandbox(&self) -> Option<(crate::sandbox::Spec, bool)> {
         self.0.sandbox_spec()
     }
+    fn sandboxed(&self) -> bool {
+        self.0.config.read().security.sandbox != crate::config::SandboxMode::Off
+    }
+    fn kept_programs(&self) -> Option<Vec<PathBuf>> {
+        self.sandboxed().then(|| self.0.programs_kept().files)
+    }
     fn session_sandbox(&self, session_id: &str) -> Option<(crate::sandbox::Spec, bool)> {
         self.0.session_sandbox(session_id)
     }
     fn other_chats_upload(&self, session_id: &str, path: &Path) -> bool {
         self.0.other_chats_upload(session_id, path)
+    }
+    fn uploads_dir(&self) -> PathBuf {
+        self.0.paths.uploads_dir()
+    }
+    fn in_others_upload(&self, session_id: &str, uploads: &Path, path: &Path) -> bool {
+        self.0.in_others_upload(session_id, uploads, path)
     }
     fn write_access(&self) -> crate::tools::WriteAccess {
         self.0.write_access()

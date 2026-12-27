@@ -19,12 +19,18 @@ const USES: readonly (readonly [RegExp, string])[] = [
   [/^schedule$/, "schedule anything"],
 ];
 
-function mayNot(kind: string, info: SessionInfo): string {
+/** So it was when the step was tried; the chat may be set to something else by now. */
+const readOnly = (info: SessionInfo) => `This chat ${info.permission === "read_only" ? "is" : "was"} set to Read-only.`;
+
+function mayNot(kind: string, info: SessionInfo, text: string): string {
   const use = USES.find(([tool]) => tool.test(kind))?.[1];
   if (info.private) return /files|commands|computers/.test(use ?? "") ? "A private chat has no files and no commands." : "A private chat can only use the web.";
   const who = info.kind === "subagent" ? "This helper" : info.bot_id ? botById(info.bot_id)?.name ?? "This bot" : info.kind === "channel" ? "This bot" : "";
   if (who) return `${who} may not ${use ?? "do that"}.`;
-  return info.permission === "read_only" ? "This chat is set to Read-only." : "The agent tried something Tessera doesn’t have.";
+  // The tools it had then are named there, and only Read-only takes a chat's commands away (tools/mod.rs `available`).
+  const had = /tools(?: here)?: (.*)/.exec(text)?.[1].split(/[,.\s]+/) ?? [];
+  if (/^(bash|write|edit|mcp__.*)$/.test(kind) && had.includes("read") && !had.includes("bash")) return readOnly(info);
+  return use ? "" : "The agent tried something Tessera doesn’t have.";
 }
 
 /** A command was to add or remove a name right in the home folder: it may change only what is in the folders there. */
@@ -42,7 +48,6 @@ const WHY: readonly (readonly [RegExp, string | ((file: string) => string)])[] =
   [/Is a directory/i, (file) => file && `${file} is a folder, not a file.`],
   [/Permission denied|Access is denied/i, (file) => file && `Tessera may not open ${file}.`],
   [/not UTF-8 text/, (file) => file && `${file} isn’t a text file.`],
-  [/^This chat is read-only/, "This chat is set to Read-only."],
   [/`old` text not found|(?:aren't|isn't) in the file/, "The lines to change weren’t found in the file."],
   [/matches \d+ places/, "The lines to change stand there more than once."],
   [/holds saved secrets|credentials are never shared/, "It holds a password or key, and those are never shared."],
@@ -62,7 +67,7 @@ export function whyNot(v: { name: string; args: unknown; result?: ToolResultEntr
   // (Nobody reads on in a longer line, and the patterns below would take minutes for it.)
   const text = v.result ? plainText(v.result.content).trim().replace(/.{2000,}/g, (line) => line.slice(0, 2000)) : "";
   const { kind, args } = toolPresentation(v.name, v.args), o = argsObject(args) ?? {};
-  if (NO_TOOL.test(text)) return mayNot(kind, s.info);
+  if (NO_TOOL.test(text)) return mayNot(kind, s.info, text) || undefined;
   const away = kind === "machines";
   if (/^bash$/i.test(kind) || (away && o.action === "run")) {
     if (/Read-only file system|EROFS/.test(text)) return !away && atHome(text, String(o.command ?? ""), typeof o.cwd === "string" ? o.cwd : s.info.cwd)
@@ -70,6 +75,7 @@ export function whyNot(v: { name: string; args: unknown; result?: ToolResultEntr
     const missing = detailsExitCode(v.result?.details) === 127 && /([^\s:'"`]+): (?:command )?not found/.exec(text)?.[1];
     return missing ? `“${missing}” isn’t installed ${away ? "there" : "here"}.` : undefined;
   }
+  if (/^This chat is read-only/.test(text)) return readOnly(s.info);
   const off = /(?:^|: )([^:]+) is offline right now/.exec(text)?.[1];
   if (off) return `${off} is offline.`;
   const why = WHY.find(([said]) => said.test(text))?.[1];

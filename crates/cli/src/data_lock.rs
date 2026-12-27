@@ -3,6 +3,19 @@
 
 use std::fs::File;
 use std::io;
+use std::path::Path;
+
+/// `server.lock` in a data folder: whoever holds it has the data alone.
+pub fn open(data_dir: &Path) -> io::Result<File> {
+    let mut opts = File::options();
+    opts.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(data_dir.join("server.lock"))
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Locked {

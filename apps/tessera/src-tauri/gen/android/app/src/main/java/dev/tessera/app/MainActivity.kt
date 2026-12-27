@@ -15,9 +15,9 @@ import androidx.core.view.ContentInfoCompat
 import androidx.core.view.OnReceiveContentListener
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import dev.tessera.background.ConnectionCost
 import dev.tessera.background.ShareTarget
 import org.json.JSONArray
 import org.json.JSONObject
@@ -51,42 +51,42 @@ class MainActivity : TauriActivity() {
     super.onNewIntent(intent)
   }
 
-  // Only the app's main document can subscribe. No network identifiers
-  // leave Android, and the page in a remote browser gets no bridge at all.
-  private var costListener: JavaScriptReplyProxy? = null
   private val networkChanges = object : ConnectivityManager.NetworkCallback() {
-    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = refreshCost()
-    override fun onLost(network: Network) = refreshCost()
+    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = runOnUiThread(cost::changed)
+    override fun onLost(network: Network) = runOnUiThread(cost::changed)
   }
-
-  private fun refreshCost() {
-    runOnUiThread {
-      val listener = costListener ?: return@runOnUiThread
-      val metered = runCatching {
-        val cm = getSystemService(ConnectivityManager::class.java)
-        if (cm?.activeNetwork == null) null else cm.isActiveNetworkMetered
-      }.getOrNull()
-      listener.postMessage(metered?.toString() ?: "unknown")
+  private val cost: ConnectionCost = ConnectionCost({
+    runCatching {
+      val cm = getSystemService(ConnectivityManager::class.java)
+      if (cm?.activeNetwork == null) null else cm.isActiveNetworkMetered
+    }.getOrNull()
+  }) { listen ->
+    runCatching {
+      getSystemService(ConnectivityManager::class.java)?.run {
+        if (listen) registerDefaultNetworkCallback(networkChanges) else unregisterNetworkCallback(networkChanges)
+      }
     }
   }
 
-  override fun onDestroy() {
-    costListener = null
-    runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkChanges) }
-    super.onDestroy()
+  override fun onStart() {
+    super.onStart()
+    cost.shown(true)
+  }
+
+  override fun onStop() {
+    cost.shown(false)
+    super.onStop()
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+      // Only the app's main document can subscribe. No network identifiers
+      // leave Android, and the page in a remote browser gets no bridge at all.
       WebViewCompat.addWebMessageListener(webView, "tesseraNetworkCost",
         setOf("http://tauri.localhost", "https://tauri.localhost")) { _, _, _, main, reply ->
-        if (main) {
-          costListener = reply
-          refreshCost()
-        }
+        if (main) cost.ask(reply::postMessage)
       }
-      runCatching { getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(networkChanges) }
     }
     // Keyboards insert images (their clipboard, GIFs, stickers) through the
     // platform's receive-content API, which the web view turns down in a text

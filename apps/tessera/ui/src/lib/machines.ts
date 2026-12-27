@@ -18,9 +18,12 @@ export const listMachines = () => backend.call<MachineInfo[]>({ method: "list_ma
 /** The last list seen, for naming machines in tool and approval cards. */
 const [known, setKnown] = createSignal<MachineInfo[]>([]);
 let loading: Promise<void> | null = null;
+/** Something showed a machine: from then on the list is kept right, also when it didn't come the first time. */
+let wanted = false;
 /** Settings → Devices loaded the list: cards use it too. */
 export function rememberMachines(list: MachineInfo[]) {
   setKnown(list);
+  wanted = true;
   loading ??= Promise.resolve();
 }
 /** Load the list once (cards call this when they show a machine call). */
@@ -30,18 +33,23 @@ const load = () =>
     () => void (loading = null),
   ));
 export function ensureMachines() {
+  wanted = true;
   if (!loading) load();
 }
 
-const changeListeners = new Set<() => void>();
-/** `machines_changed`: a machine came, went, was paused or changed what it allows. */
-export function onMachinesChanged(cb: () => void) {
-  changeListeners.add(cb);
+const changeListeners = new Map<() => void, boolean>();
+/**
+ * `machines_changed`: a machine came, went, was paused or changed what it allows. `activity`: also when an agent's
+ * action only started or ended there, for what shows that.
+ */
+export function onMachinesChanged(cb: () => void, activity = false) {
+  changeListeners.set(cb, activity);
   return () => changeListeners.delete(cb);
 }
-export function machinesChanged() {
-  if (loading) load();
-  for (const cb of changeListeners) cb();
+export function machinesChanged(activity = false) {
+  // (The cards name machines: no action changes that, and the list with everything that ran is long.)
+  if (wanted && !activity) load();
+  for (const [cb, shows] of changeListeners) if (shows || !activity) cb();
 }
 
 /** Explicit backends win; old nodes fall back only to their own reported OS. */

@@ -3,7 +3,7 @@ import { createEffect, createRoot, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { PermissionMode } from "../proto/PermissionMode";
 import { lsGet, lsSet, touchUi } from "./util";
-import { isDesktopApp, setSeeThrough, windowEffects } from "./native";
+import { isDesktopApp, pageGround, setSeeThrough, windowEffects } from "./native";
 import { fileWindowToken } from "./fileWindow";
 
 export type ThemePref = "dark" | "light" | "system";
@@ -189,6 +189,8 @@ applyHair();
 /** From text size Large on a list's row is as tall as what it says (layout.css): not where a compact list has one line for it, with a mouse. */
 export const tallRows = () => prefs.fontSize > 15 && (prefs.density !== "compact" || coarse.matches);
 
+/** What the shell takes the page's ground for: it starts with the dark one. */
+let lightGround = false;
 createRoot(() => {
   createEffect(() => {
     const root = document.documentElement;
@@ -213,6 +215,7 @@ createRoot(() => {
     root.dataset.dim = prefs.dimInactive ? "1" : "0";
     const meta = document.querySelector('meta[name="theme-color"]');
     meta?.setAttribute("content", light ? "#E6EBF2" : "#0C0E12");
+    if (isDesktopApp && light !== lightGround) void pageGround((lightGround = light)).catch(() => {});
     lsSet("tessera.prefs", { ...prefs, hints: { ...prefs.hints }, modelGroups: { ...prefs.modelGroups } });
   });
 });

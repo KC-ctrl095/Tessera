@@ -205,7 +205,7 @@ async function everyState({ p, rpc, name, older = 0 }, says) {
   await wall({ phase: "finish" });
   await says("done, on the screen", "", "", { at: "" });
   await tell(id, { wake: { words: "Waiting", until: later } });
-  await says("it goes on by itself at a time", `sq-pending|Waiting|until ${time}|`, "", { words: `Waiting until ${time}`, also: (a) => a.press !== "BUTTON" });
+  await says("it goes on by itself at a time", `sq-pending|Waiting|looks again at ${time}|`, "", { words: `looks again at ${time}`, also: (a) => a.press !== "BUTTON" });
   await tell(id, { wake: null, status: "compacting" });
   await says("shortening its history after its answer", "tess|Shortening the chat history||~", /^(Shortening the chat history\|\|\ds)?$/, { at: ["turn", "line"] });
   await tell(id, { status: "idle" });
@@ -394,7 +394,7 @@ async function narrowWindow(shape, w, h) {
   await sleep(900);
   a = await here(p);
   check(!a.over && !a.head && !a.signs, `${shape}: at rest nothing says anything`, a);
-  const later = Date.now() + 5 * HOUR, WAITS = /^sq-pending\|Waiting\|until .*\d.*\|$/;
+  const later = Date.now() + 5 * HOUR, WAITS = /^sq-pending\|Waiting\|looks again .*\d.*\|$/;
   const tell = (facts) => rpc("mock_state", { session_id: calm, ...facts });
   m = await moved(p, END, () => tell({ wake: { words: "Waiting", until: later } }));
   a = await here(p);
@@ -654,6 +654,16 @@ run(async () => {
       await mosaic(0);
       r = await line("Clean up the backup disk");
       check(r.lineAt === null && !r.bold && !(await tab()).signs, `${shape}: …and is none any more after a press in it`, r);
+      // Typed into, and the answer is there at once: the person is in it, without another press.
+      await mosaic(1);
+      await press("Tomato seedlings");
+      const box = await p.eval(`__mod('lib/workspace.ts').then((m) => { const id = m.workspace.orderOf(1).find((k) => m.workspace.panes[k].content.sessionId === ${q(ids["Reading list"])}); document.querySelector('[data-pane-id="' + id + '"] .composer textarea').focus({ preventScroll: true }); return m.workspace.focused() === id; })`);
+      await p.key("o", "KeyO");
+      // (So short a turn has no entry in the bell: its line alone tells that it is over.)
+      await rpc("mock_state", { session_id: ids["Reading list"], status: "idle", preview: "Two are left.", says: { done: { at: Date.now(), took: 900 } } });
+      await sleep(600);
+      r = await line("Reading list");
+      check(box && r.lineAt === null && !r.bold && !r.signs.length, `${shape}: …the answer to what somebody just typed there is none, although other tiles are open`, r);
       await ended("Tomato seedlings");
       await sleep(400);
       await mosaic(1);

@@ -7,14 +7,17 @@ import { produce, unwrap } from "solid-js/store";
 import type { PermissionMode } from "../proto/PermissionMode";
 import type { SessionInfo } from "../proto/SessionInfo";
 import type { ThinkingLevel } from "../proto/ThinkingLevel";
-import { draftSettings } from "./actions";
+import { confirmPrivateDelete, draftSettings } from "./actions";
+import { setKept } from "./chatState";
 import { tileParts } from "./dragState";
 import { typedText } from "./images";
 import { keptHere, wasKept } from "./keptHere";
 import { native } from "./native";
+import { readSecrets } from "./saved";
 import { place, startingIn, talks } from "./send";
-import { CHAT_DELETED, api, loadSession, newSessionState, onBootstrapped, onServerReset, removeSessionLocal, serverGeneration, setState, state, unsent, upsertSession, type PendingSend, type SessionState, type StartingChat } from "./store";
-import { errorMessage, toast, toastError } from "./ui";
+import { CHAT_DELETED, api, botById, chatInfo, loadSession, newSessionState, onBootstrapped, onServerReset, removeSessionLocal, serverGeneration, setState, state, unsent, upsertSession, type PendingSend, type SessionState, type StartingChat } from "./store";
+import { RpcError } from "./transport";
+import { confirmDialog, errorMessage, promptDialog, toast, toastError } from "./ui";
 import { lsGet, lsSet } from "./util";
 import { carryDraft, draftIdentity, openPane, paneReplacement, quietly, setPaneContent, workspace, workspaceServer } from "./workspace";
 
@@ -109,7 +112,7 @@ export async function move(from: string, to?: string) {
   const last = state.config?.servers.every((s) => s.id === from);
   for (const key of Object.keys(localStorage)) if (key.startsWith("tessera.") && (key.endsWith(`.${from}`) || (last && REMEMBERED.test(key)))) localStorage.removeItem(key);
 }
-const REMEMBERED = /^tessera\.(mediaSizes|notes\..*|phone-assistant|visualHeights)$/;
+const REMEMBERED = /^tessera\.(mediaSizes|models|notes\..*|phone-assistant|visualHeights)$/;
 /** What was written into notes goes the same way (./noteDrafts.ts), if there is any. */
 const restoreNotes = async () => { if (await wasKept("tessera.unsentNotes", "tessera-notes")) await (await import("./noteDrafts")).restoreNotes(); };
 
@@ -197,7 +200,7 @@ function pumpAll() {
 
 /** What the server takes at once: 50 MB of files, a third more as text. */
 const MOST = (50 << 20) * 4 / 3;
-export const tooLarge = (p: PendingSend) => [...p.files, ...p.content].reduce((n, f) => n + ("data" in f ? f.data.length : 0), 0) > MOST;
+export const tooLarge = (p: PendingSend) => [...p.files, ...p.content].reduce((n, f) => n + ("data" in f ? (f.data as string).length : 0), 0) > MOST;
 
 /** One message to the server. False: not now, and nothing after it either. */
 async function hand(chatId: string, p: PendingSend): Promise<boolean> {
@@ -319,6 +322,100 @@ function show(key: string) {
   const start = state.starting[key]?.start;
   const paneId = start && openPane({ type: "chat", sessionId: null, draft: { ...unwrap(start.draft) } });
   if (paneId) setState("starting", key, "start", { paneId, revision: paneReplacement(workspace.panes[paneId]) });
+}
+
+// ── pressed without a network ────────────────────────────────────────────
+
+const waiters: (() => void)[] = [];
+/**
+ * What is pressed without a network is done when that is back, and the chat's line says so meanwhile. Also when the line
+ * broke before an answer came: only what may be done twice comes here.
+ */
+export async function keep<T>(id: string, what: string, act: () => Promise<T>): Promise<T> {
+  const server = serverGeneration();
+  for (;;) {
+    if (state.conn.state !== "connected") {
+      setKept((all) => ({ ...all, [id]: `${what} waits for the network` }));
+      await new Promise<void>((back) => waiters.push(back));
+      setKept(({ [id]: _, ...rest }) => rest);
+      if (server !== serverGeneration()) throw new RpcError("not_sent", "Connection changed");
+    }
+    try { return await act(); }
+    catch (e) { if (state.conn.state === "connected" || !unanswered(e)) throw e; }
+  }
+}
+onBootstrapped(() => waiters.splice(0).forEach((back) => back()));
+
+const change = (id: string, what: string, patch: { title?: string; pinned?: boolean; archived?: boolean }) =>
+  keep(id, what, async () => { const info = await api.updateSession(id, patch); upsertSession(info); return info; });
+
+export async function renameChat(id: string, title?: string) {
+  const next =
+    title ??
+    (await promptDialog({ title: "Rename chat", value: chatInfo(id)?.title ?? "", placeholder: "Chat title", confirmLabel: "Rename", required: true }));
+  if (next == null || !next.trim()) return;
+  try {
+    await change(id, "New name", { title: next.trim() });
+  } catch (e) {
+    toastError(e, "Rename failed");
+  }
+}
+
+export async function pinChat(id: string, pinned: boolean) {
+  try {
+    await change(id, pinned ? "Pin" : "Unpin", { pinned });
+  } catch (e) {
+    toastError(e);
+  }
+}
+
+export async function archiveChat(id: string, archived: boolean, quiet = false) {
+  try {
+    const chat = await change(id, archived ? "Archive" : "Restore", { archived });
+    if (!quiet) {
+      toast({
+        level: "info",
+        message: `${archived ? "Archived" : "Restored"} “${chat.title || botById(chat.bot_id)?.name || "Untitled chat"}”`,
+        action: { label: "Undo", run: () => void archiveChat(id, !archived, true) },
+      });
+    }
+  } catch (e) {
+    toastError(e);
+  }
+}
+
+/** What was saved out of a chat stays when that goes. (Older servers don't know. A slow one isn't waited for.) */
+async function staysOf(id: string) {
+  const all = await Promise.race([readSecrets().catch(() => []), new Promise<[]>((r) => setTimeout(r, 300, []))]);
+  const [first, ...more] = all.filter((s) => s.from === id && !s.chat);
+  return first ? ` “${first.description || first.name}”${more.length ? ` and ${more.length} more stay` : " stays"} in Passwords & keys.` : "";
+}
+
+export async function deleteChat(id: string): Promise<boolean> {
+  const s = chatInfo(id);
+  const ok = s?.private
+    ? await confirmPrivateDelete()
+    : await confirmDialog({
+        title: "Delete chat?",
+        body: `“${s?.title || "Untitled chat"}” and its history will be permanently deleted.${await staysOf(id)}`,
+        confirmLabel: "Delete",
+        danger: true,
+      });
+  if (!ok) return false;
+  try {
+    // (By the time there is a network it may be gone, or somebody went on in it: that nobody meant.)
+    const last = chatInfo(id)?.last_seq;
+    await keep(id, "Delete", async () => {
+      const now = chatInfo(id);
+      if (now && now.last_seq !== last) throw new RpcError("conflict", `“${now.title || "Untitled chat"}” went on meanwhile`);
+      return now && api.deleteSession(id);
+    });
+    dropAll(id);
+    return true;
+  } catch (e) {
+    toastError(e, "Delete failed");
+    return false;
+  }
 }
 
 onBootstrapped(pumpAll);

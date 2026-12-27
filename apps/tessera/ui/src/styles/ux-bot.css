@@ -69,7 +69,7 @@
   font-size: var(--fs-s);
   color: var(--muted);
 }
-.bot-editor .bot-detail summary > span + span, .bot-editor .bot-detail summary .icon { flex: none; }
+.bot-editor .bot-detail summary > span:not(:first-child), .bot-editor .bot-detail summary .icon { flex: none; }
 .bot-editor .bot-detail summary::-webkit-details-marker, .bot-profile .bp-history summary::-webkit-details-marker { display: none; }
 .bot-editor .bot-detail[open] > summary .icon, .bot-profile .bp-history[open] > summary .icon { transform: rotate(90deg); }
 .bot-editor .bot-detail summary:hover, .bot-profile .bp-history summary:hover { color: var(--text); }
@@ -98,14 +98,14 @@
 .bot-folder-input:focus-within .bot-folder-tail { display: none; }
 .bot-profile .bp-facts { gap: 4px; }
 .bot-profile .bp-facts p { margin: 0; }
-.bot-profile .bp-access-link { margin-bottom: 3px; border-bottom: 1px solid var(--hairline); }
+.bot-profile .bp-access-link { margin-bottom: 3px; padding-block: 6px; }
 .bot-profile .bp-access-link .setting-help { display: block; }
 .channel-fields { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .channel-editor .member-card { min-height: 44px; border-radius: var(--r); }
 .channel-editor .member-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
 .channel-audience { border-block: 1px solid var(--hairline); padding-block: 8px; }
 .channel-audience p { margin: 0; }
-.channel-audience p + p { margin-top: 4px; }
+.channel-audience p:not(:first-child) { margin-top: 4px; }
 .bot-editor .bot-folder-tail > span { width: max-content; }
 .bot-profile .bp-history summary { font-weight: 600; }
 .bot-editor .be textarea.be-purpose { min-height: 52px; }

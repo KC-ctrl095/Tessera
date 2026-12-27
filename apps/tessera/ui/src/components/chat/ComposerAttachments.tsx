@@ -5,7 +5,7 @@ import { clock, factsLine } from "../../lib/mediaFacts";
 import { reducedMotion } from "../../lib/util";
 import { openViewer } from "../../lib/viewer";
 import { FileIcon } from "../files/FileIcon";
-import { Icon } from "../icons";
+import { Icon, Spinner } from "../icons";
 import { useBackToClose } from "../primitives";
 import { filePart } from "./FileSlot";
 
@@ -46,7 +46,7 @@ export function ComposerAttachments(props: {
     onCleanup(useBackToClose(close));
   }));
   const view = (a: Attachment) => {
-    const all = props.files.filter((f) => f.kind === "image");
+    const all = props.files.filter((f) => f.kind === "image" && f.preview);
     openViewer(all.map((f) => ({ src: f.preview, alt: f.name, name: f.name })), all.indexOf(a));
   };
   return <>
@@ -121,18 +121,18 @@ const Remove = (props: { name: string; act: () => void }) => (
 
 function AttachmentChip(props: { file: Attachment; view: () => void; remove: () => void }) {
   const f = props.file, still = () => <img src={f.preview} alt={f.name} />;
-  return <Show when={f.preview} fallback={
+  return <Show when={f.preview || f.told} fallback={
     <div class="file-chip pending" title={f.name}>
       <FileIcon name={f.name} />
       <div class="file-chip-info">
         <span class="file-chip-name">{f.name}</span>
-        <span class="file-chip-size">{factsLine(f)}</span>
+        <span class="file-chip-size">{f.lost ? "Couldn't be loaded" : factsLine(f)}</span>
       </div>
       <Remove name={f.name} act={props.remove} />
     </div>
   }>
     <div class="attachment" title={f.name}>
-      <Show when={f.kind === "image"} fallback={<span class="attachment-view">{still()}<Show when={f.seconds}><span class="attachment-long">{clock(f.seconds!)}</span></Show></span>}>
+      <Show when={f.kind === "image" && f.preview} fallback={<span class="attachment-view" style={f.told && "display: grid; place-items: center"}>{f.told ? <Spinner /> : still()}<Show when={f.seconds}><span class="attachment-long">{clock(f.seconds!)}</span></Show></span>}>
         <button type="button" class="attachment-view" aria-label={`View ${f.name}`} onClick={props.view}>{still()}</button>
       </Show>
       <Remove name={f.name} act={props.remove} />

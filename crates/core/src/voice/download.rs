@@ -8,6 +8,10 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// How much of a download is checked, hashed, written and paced at a time.
+/// By the packet that was a thousand waits and looks at the disk a second.
+const PIECE: usize = 1024 * 1024;
+
 pub(super) fn partial(dest: &Path, pin: &Download) -> PathBuf {
     suffixed(dest, &format!(".{}-{}.part", pin.size, pin.sha256))
 }
@@ -138,17 +142,28 @@ pub(super) async fn fetch(
         let mut body = response.bytes_stream();
         let started = tokio::time::Instant::now();
         let initial = got;
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk.map_err(net)?;
-            admit(got)?;
-            got += chunk.len() as u64;
-            if got > pin.size {
+        let mut piece = Vec::with_capacity(PIECE);
+        let mut ended = None;
+        while ended.is_none() {
+            match body.next().await {
+                Some(Ok(chunk)) => piece.extend_from_slice(&chunk),
+                // What came before the line broke is kept for the next try.
+                Some(Err(e)) => ended = Some(Err(net(e))),
+                None => ended = Some(Ok(())),
+            }
+            if got + piece.len() as u64 > pin.size {
                 return Err(Blocked::Failed(format!(
                     "{name} is larger than expected; not used"
                 )));
             }
-            hash.update(&chunk);
-            file.write_all(&chunk).map_err(save)?;
+            if ended.is_none() && piece.len() < PIECE {
+                continue;
+            }
+            admit(got)?;
+            hash.update(&piece);
+            file.write_all(&piece).map_err(save)?;
+            got += piece.len() as u64;
+            piece.clear();
             admit(got)?;
             progress(got);
             if resume {
@@ -157,6 +172,7 @@ pub(super) async fn fetch(
                 tokio::time::sleep_until(started + elapsed).await;
             }
         }
+        ended.transpose()?;
         drop(file);
         if got != pin.size || format!("{:x}", hash.finalize()) != pin.sha256 {
             return Err(bad_pin());

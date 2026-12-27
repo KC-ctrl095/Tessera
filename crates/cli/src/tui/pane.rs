@@ -12,24 +12,42 @@ use serde_json::Value;
 use tessera_proto::*;
 
 use super::editor::Editor;
+use super::markdown::Growing;
 use super::transcript::{RunningTool, Transcript};
 
 /// Which pane (stable while it is open).
 pub type PaneId = u64;
 
 /// The model response currently streaming.
+#[derive(Default)]
 pub struct Live {
     pub content: Vec<AssistantPart>,
     pub ended: bool,
     pub version: u64,
+    /// Goes with the response: another one has nothing drawn yet.
+    pub drawn: Drawn,
 }
 
+/// The streaming response as it was drawn last, block after block.
 #[derive(Default)]
-pub struct LiveCache {
+pub struct Drawn {
     pub key: u64,
-    pub lines: Vec<Line<'static>>,
-    /// (part index, split offset, width, lines) of the stable Markdown prefix.
-    pub prefix: Option<(usize, usize, usize, Vec<Line<'static>>)>,
+    pub blocks: Vec<LiveBlock>,
+}
+
+pub enum LiveBlock {
+    Lines(Vec<Line<'static>>),
+    /// The finished paragraphs of a text part (which one).
+    Finished(usize, Growing),
+}
+
+impl LiveBlock {
+    pub fn lines(&self) -> &[Line<'static>] {
+        match self {
+            Self::Lines(l) => l,
+            Self::Finished(_, g) => g.lines(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -95,7 +113,6 @@ pub struct Pane {
     pub epoch: u64,
     pub transcript: Transcript,
     pub live: Option<Live>,
-    pub live_cache: LiveCache,
     /// Bot id of the speaker currently streaming.
     pub live_author: Option<String>,
     pub running: HashMap<String, RunningTool>,
@@ -119,6 +136,9 @@ pub struct Pane {
     /// the typed text from its own ↑ history too.
     pub rewritten: Vec<(String, String)>,
     pub creating: bool,
+    /// The server knows that a message is being written here: in which chat,
+    /// how that is set, and until when that holds.
+    pub told: Option<(String, Instant)>,
     /// Session id being fetched.
     pub loading: Option<String>,
     pub editor: Editor,
@@ -157,7 +177,6 @@ impl Pane {
             epoch: 0,
             transcript: Transcript::default(),
             live: None,
-            live_cache: LiveCache::default(),
             live_author: None,
             running: HashMap::new(),
             approvals: Vec::new(),
@@ -171,6 +190,7 @@ impl Pane {
             sent: None,
             rewritten: Vec::new(),
             creating: false,
+            told: None,
             loading: None,
             editor: Editor::default(),
             completion: None,
@@ -234,7 +254,6 @@ impl Pane {
         self.epoch += 1;
         self.transcript.clear();
         self.live = None;
-        self.live_cache = LiveCache::default();
         self.live_author = None;
         self.running.clear();
         self.approvals.clear();
@@ -301,8 +320,8 @@ impl Pane {
                 self.live_author = s.author.clone();
                 self.live = (!s.content.is_empty()).then_some(Live {
                     content: s.content,
-                    ended: false,
                     version: *version,
+                    ..Live::default()
                 });
                 let now = Instant::now();
                 let old = std::mem::take(&mut self.running);
@@ -448,14 +467,12 @@ impl Pane {
             Event::StreamStarted {
                 session_id, author, ..
             } if mine(session_id) => {
-                self.live_cache = LiveCache::default();
                 self.think_started = None;
                 self.think_live_ms = None;
                 *version += 1;
                 self.live = Some(Live {
-                    content: Vec::new(),
-                    ended: false,
                     version: *version,
+                    ..Live::default()
                 });
                 self.live_author = author.clone();
             }
@@ -475,11 +492,7 @@ impl Pane {
                         }
                     }
                 }
-                let live = self.live.get_or_insert_with(|| Live {
-                    content: Vec::new(),
-                    ended: false,
-                    version: 0,
-                });
+                let live = self.live.get_or_insert_default();
                 live.version = *version;
                 apply_delta(&mut live.content, delta.clone());
             }

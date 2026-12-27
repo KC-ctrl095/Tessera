@@ -1,23 +1,23 @@
 **Get it:** [Windows](https://github.com/KC-ctrl095/Tessera/releases/latest/download/tessera-desktop-windows-x86_64-setup.exe) · [Android](https://github.com/KC-ctrl095/Tessera/releases/latest/download/tessera-android-arm64.apk) · Linux and Mac: one line in a terminal, under **Install** below.
 
-## What's new in 0.3.0
+## What's new in 0.3.1
 
-Easier to start, easier to follow, and from now on updated with one press. The short version is here. The [changelog](https://github.com/KC-ctrl095/Tessera/blob/main/CHANGELOG.md) explains every change: what it is, where to find it and how to use it.
+The same Tessera, faster and lighter everywhere. Nothing new to learn, and nothing was taken away. The short version is here. The [changelog](https://github.com/KC-ctrl095/Tessera/blob/main/CHANGELOG.md) explains every change.
 
-- **Updates with one press.** Open **Settings → Updates** and press **Update**: your server, your other computers and the app you hold get the new version, one after the other. If it doesn't keep running on Linux or a Mac, the one before comes back by itself.
-- **Sign in to ChatGPT and Claude without a terminal.** On the first start, in **Settings → Models**, and in the chat whose sign-in ended. You sign in on OpenAI's or Anthropic's own page. Tessera never sees your password. For Claude it offers to install Claude Code, Anthropic's own program, on the computer that runs Tessera. (Tried with stand-ins for both services, not with every kind of real account. If yours doesn't work, an API key does, and please tell us.)
-- **You always see what is going on.** Every chat says in one line whether it needs you, what it is doing and for how long, or how it ended, with the same words in the list, on the tab and on the phone. What needs you stands on top. Press the line of a working chat to see every step.
-- **Write while it works.** No more waiting for the answer to end. The agent reads your message at its next step, within seconds, and answers without stopping its work.
-- **Phones without the detours.** One press lets a phone in, and the card says who came. Swipe between chats, fill the screen with one, go back one step. What you write waits on the device until your server has it.
-- **Windows and the Mac.** Claude starts there now: with the settings Tessera comes with, 0.2.0 never let it. (On Windows, say **Yes** when the setup asks **Let AI work on this computer?** Every AI that runs programs needs that.) Speech, web views and terminals work on Windows, and the window no longer hangs under the taskbar. What Tessera learns from your chats is kept without a question. For the Mac there are ready-made files: the server, the terminal and the browser.
-- **Reminders that need no AI.** "Remind me every Saturday at 9 to water the tomatoes" arrives word for word and costs nothing. Once on a date, on the last day of a month or every few hours work too.
-- **Many agents on a small computer.** Heavy commands wait their turn by themselves, **Stop**, pressed again, ends everything an agent started, and chats go on after a restart. In our test a swarm of agents was done in about 4 minutes instead of 10.
-- **"Sign in with …" windows work in web views.** They open on top of the page, hand over and close, as in any browser.
-- **Pictures, videos, tables and charts** open large, play and save properly.
-- **Usage as a chart you can walk through**, from one day to years, with every day in reach.
-- **Safer.** Passwords you type are hidden before anything is kept. Cards show the whole command, and what you allowed can be seen and taken back. A folder that brings its own Claude Code hooks asks you first. Some of the weak spots closed here were in 0.2.0 too, so please update. [What is covered and what isn't](https://github.com/KC-ctrl095/Tessera/blob/main/docs/SECURITY.md).
+- **Phones: take this one soon.** A message that waited for the network kept the phone's processor at full speed until it was sent, and whoever had never touched a notification setting got no alerts once the app was away for a while. Both are repaired.
+- **A chat that waits for long work says so, and goes on.** While a training or a download runs for hours, the list and the chat say what it waits for and when it looks again. When the work is over, it goes on by itself.
+- **A page you swipe on a phone glides to its place.** It used to jump the last third of the way, and so did everything else that moves by itself in the app.
+- **Claude answers sooner.** Claude Code gets ready while you write, not only after you press send. In our test the first word came after 0.6 seconds instead of 1.4.
+- **The app opens sooner**, above all on a slow phone or a slow line. With a phone's network the newest message was there after 0.9 seconds instead of 1.7, and a start needs a third of the data.
+- **The server starts at once**, however many chats it holds. With 22,600 chats on a slow disk the first start took 79 seconds in our test. Now it takes 4, and every later one less than one.
+- **Long chats stay quick.** Scrolling up through thousands of messages takes a third of the time and doesn't jump while you read. An answer that is being written costs a phone up to 70 percent less work, so a battery lasts longer.
+- **Many agents cost the server much less.** One step of an agent takes 40 percent less work. Twelve long chats at once keep their pace, where they slowed down to a sixth of it in our endurance test.
+- **Long Claude chats use up a plan more slowly**, by about a quarter in our test chat of 60 turns.
+- **About sixty small things repaired** that eight testers found: chats that stay where they are, lists that are right after a gap in the connection, steps that say what really happened.
 
 ## Install
+
+**You have 0.3.0?** Open **Settings → Updates** and press **Update**. That is all.
 
 **Coming from 0.2.0 or 0.1.0?** Install this version once more as below. Your chats and settings stay. From then on it is one press.
 

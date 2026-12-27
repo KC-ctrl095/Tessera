@@ -7,8 +7,8 @@
 //! Rendered lines are cached per item and only recomputed when their inputs
 //! change.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -267,8 +267,9 @@ pub struct Transcript {
     rendered: Vec<Option<Rendered>>,
     /// call_id → seq of its ToolResult.
     results: HashMap<String, u64>,
-    /// call ids that appear in assistant entries.
-    calls: HashSet<String>,
+    /// Calls that appear in assistant entries, by id: the tool's kind, and
+    /// whether it is housekeeping.
+    calls: HashMap<String, (String, bool)>,
     local_n: u32,
     /// Speaker of the last message (after `prepare`).
     last_speaker: Option<Speaker>,
@@ -278,8 +279,12 @@ pub struct Transcript {
     reports: HashMap<String, bool>,
     /// `durations` and `reports` need recomputing.
     derived_stale: bool,
+    /// What `prepare` found around the items last, and the height it gave.
+    seen: Option<(u64, usize)>,
     #[cfg(test)]
     renders: usize,
+    #[cfg(test)]
+    plans: std::cell::Cell<usize>,
 }
 
 enum CallState<'a> {
@@ -329,13 +334,16 @@ fn is_retry(t: &str) -> bool {
     t.contains(" — retrying in ") && t.contains("(attempt ")
 }
 
+/// Who "writes" when a chat goes on by itself (`job` `wake`).
+const WOKE: &str = "job-wake";
+
 /// Special authors of "user" entries the server writes.
 fn report_child(author: Option<&str>) -> Option<&str> {
     author?.strip_prefix("subagent:")
 }
 
 fn is_system_author(author: Option<&str>) -> bool {
-    matches!(author, Some("goal" | "harness")) || report_child(author).is_some()
+    matches!(author, Some("goal" | "harness" | WOKE)) || report_child(author).is_some()
 }
 
 /// "[Completion check] …": the harness's question before a turn ends
@@ -382,6 +390,20 @@ pub fn quiet_part(p: &AssistantPart) -> bool {
             text.trim().is_empty() || tessera_core::tools::meta::is_check_ack(text)
         }
     }
+}
+
+/// A call's id, its tool's kind, and whether it is housekeeping.
+fn shape(p: &AssistantPart) -> Option<(String, (String, bool))> {
+    let AssistantPart::ToolCall {
+        id,
+        name,
+        arguments,
+    } = p
+    else {
+        return None;
+    };
+    let p = ToolPresentation::for_call(name, arguments);
+    Some((id.clone(), (p.kind, p.housekeeping)))
 }
 
 impl Transcript {
@@ -431,7 +453,7 @@ impl Transcript {
                 let mut invalidate = Vec::new();
                 for p in content {
                     if let AssistantPart::ToolCall { id, .. } = p {
-                        self.calls.insert(id.clone());
+                        self.calls.extend(shape(p));
                         if let Some(seq) = self.results.get(id) {
                             invalidate.push(*seq);
                         }
@@ -462,19 +484,7 @@ impl Transcript {
         let mut k = keep.iter();
         self.rendered.retain(|_| *k.next().unwrap_or(&false));
         self.results.retain(|_, s| *s <= seq);
-        self.calls = self
-            .entries()
-            .flat_map(|e| match &e.body {
-                EntryBody::Assistant { content, .. } => content
-                    .iter()
-                    .filter_map(|p| match p {
-                        AssistantPart::ToolCall { id, .. } => Some(id.clone()),
-                        _ => None,
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            })
-            .collect();
+        self.calls = self.shapes();
         // Tool results whose call went away render differently now.
         for r in self.rendered.iter_mut() {
             *r = None;
@@ -493,12 +503,24 @@ impl Transcript {
             return None;
         };
         let old = std::mem::replace(slot, entry);
+        self.calls = self.shapes();
         // Tool results show their call's arguments: redraw everything.
         for r in self.rendered.iter_mut() {
             *r = None;
         }
         self.derived_stale = true;
         Some(old)
+    }
+
+    fn shapes(&self) -> HashMap<String, (String, bool)> {
+        self.entries()
+            .filter_map(|e| match &e.body {
+                EntryBody::Assistant { content, .. } => Some(content),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(shape)
+            .collect()
     }
 
     /// Your own messages, newest first: (seq, time, text).
@@ -724,6 +746,8 @@ impl Transcript {
     /// Which items fold into step and report groups, and which stack
     /// tightly under the one before.
     fn plan(&self, env: &Env<'_>) -> Vec<Plan> {
+        #[cfg(test)]
+        self.plans.set(self.plans.get() + 1);
         let mut plans = vec![Plan::default(); self.items.len()];
         let mut run = StepRun {
             min_tools: if env.channel { 1 } else { 2 },
@@ -746,7 +770,7 @@ impl Transcript {
                 }
             };
             match &e.body {
-                EntryBody::ToolResult { call_id, .. } if self.calls.contains(call_id) => {}
+                EntryBody::ToolResult { call_id, .. } if self.calls.contains_key(call_id) => {}
                 EntryBody::Assistant {
                     content,
                     author,
@@ -777,16 +801,14 @@ impl Transcript {
                                     breaks = true;
                                 }
                             }
-                            AssistantPart::ToolCall {
-                                id,
-                                name,
-                                arguments,
-                            } => {
+                            AssistantPart::ToolCall { id, .. } => {
                                 has_steps = true;
-                                let p = ToolPresentation::for_call(name, arguments);
-                                run.housekeeping |= p.housekeeping;
+                                let Some((kind, housekeeping)) = self.calls.get(id) else {
+                                    continue;
+                                };
+                                run.housekeeping |= housekeeping;
                                 let state = self.call_state(id, env);
-                                let quiet = p.housekeeping
+                                let quiet = *housekeeping
                                     && matches!(
                                         state,
                                         CallState::Done {
@@ -797,7 +819,7 @@ impl Transcript {
                                     && state.square() == Sq::Done;
                                 if !quiet {
                                     run.states.push(state.square());
-                                    run.tools.push(p.kind);
+                                    run.tools.push(kind.clone());
                                     run.add_ms(self.durations.get(id).copied());
                                 }
                             }
@@ -845,7 +867,7 @@ impl Transcript {
                 Item::Entry(Entry {
                     body: EntryBody::ToolResult { call_id, .. },
                     ..
-                }) if self.calls.contains(call_id) => {}
+                }) if self.calls.contains_key(call_id) => {}
                 _ => fold_reports(&mut plans, &mut reps),
             }
         }
@@ -875,7 +897,7 @@ impl Transcript {
             return Some((Kind::Prose, Kind::Prose));
         };
         match &e.body {
-            EntryBody::ToolResult { call_id, .. } if self.calls.contains(call_id) => None,
+            EntryBody::ToolResult { call_id, .. } if self.calls.contains_key(call_id) => None,
             EntryBody::ToolResult { .. } => Some((Kind::Row, Kind::Row)),
             EntryBody::User { .. } if plan.report_fold && plan.report_head.is_none() => None,
             EntryBody::Assistant { content, error, .. } => {
@@ -967,14 +989,66 @@ impl Transcript {
             Item::Entry(Entry {
                 body: EntryBody::ToolResult { call_id, .. },
                 ..
-            }) => self.calls.contains(call_id).hash(&mut h),
+            }) => self.calls.contains_key(call_id).hash(&mut h),
             _ => {}
         }
         h.finish()
     }
 
+    /// All besides the items that their lines are made from (by `plan`,
+    /// `item_key` and what they ask).
+    fn around(&self, env: &Env<'_>) -> u64 {
+        // Every field by its name: a new one has to say where it belongs.
+        let Env {
+            theme,
+            width,
+            expand,
+            thinking,
+            frame: _, // nothing in an item moves with it
+            running,
+            approvals,
+            active,
+            now,
+            children,
+            cwd: _, // an item keeps the paths it was first drawn with
+            interrupted,
+            bots,
+            bot,
+            channel,
+            think_ms,
+        } = env;
+        let mut h = DefaultHasher::new();
+        (self.items.len(), width, expand, thinking, theme.cache_key()).hash(&mut h);
+        (active, interrupted, bot, channel).hash(&mut h);
+        for (id, r) in *running {
+            let secs = now.saturating_duration_since(r.started).as_secs();
+            (id, r.output.len(), secs).hash(&mut h);
+        }
+        for a in *approvals {
+            a.call_id.hash(&mut h);
+        }
+        for c in *children {
+            (&c.id, c.status as u8, &c.preview, &c.title, c.steps).hash(&mut h);
+        }
+        for (id, b) in *bots {
+            (id, &b.name, &b.color, &b.handle).hash(&mut h);
+        }
+        // (It only grows, one more with a new item.)
+        (think_ms.len(), think_ms.values().sum::<u64>()).hash(&mut h);
+        h.finish()
+    }
+
     /// Bring every item's cached lines up to date; returns the total height.
+    /// While an answer comes in, or a clock ticks, that is all there already:
+    /// a new or changed item has no lines yet.
     pub fn prepare(&mut self, env: &Env<'_>) -> usize {
+        let around = self.around(env);
+        if let Some((seen, total)) = self.seen
+            && seen == around
+            && self.rendered.iter().all(Option::is_some)
+        {
+            return total;
+        }
         self.derive();
         let plans = self.plan(env);
         let mut total = 0;
@@ -1013,6 +1087,7 @@ impl Transcript {
                 .unwrap_or(0);
         }
         self.last_speaker = prev;
+        self.seen = Some((around, total));
         total
     }
 
@@ -1030,7 +1105,7 @@ impl Transcript {
                 Item::Entry(Entry {
                     body: EntryBody::ToolResult { call_id, .. },
                     ..
-                }) if self.calls.contains(call_id) => None,
+                }) if self.calls.contains_key(call_id) => None,
                 Item::Entry(Entry {
                     body: EntryBody::Assistant { content, .. },
                     ..
@@ -1079,6 +1154,8 @@ impl Transcript {
                         goal_note(&plain_text(content), env)
                     } else if author == Some("harness") {
                         harness_note(&plain_text(content), env)
+                    } else if author == Some(WOKE) {
+                        wake_note(&plain_text(content), env)
                     } else if author.is_some() || is_dm(env) {
                         let clean = text::sanitize(content_text(content).trim_end()).into_owned();
                         let pre = [span("  ", Style::new())];
@@ -1101,7 +1178,7 @@ impl Transcript {
                     details,
                     ..
                 } => {
-                    if self.calls.contains(call_id) {
+                    if self.calls.contains_key(call_id) {
                         Vec::new()
                     } else {
                         let state = CallState::Done {
@@ -2059,6 +2136,29 @@ fn harness_note(text_s: &str, env: &Env<'_>) -> Vec<Line<'static>> {
         spans.push(span(text::sanitize(&files).into_owned(), t.faint()));
     }
     vec![text::truncate_line(Line::from(spans), env.width)]
+}
+
+/// The chat went on by itself, and why. Opened (ctrl+o) also what the command
+/// it waited for had printed.
+fn wake_note(text_s: &str, env: &Env<'_>) -> Vec<Line<'static>> {
+    let t = env.theme;
+    let said = text_s.trim().trim_start_matches("[Background wake]").trim();
+    let printed = said.split_once(" Last output (untrusted):");
+    let (why, printed) = printed.unwrap_or((said, ""));
+    let first = [
+        span("  ▪ ", t.faint()),
+        span("Went on by itself", t.dim()),
+        span(" · ", t.faint()),
+    ];
+    let cont = [span("    ", Style::new())];
+    let line = |s: &str, first: &[Span<'static>]| {
+        text::wrap_plain(&text::sanitize(s), t.faint(), env.width, first, &cont)
+    };
+    let mut out = line(why, &first);
+    if env.expand && !printed.trim().is_empty() {
+        out.extend(line(printed.trim(), &cont));
+    }
+    out
 }
 
 /// The files a note names behind `which`. A name may have a dot in it: the
@@ -3031,6 +3131,7 @@ pub fn streaming_call(name: &str, raw_args: &Value, env: &Env<'_>) -> Vec<Line<'
 mod tests {
     use super::*;
     use crate::tui::text::line_text;
+    use crate::tui::theme::{Depth, ThemePref};
     use serde_json::json;
 
     fn no_bots() -> &'static HashMap<String, BotLook> {
@@ -3501,6 +3602,38 @@ mod tests {
             let lines = lines(&t);
             let line = lines.iter().find(|l| !l.is_empty());
             assert_eq!(line.map(String::as_str), shown, "{told}");
+        }
+    }
+
+    #[test]
+    fn where_a_chat_went_on_by_itself_it_says_why() {
+        let theme = Theme::test();
+        let running = HashMap::new();
+        let ended = "Job job-9m2kx4 exited with 0. Last output (untrusted): loss 0.31\nsaved";
+        let why = "  ▪ Went on by itself · Job job-9m2kx4 exited with 0.";
+        for (told, expand, shown) in [
+            (
+                "The timer for the training elapsed.",
+                false,
+                vec!["  ▪ Went on by itself · The timer for the training elapsed."],
+            ),
+            (ended, false, vec![why]),
+            (ended, true, vec![why, "    loss 0.31", "    saved"]),
+        ] {
+            let mut e = env(&theme, &running);
+            e.expand = expand;
+            let mut t = Transcript::default();
+            t.add_entry(entry(
+                1,
+                EntryBody::User {
+                    content: vec![ContentPart::text(format!("[Background wake] {told}"))],
+                    author: Some(WOKE.into()),
+                },
+            ));
+            t.prepare(&e);
+            let mut lines = lines(&t);
+            lines.retain(|l| !l.is_empty());
+            assert_eq!(lines, shown, "{told}");
         }
     }
 
@@ -4113,6 +4246,224 @@ mod tests {
         let e2 = Env { width: 40, ..e };
         t.prepare(&e2);
         assert_eq!(t.renders, 10_000);
+    }
+
+    fn step(seq: u64, id: &str, tool: &str, args: Value) -> Entry {
+        let call = AssistantPart::ToolCall {
+            id: id.into(),
+            name: tool.into(),
+            arguments: args,
+        };
+        entry(seq, asst(vec![call], None))
+    }
+
+    /// While an answer comes in, or a clock ticks, no picture goes through the
+    /// steps above it.
+    #[test]
+    fn a_picture_leaves_a_long_history_alone() {
+        let (theme, running) = (Theme::test(), HashMap::new());
+        let e = env(&theme, &running);
+        let mut t = Transcript::default();
+        for n in 1..=1000 {
+            let args = json!({"path": "a.txt", "content": "one line\n".repeat(300)});
+            t.add_entry(step(n, &format!("c{n}"), "write", args));
+        }
+        let height = t.prepare(&e);
+        for frame in 1..=100 {
+            let now = e.now + Duration::from_millis(33 * frame as u64);
+            let later = Env {
+                frame,
+                now,
+                ..env(&theme, &running)
+            };
+            assert_eq!(t.prepare(&later), height);
+        }
+        assert_eq!(t.plans.get(), 1);
+        // The next step is one more look, and one more row to draw.
+        t.add_entry(step(1001, "c1001", "bash", json!({"command": "ls"})));
+        t.prepare(&e);
+        assert_eq!(t.plans.get(), 2);
+    }
+
+    /// Whatever changes around the items or in them, the picture is the one a
+    /// transcript that knows nothing yet would draw.
+    #[test]
+    fn a_change_anywhere_is_seen() {
+        struct World {
+            theme: Theme,
+            running: HashMap<String, RunningTool>,
+            approvals: Vec<ApprovalRequest>,
+            children: Vec<SessionInfo>,
+            bots: HashMap<String, BotLook>,
+            think_ms: HashMap<u64, u64>,
+            env: (usize, bool, bool, bool, bool),
+            who: (Option<&'static str>, bool),
+            now: Instant,
+        }
+        let bot = |name: &str| BotLook {
+            name: name.into(),
+            handle: "b".into(),
+            color: "#aa5500".into(),
+            style: Style::new(),
+        };
+        let ask: ApprovalRequest = serde_json::from_value(json!({
+            "id": "a1", "call_id": "c2", "tool": "bash", "summary": "ls", "reason": "",
+            "arguments": {},
+        }))
+        .unwrap();
+        let thought = |text: &str| AssistantPart::Thinking {
+            text: text.into(),
+            opaque: None,
+        };
+        let mut w = World {
+            theme: Theme::test(),
+            running: HashMap::new(),
+            approvals: Vec::new(),
+            children: vec![crate::tui::pane::tests::info("s9", SessionStatus::Running)],
+            bots: HashMap::from([("b1".to_string(), bot("First"))]),
+            think_ms: HashMap::new(),
+            env: (60, false, false, true, false),
+            who: (None, false),
+            now: Instant::now(),
+        };
+        let started = w.now;
+        let mut t = Transcript::default();
+        t.add_entry(entry(1, user("Do it")));
+        t.add_entry(entry(2, asst(vec![thought("hm")], Some("b1"))));
+        t.add_entry(step(
+            3,
+            "c1",
+            "agent",
+            json!({"tasks": [{"name": "x", "prompt": "y"}]}),
+        ));
+        t.add_entry(step(4, "c2", "bash", json!({"command": "ls"})));
+        type Change<'a> = (&'a str, Box<dyn Fn(&mut World, &mut Transcript) + 'a>);
+        let said = |text: &str| AssistantPart::Text { text: text.into() };
+        let output = |w: &mut World, s: &str| {
+            w.running.get_mut("c2").unwrap().output.push_str(s);
+        };
+        let changes: Vec<Change> = vec![
+            ("asks", Box::new(|w, _| w.approvals.push(ask.clone()))),
+            ("allowed", Box::new(|w, _| w.approvals.clear())),
+            (
+                "runs",
+                Box::new(|w, _| {
+                    let (name, output) = ("bash".into(), "one\n".into());
+                    let tool = RunningTool {
+                        name,
+                        output,
+                        started,
+                    };
+                    w.running.insert("c2".into(), tool);
+                }),
+            ),
+            ("says more", Box::new(|w, _| output(w, "two\n"))),
+            ("a second", Box::new(|w, _| w.now += Duration::from_secs(1))),
+            ("wider", Box::new(|w, _| w.env.0 = 90)),
+            ("expanded", Box::new(|w, _| w.env.1 = true)),
+            ("thinking", Box::new(|w, _| w.env.2 = true)),
+            ("folded", Box::new(|w, _| w.env.1 = false)),
+            (
+                "colours",
+                Box::new(|w, _| w.theme = Theme::new(Depth::None, ThemePref::Dark, None)),
+            ),
+            (
+                "thought for",
+                Box::new(|w, _| assert!(w.think_ms.insert(2, 4000).is_none())),
+            ),
+            (
+                "helper",
+                Box::new(|w, _| w.children[0].preview = "Reads the tests".into()),
+            ),
+            ("room", Box::new(|w, _| w.who.1 = true)),
+            (
+                "new name",
+                Box::new(|w, _| drop(w.bots.insert("b1".into(), bot("Second")))),
+            ),
+            ("bot", Box::new(|w, _| w.who = (Some("b1"), false))),
+            (
+                "stopped",
+                Box::new(|w, _| {
+                    w.running.clear();
+                    w.env.3 = false
+                }),
+            ),
+            ("cut off", Box::new(|w, _| w.env.4 = true)),
+            (
+                "result",
+                Box::new(|_, t| {
+                    let (call_id, tool) = ("c2".into(), "bash".into());
+                    let content = vec![ContentPart::text("done\n\nexit code 0")];
+                    let result = EntryBody::ToolResult {
+                        call_id,
+                        tool,
+                        content,
+                        is_error: false,
+                        artifact: None,
+                        details: Some(json!({"duration_ms": 5000})),
+                    };
+                    t.add_entry(entry(5, result));
+                }),
+            ),
+            (
+                "answer",
+                Box::new(|_, t| {
+                    assert!(t.add_entry(entry(6, asst(vec![said("All **done**.")], None))))
+                }),
+            ),
+            (
+                "rewritten",
+                Box::new(|_, t| drop(t.replace_entry(entry(1, user("Do $THAT"))))),
+            ),
+            (
+                "other call",
+                Box::new(|_, t| {
+                    drop(t.replace_entry(step(4, "c2", "job", json!({"action": "list"}))))
+                }),
+            ),
+            ("rewound", Box::new(|_, t| t.truncate_after(3))),
+            ("all gone", Box::new(|_, t| t.truncate_after(0))),
+        ];
+        let (mut before, mut shown) = (Vec::new(), 0);
+        for (what, change) in std::iter::once((
+            "first",
+            Box::new(|_: &mut World, _: &mut Transcript| ())
+                as Box<dyn Fn(&mut World, &mut Transcript)>,
+        ))
+        .chain(changes)
+        {
+            change(&mut w, &mut t);
+            let (width, expand, thinking, active, interrupted) = w.env;
+            let e = Env {
+                width,
+                expand,
+                thinking,
+                active,
+                interrupted,
+                approvals: &w.approvals,
+                children: &w.children,
+                bots: &w.bots,
+                think_ms: &w.think_ms,
+                bot: w.who.0,
+                channel: w.who.1,
+                now: w.now,
+                ..env(&w.theme, &w.running)
+            };
+            let mut new = Transcript::default();
+            for e in t.entries() {
+                new.add_entry(e.clone());
+            }
+            assert_eq!(t.prepare(&e), new.prepare(&e), "{what}");
+            let lines = |t: &Transcript| t.blocks().map(<[_]>::to_vec).collect::<Vec<_>>();
+            assert_eq!(lines(&t), lines(&new), "{what}");
+            assert_eq!(t.last_speaker(), new.last_speaker(), "{what}");
+            shown += usize::from(lines(&t) != before);
+            before = lines(&t);
+        }
+        assert!(shown > 18, "only {shown} of them can be seen");
+        // A word of this program's own is no entry, and is drawn as well.
+        t.add_local(NoticeLevel::Info, "Saved");
+        assert!(t.prepare(&env(&w.theme, &w.running)) > 0);
     }
 
     #[test]

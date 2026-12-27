@@ -400,8 +400,6 @@ impl Inner {
         dispatch: bool,
         admit: impl FnOnce() -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
-        let args =
-            crate::util::sha256_hex(&serde_json::to_vec(args).expect("JSON value serializes"));
         let mut st = rt.st.lock();
         let waited = st.waited();
         let Some(b) = st.budget.as_mut() else {
@@ -411,6 +409,8 @@ impl Inner {
             drop(st);
             return admit();
         };
+        let args =
+            crate::util::sha256_hex(&serde_json::to_vec(args).expect("JSON value serializes"));
         if b.closed || b.wrapped || b.late(waited) {
             return Err(STEP_EXHAUSTED);
         }
@@ -560,7 +560,8 @@ impl Inner {
             }
         }
         drop(st);
-        if queued {
+        // A chat without a budget has nothing new to keep here.
+        if queued && new {
             self.save(rt);
         }
         Ok(queued)
@@ -1111,6 +1112,18 @@ mod tests {
         assert!(take("first", false).is_err()); // completed call id cannot be reused
         engine.0.check_budget(&rt);
         assert!(rt.st.lock().no_tool_calls);
+    }
+
+    /// The answer to a hook changes nothing in a chat without a budget: its
+    /// record is not written, and no app is told, once more for it.
+    #[tokio::test]
+    async fn a_release_without_a_budget_saves_nothing() {
+        let (engine, _dir, rt) = super::super::test_support::engine().await;
+        let kept = || rt.st.lock().internal.revision;
+        let before = kept();
+        let release = || engine.0.queue_helper_release(&rt, "call", || true);
+        assert!(release().unwrap());
+        assert_eq!(kept(), before);
     }
 
     #[tokio::test]

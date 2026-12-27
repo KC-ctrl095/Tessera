@@ -5,7 +5,7 @@ import type { ApprovalRequest } from "../../proto/ApprovalRequest";
 import { quoted, visible, wants } from "../../lib/askWords";
 import { ensureMachines, isMachineTool, machineCall } from "../../lib/machines";
 import { answering, cardAnswered, cardShown, pressedTwice, tooSoon } from "../../lib/cardKeys";
-import { pressable } from "../../lib/cardPress";
+import { pressable, tooEarly } from "../../lib/cardPress";
 import { api, onBootstrapped, state, type SessionState } from "../../lib/store";
 import { prettyArgs } from "../../lib/tools";
 import { errorMessage, toast, toastError } from "../../lib/ui";
@@ -88,7 +88,7 @@ export function ApprovalCard(props: { session: SessionState; paneId: string; req
     const d = KEYS[e.key.toLowerCase()];
     if (!d || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
-    if (!e.repeat && !tooSoon(e)) void decide(d);
+    if (!e.repeat && !tooSoon(e, tooEarly(card))) void decide(d);
   };
   const Answer = (b: { of: ApprovalDecision; key: string; icon: IconName; words: string; off?: string | false }) => (
     <button type="button" class="btn" classList={{ "btn-primary": b.of === "allow" }} data-answer={b.of} disabled={!!busy() && !waits()} aria-disabled={!!b.off} data-tip={b.off || undefined} onClick={() => void decide(b.of)}>

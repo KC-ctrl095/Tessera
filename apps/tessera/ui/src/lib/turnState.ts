@@ -10,7 +10,7 @@
 //   has ended   Worked for 4s · Thought for 4s · Stopped · 4s of work, and what came out of it
 //   failed      why, as the server says it ("Birch is busy."), else The model is busy · didn’t answer
 import type { TaskLedger } from "../proto/TaskLedger";
-import { WRITES, waitOf } from "./chatState";
+import { WRITES, kept, waitOf } from "./chatState";
 import { claudeLimitText } from "./claude-limit";
 import { needsYouFor } from "./needs";
 import { NEEDS_GUARD } from "./tools";
@@ -41,8 +41,9 @@ export interface Activity {
 
 /** What the agent is doing right now, and for whom it waits. Null: nothing runs. */
 export function currentActivity(s: SessionState): Activity | null {
-  const { info } = s;
+  const { info } = s, pressed = kept()[info.id];
   if (!isBusy(info)) return null;
+  if (pressed) return { kind: "waiting", verb: pressed, since: null };
   const names = stepNames.get();
   if (!names) void stepNames.load();
   if (info.status !== "compacting" && (pendingAsks(info.id).length || info.status === "awaiting_approval" || s.approvals.length)) {
@@ -113,9 +114,12 @@ export function failure(text: string): { why: string; more: string } {
 
 /** What a turn did and what came out of it, counted from its rows (components/chat/TurnFold.tsx). */
 export interface Did {
+  /** What it did. What is under way or never ran is no action yet, and none after it. */
   steps: number;
   /** What the person said no to: nothing failed. */
   denied: number;
+  /** What else never ran: the chat may only read, nobody answered. Its step says why. */
+  undone: number;
   helpers: number;
   thoughts: number;
   /** Anything else in it: what was said on the way, notes, compactions. */
@@ -156,11 +160,11 @@ export function turnWords(f: Pick<FoldItem, "ms" | "live" | "partial" | "stopped
     n(did.pictures.size, "picture", "pictures"),
     n(did.questions.size, "question", "questions"),
   ].filter(Boolean).slice(0, 2));
-  const { steps, helpers, thoughts } = did;
-  const thought = !f.stopped && !steps && !helpers && !did.other && !out && thoughts;
+  const { steps, helpers, thoughts, denied, undone } = did;
+  const thought = !f.stopped && !steps && !helpers && !denied && !undone && !did.other && !out && thoughts;
   const lead = f.live ? !asks && "Working" : went(f, thought ? "Thought" : undefined);
   return {
-    line: line(lead, out || n(steps, "action", "actions"), !out && n(helpers, "helper", "helpers"), did.denied && `${did.denied} denied`),
+    line: line(lead, out || n(steps, "action", "actions"), !out && n(helpers, "helper", "helpers"), denied && `${denied} denied`, undone && `${undone} not done`),
     out,
   };
 }

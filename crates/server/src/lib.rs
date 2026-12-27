@@ -34,7 +34,7 @@ use tessera_core::engine::DoorMove;
 use tessera_core::store::Login;
 use tessera_proto::e2e::{
     PairFinish, PairFinished, PairGrant, PairHello, PairStart, PairStarted, SessionAuth,
-    SessionAuthReply,
+    SessionAuthReply, Unpacks,
 };
 use tessera_proto::{
     ApiError, ClientMessage, ErrorCode, Event, PairRequest, PairResponse, Request, ServerMessage,
@@ -45,6 +45,8 @@ use tokio::sync::{Semaphore, broadcast, mpsc};
 
 mod connection_guard;
 mod door;
+mod follow;
+mod packing;
 use connection_guard::{Authority, watch_cut, watch_revocations, while_live};
 use tokio_util::sync::CancellationToken;
 
@@ -1147,12 +1149,14 @@ async fn finish_pairing(st: &AppState, req: PairFinish, web: bool) -> Response {
             reads_now: false,
             moves_queued: false,
             try_again: false,
+            gets_ready: false,
             commands: false,
             takes_typed: None,
             command_checks: false,
             job_requests_v2: false,
             job_reminders: false,
             light_events: false,
+            pictures_apart: false,
             bot_chat_access: false,
             home: String::new(),
             start_folder: None,
@@ -1253,9 +1257,27 @@ async fn ws_upgrade(
         })
 }
 
+/// The device's first handshake message, already in the address it opens: the
+/// answer then comes with the open socket, a round trip earlier. There is
+/// nothing secret in it (a key made for this one connection), so it may stand
+/// in a proxy's log, and whoever sends it again can't read the answer. It
+/// comes once more as the first frame, for servers from before this.
+#[derive(Default, Deserialize)]
+struct Early {
+    #[serde(default)]
+    first: Option<String>,
+}
+
+impl Early {
+    fn message(&self) -> Option<Vec<u8>> {
+        tessera_secure::unb64(self.first.as_ref()?).ok()
+    }
+}
+
 async fn secure_upgrade(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(early): Query<Early>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -1276,10 +1298,13 @@ async fn secure_upgrade(
     };
     // From another computer (directly, or through a tunnel or proxy).
     let elsewhere = !direct_local(peer, &headers);
+    let early = early.message();
     // Every frame is one Noise message (≤ 64 KiB); big messages are chunked.
     ws.max_message_size(70 << 10)
         .max_frame_size(70 << 10)
-        .on_upgrade(move |socket| secure_connection(st, socket, (permit, slot), false, elsewhere))
+        .on_upgrade(move |socket| {
+            secure_connection(st, socket, early, (permit, slot), false, elsewhere)
+        })
 }
 
 /// Next binary message, skipping keepalives.
@@ -1292,6 +1317,12 @@ async fn next_binary(socket: &mut WebSocket) -> Result<Vec<u8>> {
             Some(Err(e)) => return Err(e.into()),
         }
     }
+}
+
+async fn first_message(socket: &mut WebSocket) -> Result<Vec<u8>> {
+    tokio::time::timeout(FIRST_MESSAGE, next_binary(socket))
+        .await
+        .map_err(|_| anyhow::anyhow!("no handshake within {FIRST_MESSAGE:?}"))?
 }
 
 async fn send_sealed(
@@ -1312,14 +1343,16 @@ async fn send_sealed(
 async fn secure_connection(
     st: Arc<AppState>,
     mut socket: WebSocket,
+    early: Option<Vec<u8>>,
     handshake: (tokio::sync::OwnedSemaphorePermit, IpSlot),
     web: bool,
     elsewhere: bool,
 ) {
     let setup = async {
-        let first = tokio::time::timeout(FIRST_MESSAGE, next_binary(&mut socket))
-            .await
-            .map_err(|_| anyhow::anyhow!("no handshake within {FIRST_MESSAGE:?}"))??;
+        let first = match &early {
+            Some(first) => first.clone(),
+            None => first_message(&mut socket).await?,
+        };
         let (mut channel, reply) = match tessera_secure::accept(&st.identity, &first) {
             Ok(v) => v,
             Err(e) => {
@@ -1335,6 +1368,9 @@ async fn secure_connection(
             }
         };
         socket.send(Message::Binary(reply.into())).await?;
+        if early.is_some() && early != Some(first_message(&mut socket).await?) {
+            anyhow::bail!("another handshake than the one that was answered");
+        }
         channel.opener.set_limit(16 << 10);
         let auth = loop {
             let frame = next_binary(&mut socket).await?;
@@ -1388,7 +1424,7 @@ async fn secure_connection(
                     tessera_proto::MAX_SERIALIZED_REQUEST_BYTES
                 });
                 Ok(Some((
-                    channel,
+                    (channel, auth.unpacks),
                     Arc::new(Authority {
                         login,
                         token: auth.token,
@@ -1414,6 +1450,11 @@ async fn secure_connection(
                     },
                 )
                 .await?;
+                // Its first questions may stand right behind the login. A line
+                // closed over unread words is reset, and Windows then throws away
+                // what the device hadn't heard yet: they are read, for a second.
+                let read_on = async { while let Some(Ok(_)) = socket.recv().await {} };
+                let _ = tokio::time::timeout(Duration::from_secs(1), read_on).await;
                 Ok::<_, anyhow::Error>(None)
             }
         }
@@ -1426,7 +1467,7 @@ async fn secure_connection(
         // changed on the way: never private (no terminals from browsers).
         Ok(Ok(Some((channel, authority, revocations)))) => {
             if let Some(chat) = authority.login.voice_chat.clone() {
-                voice_link::connection(st, socket, channel, authority, revocations, chat).await;
+                voice_link::connection(st, socket, channel.0, authority, revocations, chat).await;
                 return;
             }
             // The server's addresses and Access headers (`get_server_route`):
@@ -1473,6 +1514,18 @@ struct Outgoing {
     text: String,
     /// One of the chats' events (counted against `EVENT_BACKLOG`).
     event: bool,
+    /// It may be packed on its way (`packing.rs`).
+    packs: bool,
+}
+
+impl From<String> for Outgoing {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            event: false,
+            packs: false,
+        }
+    }
 }
 
 /// What a machine's login may ask: hello, how to reach the server, then
@@ -1495,7 +1548,7 @@ async fn connection(
     socket: WebSocket,
     authority: Arc<Authority>,
     revocations: broadcast::Receiver<String>,
-    channel: Option<Channel>,
+    channel: Option<(Channel, Option<Unpacks>)>,
     private: bool,
     route: bool,
 ) {
@@ -1514,13 +1567,13 @@ async fn connection(
         cancel.clone(),
     ));
     let (mut sink, mut stream) = socket.split();
-    let (mut sealer, mut opener): (Option<Sealer>, Option<Opener>) = match channel {
-        Some(c) => (Some(c.sealer), Some(c.opener)),
+    let (mut sealer, mut opener): (Option<(Sealer, _)>, Option<Opener>) = match channel {
+        Some((c, unpacks)) => (Some((c.sealer, unpacks)), Some(c.opener)),
         None => (None, None),
     };
     // Bounded: a client that sends requests but never reads the replies
     // stalls itself (the permits below run out) instead of growing memory.
-    let (out_tx, mut out_rx) = mpsc::channel::<String>(256);
+    let (out_tx, mut out_rx) = mpsc::channel::<Outgoing>(256);
     // A machine never gets the chats' events (nor copies of them).
     let mut events = (!machine).then(|| st.engine.subscribe());
     // Counted until it closes (`look` waits for every client's answer); a
@@ -1580,9 +1633,15 @@ async fn connection(
                     };
                     let (len, event) = (out.text.len(), out.event);
                     let sent = match &mut sealer {
-                        Some(s) => {
+                        Some((s, unpacks)) => {
+                            let unpacks = unpacks.filter(|_| out.packs);
+                            let (text, packed) = packing::pack(out.text, unpacks).await;
+                            let frames = match &packed {
+                                Some(packed) => s.seal_packed(packed),
+                                None => s.seal_frames(text.as_bytes()),
+                            };
                             let mut ok = true;
-                            for frame in s.seal_frames(out.text.as_bytes()) {
+                            for frame in frames {
                                 let Ok(frame) = frame else {
                                     ok = false;
                                     break;
@@ -1623,7 +1682,12 @@ async fn connection(
     // Connection-local, deliberately not persisted across an app downgrade.
     let automatic_notifications = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let light_events = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The chats this device holds, once it says so (`follow_chats`).
+    let followed = Arc::new(Mutex::new(follow::Followed::default()));
+    let writer_followed = followed.clone();
     let writer_light = light_events.clone();
+    let pictures_apart = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer_apart = pictures_apart.clone();
     let writer_automatic = automatic_notifications.clone();
     let writer_node = node.clone();
     let (writer_engine, writer_device) = (st.engine.clone(), device.clone());
@@ -1634,12 +1698,12 @@ async fn connection(
             let _ = while_live(&cancel, async {
             use std::sync::atomic::Ordering::Relaxed;
             let node = writer_node;
-            let queue = |text: String, event: bool| {
-                stats.queued_bytes.fetch_add(text.len(), Relaxed);
-                if event {
-                    event_bytes.fetch_add(text.len(), Relaxed);
+            let queue = |out: Outgoing| {
+                stats.queued_bytes.fetch_add(out.text.len(), Relaxed);
+                if out.event {
+                    event_bytes.fetch_add(out.text.len(), Relaxed);
                 }
-                wire_tx.send(Outgoing { text, event }).is_ok()
+                wire_tx.send(out).is_ok()
             };
             // Events were dropped: a `resync` is owed once the device caught up.
             let mut behind = false;
@@ -1657,27 +1721,27 @@ async fn connection(
                     let Ok(text) = serde_json::to_string(&resync) else {
                         continue;
                     };
-                    if !queue(text, true) {
+                    if !queue(Outgoing { event: true, ..text.into() }) {
                         break;
                     }
                 }
                 let room = stats.queued_bytes.load(Relaxed) < QUEUE_LIMIT;
-                let (text, event) = tokio::select! {
+                let out = tokio::select! {
                     msg = out_rx.recv(), if room => match msg {
-                        Some(m) => (m, false),
+                        Some(m) => m,
                         None => break,
                     },
                     Some(event) = browser_events.recv(), if room => {
                         let Ok(text) = serde_json::to_string(&ServerMessage::Event { event }) else { continue };
-                        (text, false)
+                        text.into()
                     }
                     Some(event) = node_events.recv(), if room => {
                         let Ok(text) = serde_json::to_string(&ServerMessage::Event { event }) else { continue };
-                        (text, false)
+                        text.into()
                     }
                     Some(out) = term_events.recv(), if room => {
                         let Ok(text) = serde_json::to_string(&ServerMessage::Event { event: out.event() }) else { continue };
-                        (text, false)
+                        text.into()
                     }
                     ev = async {
                         match events.as_mut() {
@@ -1719,20 +1783,23 @@ async fn connection(
                             behind = true;
                             continue;
                         }
+                        let Some(event) = writer_followed.lock().event(event) else { continue };
                         let event = match event {
                             // A client from before `content_ref` gets the body with it.
                             Event::BoardUpdated { board } if board.content_ref && !writer_light.load(Relaxed) =>
                                 Event::BoardUpdated { board: writer_engine.whole_board(&board.id).unwrap_or(board) },
+                            event if writer_apart.load(Relaxed) => tessera_core::engine::pictures_apart(event),
                             event => event,
                         };
+                        let packs = packing::event(&event);
                         let Ok(text) = serde_json::to_string(&ServerMessage::Event { event }) else { continue };
-                        (text, true)
+                        Outgoing { text, event: true, packs }
                     }
                     // Behind (did it catch up?) or full (is there room?): look
                     // again once something went out.
                     _ = sent_some.notified(), if behind || !room => continue,
                 };
-                if !queue(text, event) {
+                if !queue(out) {
                     break;
                 }
             }
@@ -1776,7 +1843,7 @@ async fn connection(
                         Err(error) => ServerMessage::Failure { id, error },
                     };
                     if let Ok(text) = serde_json::to_string(&reply) {
-                        let _ = tx.send(text).await;
+                        let _ = tx.send(text.into()).await;
                     }
                 }
             })
@@ -1801,7 +1868,7 @@ async fn connection(
                 if let Some(event) = words {
                     if authority.check(&st.engine, &cancel).is_err() { break; }
                     if let Ok(text) = serde_json::to_string(&ServerMessage::Event { event })
-                        && out_tx.try_send(text).is_err() {
+                        && out_tx.try_send(text.into()).is_err() {
                         live_voice.clear();
                     }
                 }
@@ -1844,11 +1911,24 @@ async fn connection(
                 error: ApiError::new(ErrorCode::Unauthorized, MACHINE_ONLY),
             };
             if let Ok(text) = serde_json::to_string(&reply)
-                && !matches!(while_live(&cancel, out_tx.send(text)).await, Some(Ok(())))
+                && !matches!(
+                    while_live(&cancel, out_tx.send(text.into())).await,
+                    Some(Ok(()))
+                )
             {
                 break;
             }
             continue;
+        }
+        if let Ok(ClientMessage { request, .. }) = &parsed {
+            followed.lock().asked(request);
+            // Also in the order the requests came: a device asks for its chats right behind this.
+            let now = std::sync::atomic::Ordering::Relaxed;
+            match request {
+                Request::NegotiateEvents => light_events.store(true, now),
+                Request::NegotiatePictures => pictures_apart.store(true, now),
+                _ => {}
+            }
         }
         let parsed = match parsed {
             Ok(ClientMessage { id, request })
@@ -1884,7 +1964,7 @@ async fn connection(
                 Err(error) => ServerMessage::Failure { id: *id, error },
             };
             if let Ok(text) = serde_json::to_string(&reply) {
-                let _ = out_tx.send(text).await;
+                let _ = out_tx.send(text.into()).await;
             }
             continue;
         }
@@ -1963,7 +2043,7 @@ async fn connection(
                                                 Err(error) => ServerMessage::Failure { id, error },
                                             };
                                             if let Ok(text) = serde_json::to_string(&reply) {
-                                                let _ = tx.send(text).await;
+                                                let _ = tx.send(text.into()).await;
                                             }
                                         })
                                         .await;
@@ -1990,7 +2070,7 @@ async fn connection(
             };
             // A device that won't read responses can't keep a live decoder.
             if let Ok(text) = serde_json::to_string(&reply)
-                && out_tx.try_send(text).is_err()
+                && out_tx.try_send(text.into()).is_err()
             {
                 break;
             }
@@ -2017,7 +2097,7 @@ async fn connection(
                             ),
                         };
                         if let Ok(text) = serde_json::to_string(&reply) {
-                            let _ = out_tx.send(text).await;
+                            let _ = out_tx.send(text.into()).await;
                         }
                     }
                     continue;
@@ -2060,9 +2140,12 @@ async fn connection(
         let node = node.clone();
         let automatic_notifications = automatic_notifications.clone();
         let light_events = light_events.clone();
+        let pictures_apart = pictures_apart.clone();
+        let followed = followed.clone();
         requests.spawn(async move {
             let _permit = permit;
             let _ = while_live(&cancel, async {
+                let packs = parsed.as_ref().is_ok_and(|m| packing::answer(&m.request));
                 let reply = match parsed {
                     Ok(ClientMessage { id, request }) => {
                         let work = async {
@@ -2070,9 +2153,8 @@ async fn connection(
                             Err(e)
                         } else if (machine || node.is_node()) && !machine_may(&request) {
                             Err(ApiError::new(ErrorCode::Unauthorized, MACHINE_ONLY))
-                        } else if matches!(request, Request::NegotiateEvents) {
-                            light_events.store(true, std::sync::atomic::Ordering::Relaxed);
-                            Ok(json!(true))
+                        } else if pictures_apart.load(std::sync::atomic::Ordering::Relaxed) && matches!(request, Request::GetSession { .. } | Request::GetSessionPage { .. }) {
+                            engine.chat_with_pictures_apart(request, &device).await
                         } else if light_events.load(std::sync::atomic::Ordering::Relaxed) && let Request::ListBoards { session_id } = &request {
                             serde_json::to_value(engine.list_boards_light(session_id.clone(), Some(&device)).await?)
                                 .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))
@@ -2105,9 +2187,14 @@ async fn connection(
                             // server: this connection's terminal right decides.
                             engine.command_check_request(request, &term).await
                         } else {
-                            engine
+                            let made = matches!(request, Request::CreateSession { .. } | Request::CreateChannel { .. });
+                            let result = engine
                                 .handle_as(request, Some(&device), Some(&viewer))
-                                .await
+                                .await;
+                            if made && let Ok(Some(id)) = result.as_ref().map(|chat| chat["id"].as_str()) {
+                                followed.lock().follow(id);
+                            }
+                            result
                         }
                         };
                         let handled = match voice_operation {
@@ -2150,7 +2237,7 @@ async fn connection(
                     }
                 };
                 if let Ok(text) = serde_json::to_string(&reply) {
-                    let _ = tx.send(text).await;
+                    let _ = tx.send(Outgoing { packs, ..text.into() }).await;
                 }
             })
             .await;

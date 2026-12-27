@@ -227,6 +227,7 @@ async fn log_in(
     let auth = SessionAuth {
         token: grant.token.clone(),
         proof: key.map(|k| k.prove(&ch.handshake_hash)),
+        unpacks: None,
     };
     for f in ch.sealer.seal(&serde_json::to_vec(&auth).unwrap()).unwrap() {
         ws.send(Message::Binary(f.into())).await.unwrap();
@@ -246,6 +247,88 @@ async fn log_in(
         return Err(answer.error.map(|e| e.message).unwrap_or_default());
     }
     Ok((ws, ch))
+}
+
+/// The handshake's first message stands in the address: its answer comes with
+/// the open socket, nobody has to ask for it. The first frame says it again.
+#[tokio::test]
+async fn a_handshake_in_the_address_is_answered_at_once() {
+    let s = server(true).await;
+    set(&s, true).await;
+    let (key, code) = (Key::new(), code(&s).await);
+    let grant = pair(&s, "/web/api/pair", &code, Some(&key), "203.0.113.5")
+        .await
+        .unwrap();
+    let origin = format!("https://{HOST}");
+    let server_key = tessera_secure::unb64(&grant.server_key).unwrap();
+    let (init, first) = tessera_secure::Initiator::start(&server_key).unwrap();
+    let early = tessera_secure::b64(&first)
+        .replace('+', "%2B")
+        .replace('/', "%2F");
+    let mut ws = socket(&s, &format!("/web/api/secure?first={early}"), &origin)
+        .await
+        .unwrap();
+    let Some(Ok(Message::Binary(reply))) = ws.next().await else {
+        panic!("no answer to the address");
+    };
+    let mut ch = init.finish(&reply).unwrap();
+    ws.send(Message::Binary(first.into())).await.unwrap();
+    let auth = SessionAuth {
+        token: grant.token.clone(),
+        proof: Some(key.prove(&ch.handshake_hash)),
+        unpacks: None,
+    };
+    // The login, and right behind it the first question.
+    let question = json!({ "id": 7, "method": "list_bots" });
+    for said in [
+        serde_json::to_vec(&auth).unwrap(),
+        question.to_string().into_bytes(),
+    ] {
+        for f in ch.sealer.seal(&said).unwrap() {
+            ws.send(Message::Binary(f.into())).await.unwrap();
+        }
+    }
+    let mut heard = Vec::new();
+    while heard.len() < 2 {
+        let Some(Ok(Message::Binary(b))) = ws.next().await else {
+            panic!("closed after {heard:?}");
+        };
+        let message = ch.opener.open(&b).unwrap();
+        heard.extend(message.map(|m| serde_json::from_slice::<Value>(&m).unwrap()));
+        heard.retain(|m| m.get("event").is_none());
+    }
+    assert_eq!(heard[0]["ok"], true);
+    assert_eq!(heard[1]["id"], 7);
+    assert!(heard[1]["result"].is_array(), "{heard:?}");
+}
+
+/// What was answered is what the device goes on with, or nothing.
+#[tokio::test]
+async fn another_first_frame_than_the_one_in_the_address_is_refused() {
+    let s = server(true).await;
+    set(&s, true).await;
+    let (key, code) = (Key::new(), code(&s).await);
+    let grant = pair(&s, "/web/api/pair", &code, Some(&key), "203.0.113.5")
+        .await
+        .unwrap();
+    let origin = format!("https://{HOST}");
+    let server_key = tessera_secure::unb64(&grant.server_key).unwrap();
+    let (_, other) = tessera_secure::Initiator::start(&server_key).unwrap();
+    let early = tessera_secure::b64(&other)
+        .replace('+', "%2B")
+        .replace('/', "%2F");
+    let mut ws = socket(&s, &format!("/web/api/secure?first={early}"), &origin)
+        .await
+        .unwrap();
+    let (init, first) = tessera_secure::Initiator::start(&server_key).unwrap();
+    ws.send(Message::Binary(first.into())).await.unwrap();
+    // The answer to the one in the address is no answer to this one, and then
+    // the line is closed.
+    let Some(Ok(Message::Binary(reply))) = ws.next().await else {
+        panic!("no answer to the address");
+    };
+    assert!(init.finish(&reply).is_err());
+    assert!(!matches!(ws.next().await, Some(Ok(Message::Binary(_)))));
 }
 
 /// One request on an open session: its result.

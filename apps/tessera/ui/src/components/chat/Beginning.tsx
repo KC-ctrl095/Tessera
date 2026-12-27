@@ -4,15 +4,18 @@
 // · under the first chat stands the button for it; after that one quiet line to what setting
 //   up doesn't ask for (a look around, more devices, what keeps you safe). It goes with the
 //   first message; Settings has all of it.
-import { For, Show, createEffect, createRoot } from "solid-js";
+import { For, Show, createEffect, createRoot, createSignal } from "solid-js";
 import { dismissHint, prefs } from "../../lib/prefs";
-import { api, noAi, state } from "../../lib/store";
-import { openSettings, openSetup, setSetupOpen } from "../../lib/ui";
+import { api, noAi, refreshProviders, state } from "../../lib/store";
+import { openSettings, openSetup, setSetupOpen, setupOpen } from "../../lib/ui";
 import { lsGet } from "../../lib/util";
 import { startTour } from "../Tour";
 
 const server = () => state.conn.serverId || "here";
 const asked = new Map<string, Promise<unknown>>();
+const [answered, setAnswered] = createSignal<string[]>([]);
+/** What comes first here is known: the screen that connects an AI, or the chat. */
+export const known = () => answered().includes(server());
 
 /** Open the screen that connects an AI, once for each Tessera while the app is open. One that has an AI, or was set up before, needs none of it. */
 export function offerAi(id = server()): Promise<unknown> {
@@ -21,14 +24,22 @@ export function offerAi(id = server()): Promise<unknown> {
       id,
       api
         .setupStatus()
-        .then((s) => id === server() && !s.completed && !s.has_model && !lsGet(`tessera.setup-paused.${id}`, false) && setSetupOpen(true))
-        .catch(() => null), // an older server doesn't know the question
+        .then(async (s) => {
+          if (s.has_model) return;
+          // (The chat's first line says whether something can answer.)
+          if (s.completed || lsGet(`tessera.setup-paused.${id}`, false)) return state.providersLoaded || refreshProviders();
+          if (id === server()) setSetupOpen(true);
+          // (Until it is drawn. Not for ever: its file may not come.)
+          for (let i = 0; i < 250 && setupOpen() && !document.querySelector(".setup-wizard"); i++) await new Promise((r) => setTimeout(r, 40));
+        })
+        .catch(() => null) // an older server doesn't know the question
+        .then(() => setAnswered((all) => [...all, id])),
     );
   return asked.get(id)!;
 }
 
 createRoot(() => {
-  createEffect(() => noAi() && void offerAi());
+  createEffect(() => (noAi() || (state.server && !state.server.default_model)) && void offerAi());
   createEffect(() => prefs.hints.next === false && Object.keys(state.sessions).length && dismissHint("next"));
 });
 

@@ -491,9 +491,11 @@ impl Store {
                     let mut data: NoteData = serde_json::from_str(&old)?;
                     data.repeat_count = data.repeat_count.max(1).saturating_add(1);
                     data.reason = "it says the same as an earlier one".into();
+                    // The last one counts, for when and for where in the list.
+                    // (`created_at` stays: that is since when it is told.)
                     tx.execute(
-                        "UPDATE notifications SET data = ?2 WHERE id = ?1",
-                        params![id, serde_json::to_string(&data)?],
+                        "UPDATE notifications SET data = ?2, due_at = ?3 WHERE id = ?1",
+                        params![id, serde_json::to_string(&data)?, due as i64],
                     )?;
                     (id, Recorded::Same)
                 }
@@ -853,7 +855,7 @@ impl Store {
             for n in &found {
                 if n.quiet
                     && ACTIVITY.contains(&n.kind.as_str())
-                    && now < n.due_at.saturating_add(NOT_NEWS_MS)
+                    && now < n.created_at.saturating_add(NOT_NEWS_MS)
                 {
                     tx.execute("DELETE FROM notifications WHERE id = ?1", [n.id as i64])?;
                 } else {
@@ -1255,6 +1257,37 @@ mod tests {
         );
     }
 
+    /// The bell shows it once, with a count: when and where is the last one's.
+    #[test]
+    fn a_repeat_has_the_time_and_the_place_of_the_last_one() {
+        let store = Store::in_memory().unwrap();
+        let said = |title: &str| NewNotification {
+            title: title.into(),
+            kind: "machine".into(),
+            source_key: "system".into(),
+            ..Default::default()
+        };
+        let first = store.add_notification(&said("Terminals are on")).unwrap();
+        let other = store.add_notification(&said("Quiet at night")).unwrap();
+        let an_hour_ago =
+            "UPDATE notifications SET created_at = created_at - 3600000, due_at = due_at - 3600000";
+        store.conn.lock().execute(an_hour_ago, []).unwrap();
+        let since = now_ms();
+        let (again, how) = store
+            .record_notification(&said("Terminals are on"))
+            .unwrap();
+        assert_eq!(
+            (again.id, again.repeat_count, how),
+            (first.id, 2, Recorded::Same)
+        );
+        assert!(again.due_at >= since, "{} {since}", again.due_at);
+        // Six hours of repeats are still counted from the first.
+        assert!(again.created_at < since);
+        let list = store.notifications(10).unwrap();
+        let ids: Vec<_> = list.iter().map(|n| n.id).collect();
+        assert_eq!(ids, [first.id, other.id]);
+    }
+
     #[test]
     fn devices_can_opt_out_and_revoked_devices_leave_no_trace() {
         let store = Store::in_memory().unwrap();
@@ -1531,7 +1564,7 @@ mod tests {
             .conn
             .lock()
             .execute(
-                "UPDATE notifications SET due_at = due_at - 120000 WHERE id = ?1",
+                "UPDATE notifications SET created_at = created_at - 120000, due_at = due_at - 120000 WHERE id = ?1",
                 [slow.id as i64],
             )
             .unwrap();

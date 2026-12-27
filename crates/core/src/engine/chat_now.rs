@@ -83,7 +83,7 @@ impl Helpers {
     }
 }
 
-fn at_work(status: SessionStatus) -> bool {
+pub(super) fn at_work(status: SessionStatus) -> bool {
     matches!(
         status,
         SessionStatus::Running | SessionStatus::AwaitingApproval | SessionStatus::Compacting
@@ -157,6 +157,9 @@ impl RtState {
             !busy && (what != FOR_A_COMMAND || info.commands.is_empty())
         }) {
             wake.clone()
+        } else if self.claude_wakes > 0 && !busy {
+            // (When, only its step says: Claude Code doesn't keep to the minute.)
+            ("Waiting".into(), None)
         } else {
             Default::default()
         };
@@ -222,7 +225,10 @@ impl RtState {
                 ..
             } if text.starts_with("Paused after") => {
                 let end = text.find(['.']).unwrap_or(text.len());
-                self.now.paused = text[..end].trim_end_matches(" in one turn").into();
+                let why = [" in one turn", " without anything new"];
+                self.now.paused = (why.iter())
+                    .fold(&text[..end], |text, why| text.trim_end_matches(why))
+                    .into();
             }
             _ => {}
         }
@@ -441,9 +447,7 @@ pub(super) fn login_after(needs: &mut Vec<ChatNeed>, entry: &Entry) {
 }
 
 /// A chat as it was saved when the server stopped: what ended with it goes.
-/// True: something did.
-pub(super) fn after_restart(info: &mut SessionInfo, internal: &mut SessionInternal) -> bool {
-    let before = info.now.clone();
+pub(super) fn after_restart(info: &mut SessionInfo, internal: &mut SessionInternal) {
     let now = &mut info.now;
     // Shown again, the same question was asked then (`need_starts`).
     (internal.asked).extend(now.needs.extract_if(.., |n| n.kind != LOGIN));
@@ -454,7 +458,16 @@ pub(super) fn after_restart(info: &mut SessionInfo, internal: &mut SessionIntern
     if !now.waits.is_empty() {
         (now.waits, now.until) = internal.wake.clone().unwrap_or_default();
     }
-    *now != before
+}
+
+/// Whether `after_restart` would find nothing in it.
+pub(super) fn rests(now: &ChatNow) -> bool {
+    now.needs.iter().all(|n| n.kind == LOGIN)
+        && now.doing.is_empty()
+        && now.step_since.is_none()
+        && now.step_over.is_none()
+        && now.far.is_none()
+        && now.waits.is_empty()
 }
 
 /// A turn the restart ended, and nothing goes on with.
@@ -1116,7 +1129,7 @@ fn sentences(md: &str) -> Vec<String> {
 }
 
 /// A sentence as it can stand in a list, or none.
-fn fit(sentence: &str) -> Option<String> {
+pub(super) fn fit(sentence: &str) -> Option<String> {
     let words: Option<Vec<String>> = sentence.split_whitespace().map(word).collect();
     let line = words?.join(" ");
     let line = line.trim_end_matches(['.', ':', ',', ';', ' ']);
@@ -1283,7 +1296,7 @@ mod tests {
         }
         let hidden = crate::tools::redact_known(
             "The key is xK9-long-secret now.",
-            &["xK9-long-secret".into()],
+            &vec!["xK9-long-secret".into()].into(),
         );
         assert_eq!(
             own_words(&format!("Fixing the list. {hidden}")),

@@ -18,6 +18,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -27,10 +28,12 @@ use snow::{Builder, HandshakeState, StatelessTransportState};
 use zeroize::Zeroizing;
 
 mod computer;
+mod pack;
 pub mod sign;
 #[cfg(unix)]
 mod system;
 pub use computer::{computer_key, host_name};
+pub use pack::{Packed, WORDS_NUMBER, pack};
 #[cfg(unix)]
 pub use system::{system_path, system_program};
 
@@ -44,6 +47,23 @@ const NOISE_MAX: usize = 65_535;
 const CHUNK: usize = NOISE_MAX - 16 - 1;
 /// Handshake messages are tiny; refuse anything bigger before parsing it.
 const HANDSHAKE_MAX: usize = 1024;
+
+/// A packed message couldn't be opened here.
+static MISPACKED: AtomicBool = AtomicBool::new(false);
+
+/// Whether to ask a server for packed messages. After one that couldn't be
+/// opened no more: asked for the same again it would send the same bytes, and
+/// the connection would end each time.
+pub fn packing_works() -> bool {
+    !MISPACKED.load(Ordering::Relaxed)
+}
+
+/// The first byte of a frame. A message ends with it, …
+const LAST: u8 = 1;
+/// … is packed ([`pack`]), said by its last frame, …
+const PACKED: u8 = 2;
+/// … with the protocol's words in front of it.
+const WORDS: u8 = 4;
 
 fn builder() -> Builder<'static> {
     Builder::new(PARAMS.parse().expect("valid Noise parameters"))
@@ -283,6 +303,7 @@ impl Channel {
                 nonce: 0,
                 partial: Vec::new(),
                 limit: 64 << 20,
+                unpacks: false,
             },
         })
     }
@@ -302,16 +323,28 @@ impl Sealer {
     /// Lazy, wire-identical sealing. Only the next frame is encrypted when
     /// requested; callers must send it before asking for another one.
     pub fn seal_frames<'a>(&'a mut self, message: &'a [u8]) -> SealedFrames<'a> {
+        self.frames(message, LAST)
+    }
+
+    /// The same for a packed message, only to a device that said it opens
+    /// them.
+    pub fn seal_packed<'a>(&'a mut self, message: &'a Packed) -> SealedFrames<'a> {
+        let words = if message.words { WORDS } else { 0 };
+        self.frames(&message.bytes, LAST | PACKED | words)
+    }
+
+    fn frames<'a>(&'a mut self, message: &'a [u8], end: u8) -> SealedFrames<'a> {
         SealedFrames {
             sealer: self,
             chunks: message.chunks(CHUNK).peekable(),
+            end,
             finished: false,
         }
     }
 
-    fn seal_chunk(&mut self, chunk: &[u8], last: bool) -> Result<Vec<u8>> {
+    fn seal_chunk(&mut self, chunk: &[u8], flag: u8) -> Result<Vec<u8>> {
         let mut plain = Zeroizing::new(Vec::with_capacity(chunk.len() + 1));
-        plain.push(u8::from(last));
+        plain.push(flag);
         plain.extend_from_slice(chunk);
         if self.nonce == u64::MAX {
             bail!("session exhausted");
@@ -331,6 +364,7 @@ impl Sealer {
 pub struct SealedFrames<'a> {
     sealer: &'a mut Sealer,
     chunks: std::iter::Peekable<std::slice::Chunks<'a, u8>>,
+    end: u8,
     finished: bool,
 }
 impl Iterator for SealedFrames<'_> {
@@ -341,7 +375,8 @@ impl Iterator for SealedFrames<'_> {
         }
         let chunk = self.chunks.next().unwrap_or_default();
         self.finished = self.chunks.peek().is_none();
-        let frame = self.sealer.seal_chunk(chunk, self.finished);
+        let flag = if self.finished { self.end } else { 0 };
+        let frame = self.sealer.seal_chunk(chunk, flag);
         if frame.is_err() {
             self.finished = true;
         }
@@ -354,12 +389,19 @@ pub struct Opener {
     nonce: u64,
     partial: Vec<u8>,
     limit: usize,
+    unpacks: bool,
 }
 
 impl Opener {
-    /// Cap on a reassembled message (default 64 MiB).
+    /// Cap on a reassembled message (default 64 MiB), packed and unpacked.
     pub fn set_limit(&mut self, bytes: usize) {
         self.limit = bytes;
+    }
+
+    /// Take packed messages too: once the other side was told that it may
+    /// send them.
+    pub fn allow_packed(&mut self) {
+        self.unpacks = true;
     }
 
     /// Decrypt the next frame. Returns a message once its last frame arrives.
@@ -378,18 +420,24 @@ impl Opener {
         let (flag, data) = plain[..n]
             .split_first()
             .ok_or_else(|| anyhow!("empty frame"))?;
-        if *flag > 1 {
+        let packed = self.unpacks && flag & !WORDS == LAST | PACKED;
+        if *flag > LAST && !packed {
             bail!("invalid frame flag");
         }
         if self.partial.len() + data.len() > self.limit {
             bail!("message too large");
         }
         self.partial.extend_from_slice(data);
-        Ok(if *flag == 1 {
-            Some(std::mem::take(&mut self.partial))
+        if flag & LAST == 0 {
+            return Ok(None);
+        }
+        let message = std::mem::take(&mut self.partial);
+        Ok(Some(if packed {
+            pack::unpack(&message, flag & WORDS != 0, self.limit)
+                .inspect_err(|_| MISPACKED.store(true, Ordering::Relaxed))?
         } else {
-            None
-        })
+            message
+        }))
     }
 }
 
@@ -541,6 +589,76 @@ mod tests {
         let (init, m1) = Initiator::start(id.public()).unwrap();
         let (server, m2) = accept(&id, &m1).unwrap();
         (init.finish(&m2).unwrap(), server)
+    }
+
+    #[test]
+    fn a_packed_message_is_opened_only_by_a_device_that_said_so() {
+        let text = r#"{"event":{"type":"stream_ended","session_id":"01"}} "#.repeat(9_000);
+        let packed = pack(text.as_bytes(), Some(WORDS_NUMBER)).unwrap();
+        let small = pack(&text.as_bytes()[..200], Some(WORDS_NUMBER)).unwrap();
+        assert!(small.words && !packed.words);
+
+        let (mut device, mut server) = session();
+        device.opener.allow_packed();
+        for message in [&packed, &small] {
+            let frames: Vec<_> = server.sealer.seal_packed(message).collect();
+            assert_eq!(frames.len(), 1);
+            let opened = device.opener.open(frames[0].as_ref().unwrap()).unwrap();
+            assert!(text.as_bytes().starts_with(&opened.unwrap()));
+        }
+        // What isn't packed comes as ever, in the same order.
+        for f in server.sealer.seal(b"as it is").unwrap() {
+            assert_eq!(device.opener.open(&f).unwrap().unwrap(), b"as it is");
+        }
+        // One that would become larger than the limit ends the connection.
+        device.opener.set_limit(text.len() - 1);
+        let frame = server.sealer.seal_packed(&packed).next().unwrap().unwrap();
+        let e = device.opener.open(&frame).unwrap_err().to_string();
+        assert_eq!(e, "message too large");
+
+        // Then this device asks for no more of them.
+        assert!(!packing_works());
+
+        // From before this, or a server that nobody told that it may.
+        let (mut device, mut server) = session();
+        let frame = server.sealer.seal_packed(&packed).next().unwrap().unwrap();
+        let e = device.opener.open(&frame).unwrap_err().to_string();
+        assert_eq!(e, "invalid frame flag");
+        // No other flag is one.
+        for flag in [2u8, 4, 5, 6, 8, 9, 11, 128, 255] {
+            let (mut device, mut server) = session();
+            device.opener.allow_packed();
+            let frame = server.sealer.seal_chunk(b"x", flag).unwrap();
+            assert!(device.opener.open(&frame).is_err(), "{flag}");
+        }
+    }
+
+    /// Over many frames the packed form keeps the order and the limit too.
+    #[test]
+    fn a_long_packed_message_travels_in_frames() {
+        let mut n = 1u64;
+        let text: String = std::iter::repeat_with(|| {
+            n = n
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            format!("word{} ", n >> 40)
+        })
+        .take(40_000)
+        .collect();
+        let packed = pack(text.as_bytes(), None).unwrap();
+        let (mut device, mut server) = session();
+        device.opener.allow_packed();
+        let frames: Vec<_> = server
+            .sealer
+            .seal_packed(&packed)
+            .collect::<Result<_>>()
+            .unwrap();
+        assert!(frames.len() > 1);
+        let (last, before) = frames.split_last().unwrap();
+        for f in before {
+            assert!(device.opener.open(f).unwrap().is_none());
+        }
+        assert!(device.opener.open(last).unwrap().unwrap() == text.as_bytes());
     }
 
     #[test]

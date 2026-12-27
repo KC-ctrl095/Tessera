@@ -114,9 +114,18 @@ pub fn json_len(value: &impl serde::Serialize) -> usize {
 /// Rough token estimate. Calibrated per session against provider-reported
 /// usage (see `context::Calibration`); only needs to be monotone and cheap.
 pub fn estimate_tokens(text: &str) -> u64 {
+    tokens_in(text.len())
+}
+
+/// [`estimate_tokens`] of a value as JSON.
+pub fn json_tokens(value: &serde_json::Value) -> u64 {
+    tokens_in(json_len(value))
+}
+
+fn tokens_in(bytes: usize) -> u64 {
     // ~4 chars/token for prose, denser for code/JSON; bytes/3.6 is a
     // conservative middle that rarely underestimates.
-    (text.len() as f64 / 3.6).ceil() as u64
+    (bytes as f64 / 3.6).ceil() as u64
 }
 
 /// About how many bytes a text of so many estimated tokens has.
@@ -161,6 +170,16 @@ pub fn append_output(shown: &mut String, piece: &str) {
     }
 }
 
+/// How many lines `text.lines()` has, without going to each of them.
+pub fn line_count(text: &str) -> usize {
+    // (255 bytes at a time: that many fit a counter of one byte, and those
+    // the processor adds up sixteen at once.)
+    let breaks: usize = (text.as_bytes().chunks(255))
+        .map(|some| some.iter().map(|b| u8::from(*b == b'\n')).sum::<u8>() as usize)
+        .sum();
+    breaks + usize::from(!text.is_empty() && !text.ends_with('\n'))
+}
+
 /// Truncate to at most `max` bytes on a char boundary, appending an ellipsis.
 pub fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
@@ -178,7 +197,7 @@ pub fn head_tail(s: &str, max: usize, head_share: f32) -> (String, bool) {
     let head = floor_char(s, (max as f32 * head_share) as usize);
     let tail_start = ceil_char(s, s.len() - (max - head).min(s.len()));
     let omitted = &s[head..tail_start];
-    let lines = omitted.lines().count();
+    let lines = line_count(omitted);
     (
         format!(
             "{}\n\n[… {} bytes / {} lines omitted …]\n\n{}",
@@ -585,6 +604,29 @@ mod tests {
         let b = new_id();
         assert!(a < b);
         assert_eq!(a.len(), 22);
+    }
+
+    #[test]
+    fn lines_are_counted_as_going_through_them_would() {
+        for text in [
+            "",
+            "\n",
+            "a",
+            "a\n",
+            "a\nb",
+            "\n\n",
+            "a\r\nb\r\n",
+            "\r",
+            "ä\nö",
+        ] {
+            assert_eq!(line_count(text), text.lines().count(), "{text:?}");
+        }
+        // More line breaks in a row than a byte can count.
+        for n in [254, 255, 256, 510, 511, 5_000] {
+            let text = "\n".repeat(n);
+            assert_eq!(line_count(&text), n);
+            assert_eq!(line_count(&format!("{text}end")), n + 1);
+        }
     }
 
     #[test]

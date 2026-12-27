@@ -16,6 +16,7 @@ run(async () => {
   const pack = await save("Packing list", "- passport");
   const signs = await save("C# [draft] | one", "Odd signs.");
   const trips = [(await save("Trip", "Two of one name.")).id, (await save("Trip", "The other of the two.")).id];
+  for (const end of ["at home", "at the office"]) await save(`Things I always forget when I set up a new computer and then have to look up again ${end}`, "One.");
   await save(LONG, "Croissants.");
 
   for (const [name, w, h, touch, theme, fs] of [["cover", 344, 882, true, "dark", 22], ["phone", 412, 915, true, "light", 14], ["fold", 769, 693, true, "dark", 14], ["laptop", 1536, 864, false, "dark", 14]]) {
@@ -130,6 +131,18 @@ run(async () => {
     await type("c# draft");
     await pressOn(`document.querySelector('${ROWS}')`);
     check((await doc()).endsWith(`[[${other}|Trip]] [[${signs.id}|C draft one]]`) && !(await p.eval(`!!document.querySelector('.pane.focused .cm-wiki-new')`)), `${name}: a title with signs of its own is found too`, (await doc()).slice(-80));
+
+    // ── "[[" while writing ──
+    await pick((await doc()).length);
+    await p.type(" [[things");
+    await p.waitFor(`document.querySelectorAll('.cm-tooltip-autocomplete li').length === 2`, 4000).catch(() => {});
+    await sleep(300);
+    const offered = await p.eval(`(() => { const list = document.querySelector('.cm-tooltip-autocomplete'), box = (e) => e.getBoundingClientRect(), tile = box(list.closest('.pane')), at = box(list);
+      return { list: [at.left, at.right].map(Math.round), tile: [tile.left, tile.right].map(Math.round), names: [...list.querySelectorAll('li')].map((li) => { const l = li.querySelector('.cm-completionLabel'); return { end: l.textContent.slice(-10), whole: box(l).right <= Math.min(box(li).right, tile.right) && l.scrollWidth <= l.clientWidth + 1 }; }) }; })()`);
+    check(offered.list[0] > offered.tile[0] && offered.list[1] < offered.tile[1], `${name}: the notes offered after [[ stand within the tile`, offered);
+    check(offered.names.length === 2 && offered.names.every((n) => n.whole), `${name}: two long names that differ at their end are there whole`, offered);
+    await p.shot(`${SHOTS}/note-link-${name}-${theme}-typed.png`);
+    await p.key("Escape", "Escape", 0, 27);
 
     // ── only read ──
     await p.eval(`document.activeElement.blur()`);

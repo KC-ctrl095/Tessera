@@ -76,7 +76,7 @@ const part = async (p, name, fn) => {
     await sleep(350);
   }
 };
-const PAGES = ["appearance", "notifications", "models", "usage", "safety", "commands", "secrets", "memory", "web", "devices", "activity", "connection", "help"];
+const PAGES = ["appearance", "notifications", "models", "usage", "safety", "commands", "secrets", "memory", "web", "devices", "activity", "connection", "updates", "help"];
 const DEVICES = [["desktop", 1440, 900, false, "dark"], ["cover", 344, 882, true, "light"], ["fold", 693, 769, true, "dark"]];
 
 run(async () => {

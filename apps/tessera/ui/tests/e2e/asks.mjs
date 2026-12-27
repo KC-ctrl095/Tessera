@@ -187,6 +187,29 @@ run(async () => {
   await p.waitFor(`document.querySelectorAll('.pane').length === ${before}`, 5000).catch(() => {});
   check(await tiles() === before, 'and closes with the answer');
 
+  // Two devices answer the same question, this one a moment later: it hears what counts.
+  const second = async (title, text, answer, press) => {
+    const id = await chat(title, text);
+    const ask = await p.eval(`__mod('lib/store.ts').then((m) => { const b = Object.values(m.state.boards).find((x) => x.session_id === '${id}' && x.ask); return { id: b.id, ask_id: b.ask.id }; })`);
+    // (On this line the first answer isn't told here yet.)
+    await mock('/__mock/slow?back=400');
+    void ws.rpc('answer_board', { ...ask, answer });
+    await sleep(120);
+    await press();
+    await sleep(100);
+    await mock('/__mock/slow');
+    await p.waitFor(`document.querySelector('.toast')`, 8000).catch(() => {});
+    const said = await p.eval(`[...document.querySelectorAll('.toast')].map((t) => t.innerText.trim() + (t.matches('.error, .toast-error, [data-level="error"]') ? ' (error)' : '')).join('|')`);
+    await p.shot(`${SHOTS}/ask-second-${title.replace(/\W/g, '')}.png`);
+    await over();
+    await p.eval(`__mod('lib/ui.ts').then((m) => m.toasts().forEach((t) => m.dismissToast(t.id)))`);
+    return said;
+  };
+  const later = await second('Twice', 'ask me a question', { type: 'choice', index: 0 }, () => p.click(row(2)));
+  check(later === 'Already answered: “Greenhouse”' && (await lines())[0]?.says === 'Chose “Greenhouse”', 'a second answer to it hears that it was answered already, and how', [later, await lines()]);
+  const word = await second('Twice yes', 'ask me yes or no', { type: 'confirm', yes: true }, () => p.click(`${CARD} .ask-cancel`));
+  check(word === 'Already answered: yes', '…also where the answer was a yes', word);
+
   check(!p.errors.length, 'no page errors', p.errors);
   finish();
 });

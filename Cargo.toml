@@ -4,7 +4,7 @@ members = ["crates/proto", "crates/secure", "crates/core", "crates/server", "cra
 default-members = ["crates/cli"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/KC-ctrl095/Tessera"
@@ -28,7 +28,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tokio-util = "0.7"
 futures = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "http2", "multipart"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.39", features = ["bundled", "fallible_uint"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # deadlock_detection: the server's watchdog names deadlocked locks (crates/cli/src/watchdog.rs).

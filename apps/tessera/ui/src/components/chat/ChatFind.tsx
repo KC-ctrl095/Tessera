@@ -1,18 +1,19 @@
 // Finding in a chat (Ctrl+F). What an agent did is folded away and its beginning may not be loaded, so the hits are
 // looked for in what the chat holds, not in what is drawn. Going to one opens what holds it, and nothing else; what was
 // opened for the one before closes again.
-import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
+import { historyTo } from "../../lib/history";
 import { Marks, countIn, inView, matcher, openTo, placesIn, type FindQuery, type Finder } from "../../lib/find";
 import { parseAttachedFile, typedText } from "../../lib/images";
 import { plainMarkdown } from "../../lib/snippet";
 import { stepWords } from "../../lib/stepWords";
 import { historyPaging, loadOlderHistory, plainText, type SessionState, type ToolResultEntry } from "../../lib/store";
-import { commandOutput } from "../../lib/commandOutput";
+import { bothEnds, commandOutput } from "../../lib/commandOutput";
 import { argsObject, detailsDiff, prettyArgs, quietTool, toolPresentation } from "../../lib/tools";
 import { covered } from "../../lib/told";
-import { foldAt, itemSeq, type Item } from "../../lib/transcript";
+import { WOKE, foldAt, itemSeq, type Item } from "../../lib/transcript";
 import { prefs } from "../../lib/prefs";
-import { toastError } from "../../lib/ui";
+import { jumpTarget, setJumpTarget, toastError } from "../../lib/ui";
 import { FindBar } from "../FindBar";
 import { noteWords } from "./Messages";
 import type { TranscriptScroll } from "./TranscriptScroll";
@@ -37,7 +38,7 @@ const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => r
 /** Steps whose line says all that was called (ToolCard.tsx). */
 const TOLD = /^(read|grep|glob|LS|job|web_search|web_fetch|skill|docs|share_file|browser)$/;
 /** The app's own words around those of the chat: how long it worked, who speaks, what a part of a step is called. */
-const FRAME = ".turn-fold-head, .steps-head, .thinking-label, .tool-meta, .tool-sec-head, .tool-audit, .load-more, .item-speaker, .compaction-label";
+const FRAME = ".turn-fold-head, .steps-head, .thinking-label, .tool-meta, .tool-sec-head, .tool-audit, .load-more, .item-speaker, .compaction-label, .wake-head";
 
 /** What a row says, once it is there to read. Nothing: it has no words of its own. */
 function wordsOf(it: Item, results: Record<string, ToolResultEntry>): string[] | undefined {
@@ -45,6 +46,7 @@ function wordsOf(it: Item, results: Record<string, ToolResultEntry>): string[] |
     case "user":
       return [[typedText(it.entry.content, ""), ...it.entry.content.flatMap((p) => (p.type === "text" && parseAttachedFile(p.text)?.name) || [])].join("\n")];
     case "authored":
+      return it.author === WOKE ? undefined : [plain(plainText(it.entry.content))];
     case "report":
       return [plain(plainText(it.entry.content))];
     case "goal":
@@ -74,7 +76,7 @@ function wordsOf(it: Item, results: Record<string, ToolResultEntry>): string[] |
         [verb, what, where && `on ${where}`].filter(Boolean).join(" "),
         // (A line that says all of it is not told twice.)
         typeof typed === "string" ? (what === typed ? "" : typed) : diff || TOLD.test(kind) ? "" : prettyArgs(own),
-        diff ?? (kind === "bash" ? commandOutput(said, result?.details) : said),
+        diff ?? (kind === "bash" ? commandOutput(said, result?.details) : bothEnds(said)),
       ];
     }
   }
@@ -163,6 +165,8 @@ export default function ChatFind(props: {
 
   /** What was opened to show a hit: a turn's work, and lines of it. */
   let fold: string | undefined, lines: HTMLElement[] = [];
+  /** Pages of earlier messages that are drawn, wherever the reader is, for the hits in them. */
+  const pages: Element[] = [];
   const putAway = (next?: Hit) => {
     const row = next && rowOf(next.key);
     lines = lines.filter((el) => {
@@ -202,6 +206,8 @@ export default function ChatFind(props: {
       row = rowOf(h.key);
       // Off screen it isn't laid out: then nobody could say where in it the hit is.
       row?.classList.remove("settled");
+      const page = row?.closest(".item-page.settled");
+      if (page) pages.push(page), page.classList.remove("settled");
       now = row ? placeIn(row, h) : undefined;
       if (now) break;
       // Closed, or cut short: the next line of it, and the one that says there is more.
@@ -252,6 +258,31 @@ export default function ChatFind(props: {
     }
     return order.size;
   };
+  /** What the bar is asked for. A hit of the search over all chats leads here with its words. */
+  const [ask, setAsk] = createSignal<{ asked: number; words?: string }>();
+  /** The step that printed them. */
+  let there: string | undefined;
+  createEffect(on(() => props.asked, async (asked) => {
+    const target = jumpTarget(), find = target?.sessionId === props.session.info.id && target.find;
+    if (!find) return setAsk({ asked });
+    const valid = () => alive && jumpTarget() === target;
+    await historyTo(target.sessionId, target.seq, valid).catch(() => {});
+    if (!valid()) return;
+    const printed = props.session.entries.find((e) => e.seq === target.seq);
+    const row = rows().find((r) => printed?.kind === "tool_result" && (r.key === `c:${printed.call_id}` || r.seq === printed.seq));
+    // In one piece as they were typed, or else the longest of them: that search takes them from anywhere in the output.
+    const words = [find, ...(find.match(/[\p{L}\p{N}_.-]+/gu) ?? []).sort((a, b) => b.length - a.length)]
+      .find((text) => countIn(row?.parts[2] ?? "", matcher({ text, case: false, word: false })!));
+    if (words) {
+      there = row!.key;
+      setJumpTarget(null);
+      return setAsk({ asked, words });
+    }
+    // Not in what the page shows of it, or not to be had: to the message, as other hits do.
+    props.scroll.jumpTo(target);
+    if (!ask()) props.close();
+  }));
+
   const finder: Finder = {
     up: true,
     async look(q: FindQuery) {
@@ -266,10 +297,11 @@ export default function ChatFind(props: {
       }
       const order = new Map(rows().map((r, i) => [r.key, i]));
       const from = (was && order.get(was.key)) ?? reading(order);
-      const all = hits(), near = all.findLast((h) => {
+      const all = hits(), near = all.find((h) => h.key === there && h.part === 2) ?? all.findLast((h) => {
         const i = order.get(h.key)!;
         return i < from || (i === from && (was?.key !== h.key || h.part < was.part || (h.part === was.part && h.i <= was.i)));
       });
+      there = undefined;
       if (all.length) return go(near ?? all[0]);
       if (await older()) return go(hits().at(-1)!);
       if (query() !== re) return;
@@ -304,7 +336,8 @@ export default function ChatFind(props: {
     clearTimeout(timer);
     watch.disconnect();
     marks.clear();
+    for (const page of pages) page.classList.add("settled");
   });
 
-  return <FindBar tile={tile} label="Find in chat" finder={finder} asked={props.asked} close={props.close} />;
+  return <Show when={ask()}>{(a) => <FindBar tile={tile} label="Find in chat" finder={finder} asked={a().asked} words={a().words} close={props.close} />}</Show>;
 }

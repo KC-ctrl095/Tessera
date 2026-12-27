@@ -1,10 +1,10 @@
 // Follow the end until a reader's gesture leaves it. Scroll events alone are not intent:
 // engines send them after layout clamping, anchoring and programmatic moves, sometimes delayed
 // or coalesced. Only wheel, touch, scrollbar/selection drag or paging keys arm a reader scroll.
-// During a gesture (including its momentum), never move the scroller. A gesture that comes to within
-// `repin` of the end resumes following: the end as it was painted, or as it was when the reader last
-// pushed, because output can go on arriving faster than the scroll gets there. So does one that pushes
-// further than the page goes.
+// During a gesture (including its momentum), never move the scroller: only the browser may (`carried`).
+// A gesture that comes to within `repin` of the end resumes following: the end as it was painted, or as
+// it was when the reader last pushed, because output can go on arriving faster than the scroll gets
+// there. So does one that pushes further than the page goes.
 
 export interface FollowOptions {
   /** Within this distance of the end, a finished scroll gesture re-attaches (px). */
@@ -271,6 +271,19 @@ export class Follow {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.reader = false;
+  }
+
+  /**
+   * The browser moved the view along with what changed height over it (`overflow-anchor`), in the middle of the reader's
+   * scroll. It was no scroll of theirs, and the end is as far away as it was.
+   */
+  carried() {
+    const by = this.el.scrollTop - this.lastTop;
+    this.own = this.lastTop += by;
+    this.end += by;
+    this.gestureEnd += by;
+    this.aimed += by;
+    if (this.pushed.end) this.pushed.end += by;
   }
 
   /** Sets the state without moving anything. */

@@ -124,6 +124,46 @@ async fn bots_are_validated_and_unique() {
 }
 
 #[tokio::test]
+async fn whoever_may_message_a_bot_still_may_when_its_handle_changes() {
+    let h = harness(vec![], 100_000).await;
+    let lager = save(&h, bot("Lager", "stock", ToolPreset::Assistant, &[])).await;
+    let till = save(&h, bot("Till", "shop", ToolPreset::Assistant, &["lager"])).await;
+    let any = save(&h, bot("Any", "all", ToolPreset::Assistant, &["*"])).await;
+    let mut renamed = lager.clone();
+    renamed.handle = "stockroom".into();
+    save(&h, renamed).await;
+    let can = |id: &str| {
+        let bots = h.engine.store().bots().unwrap();
+        bots.into_iter().find(|b| b.id == id).unwrap().can_message
+    };
+    assert_eq!(
+        (can(&till.id), can(&any.id)),
+        (vec!["stockroom".into()], vec!["*".into()])
+    );
+    // The next one with the old name isn't the one it was allowed to message.
+    let next = save(&h, bot("Lager", "beer", ToolPreset::Assistant, &[])).await;
+    assert_eq!(next.handle, "lager");
+    assert_eq!(can(&till.id), ["stockroom"]);
+}
+
+#[tokio::test]
+async fn one_that_was_deleted_does_not_come_back_by_saving_it() {
+    let h = harness(vec![], 100_000).await;
+    let nova = save(&h, bot("Nova", "assistant", ToolPreset::Assistant, &[])).await;
+    let gone = Request::DeleteBot {
+        id: nova.id.clone(),
+    };
+    h.engine.handle(gone, None).await.unwrap();
+    // Its form is still open on another device.
+    let late = h.engine.handle(Request::SaveBot { bot: nova }, None).await;
+    let late = late.unwrap_err();
+    assert_eq!(late.code, ErrorCode::NotFound);
+    assert_eq!(late.message, "This bot was deleted.");
+    let left = h.engine.handle(Request::ListBots, None).await.unwrap();
+    assert_eq!(left, serde_json::json!([]));
+}
+
+#[tokio::test]
 async fn bot_chat_uses_persona_tools_and_authorship() {
     let h = harness(vec![Reply::Text("Hi, I'm Nova.".into())], 100_000).await;
     let nova = save(
@@ -635,7 +675,7 @@ async fn recall_during_indexing_shows_only_chats_the_bot_can_read() {
     assert_eq!(store.search("peaches", None, 10).unwrap().len(), 2);
     let db = rusqlite::Connection::open(h.dir.path().join("tessera.db")).unwrap();
     db.execute(
-        "WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n<16000)
+        "WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n<100000)
          INSERT INTO entries(session_id,seq,ts,kind,body,text)
          SELECT session_id,n+1,ts,kind,body,text FROM entries,nums WHERE session_id=?1 AND seq=1",
         [&other.id],

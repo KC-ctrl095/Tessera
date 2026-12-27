@@ -30,7 +30,7 @@ export function ActivityTab() {
       throw e;
     }
   });
-  onCleanup(onMachinesChanged(() => void refetch()));
+  onCleanup(onMachinesChanged(() => void refetch(), true));
   const [local] = createResource(async () => (isDesktopApp ? ((await nodeStatus().catch(() => null)) ?? null) : null));
 
   // Opened from a machine in Devices: that machine first.

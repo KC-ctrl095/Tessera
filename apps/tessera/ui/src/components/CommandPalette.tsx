@@ -248,14 +248,14 @@ export function CommandPalette() {
     runAlt: () => openBot(b.id, { beside: true }),
   });
   const placeCmd = (icon: IconName) => (p: Place, i: number): Cmd => ({ id: `${icon}:${i}:${p.text}`, label: around(p.text, needle()), icon, sub: p.home, run: p.open });
-  const goTo = (sessionId: string, seq?: number) => {
+  const goTo = (sessionId: string, seq?: number, find?: string) => {
     const go = (opts: OpenOpts) => {
       const pane = openSession(sessionId, opts);
-      if (pane && seq) setJumpTarget({ paneId: pane, sessionId, seq });
+      if (pane && seq) setJumpTarget({ paneId: pane, sessionId, seq, find });
     };
     return { run: () => go({ undo: true }), runAlt: () => go({ beside: true }) };
   };
-  const hitCmd = (h: SearchHit): Cmd => ({ id: `h:${h.session_id}`, label: hitTitle(h), icon: "search", sub: hitWhen(h), text: h.snippet, ...goTo(h.session_id, h.seq) });
+  const hitCmd = (h: SearchHit): Cmd => ({ id: `h:${h.session_id}`, label: hitTitle(h), icon: "search", sub: hitWhen(h), text: h.snippet, ...goTo(h.session_id, h.seq, h.output ? q().trim() : undefined) });
   const fileCmd = (h: FileHit): Cmd => {
     const { title: label, text } = fileLines(h, needle());
     return { id: `f:${h.file.id}`, label, icon: "file", file: h.file, sub: when(h.file.created_at), text, ...goTo(h.file.session_id!, h.seq) };

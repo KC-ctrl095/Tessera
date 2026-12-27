@@ -10,11 +10,109 @@ use super::theme::Theme;
 /// Render Markdown to lines no wider than `width` cells.
 pub fn render(md: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let mut r = Renderer::new(width.max(8), theme);
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    for ev in Parser::new_ext(md, opts) {
+    for ev in parser(md) {
         r.event(ev);
     }
     r.finish()
+}
+
+fn parser(md: &str) -> Parser<'_> {
+    #[cfg(test)]
+    tests::RENDERED.with(|n| n.set(n.get() + md.len()));
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    Parser::new_ext(md, opts)
+}
+
+/// As an answer stands in the transcript: two cells in.
+pub fn indented(mut l: Line<'static>) -> Line<'static> {
+    if !l.spans.is_empty() {
+        l.spans.insert(0, Span::raw("  "));
+    }
+    l
+}
+
+/// A text that grows at its end, rendered (and `indented`) as it comes: what
+/// can't change any more stays, instead of all of it being rendered again.
+///
+/// Markdown is read line by line, and the next block closes the one before.
+/// So only the last block can still change (a list goes on after a blank
+/// line), and each round starts again where that one starts.
+#[derive(Default)]
+pub struct Growing {
+    /// As the renderer left them, blank ones at the end too.
+    out: Vec<Line<'static>>,
+    /// Without those: what is shown.
+    shown: usize,
+    /// How much of the text this is, and at which width and in which colours.
+    upto: usize,
+    look: (usize, u64),
+    /// The start of the last block, in the text and in `out`, and whether
+    /// a blank line goes above it.
+    last: (usize, usize, bool),
+    /// A link's address may stand further down (`[name]: address`) and
+    /// changes what is above it: such a text is rendered whole.
+    addresses: bool,
+}
+
+impl Growing {
+    pub fn lines(&self) -> &[Line<'static>] {
+        &self.out[..self.shown]
+    }
+
+    /// `md` is the text of the time before and what came since, up to the end
+    /// of a line.
+    pub fn go_on(&mut self, md: &str, width: usize, theme: &Theme) {
+        let look = (width, theme.cache_key());
+        if self.look != look || md.len() < self.upto {
+            *self = Self {
+                look,
+                ..Self::default()
+            };
+        } else if md.len() == self.upto {
+            return;
+        }
+        self.upto = md.len();
+        let mut events = parser(&md[self.last.0..]);
+        if self.addresses || events.reference_definitions().iter().next().is_some() {
+            self.addresses = true;
+            if self.last.0 > 0 {
+                self.last = Default::default();
+                events = parser(md);
+            }
+        }
+        let (from, above, blank) = self.last;
+        let mut r = Renderer::new(width.max(8), theme);
+        r.out = std::mem::take(&mut self.out);
+        r.out.truncate(above);
+        r.pending_blank = blank;
+        let mut depth = 0;
+        for (ev, at) in events.into_offset_iter() {
+            if depth == 0 {
+                let line = md[..from + at.start]
+                    .rfind(['\n', '\r'])
+                    .map_or(0, |n| n + 1);
+                self.last = (line, r.out.len(), r.pending_blank);
+            }
+            match &ev {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth -= 1,
+                _ => {}
+            }
+            r.event(ev);
+        }
+        r.close();
+        self.out = r.out;
+        self.shown = shown(&self.out);
+        for l in &mut self.out[above..] {
+            *l = indented(std::mem::take(l));
+        }
+    }
+}
+
+/// How many lines are left without the blank ones at the end.
+fn shown(lines: &[Line<'_>]) -> usize {
+    let blank = |l: &Line<'_>| l.spans.iter().all(|s| s.content.trim().is_empty());
+    lines.iter().rposition(|l| !blank(l)).map_or(0, |n| n + 1)
 }
 
 enum Container {
@@ -574,7 +672,7 @@ impl<'t> Renderer<'t> {
         }
     }
 
-    fn finish(mut self) -> Vec<Line<'static>> {
+    fn close(&mut self) {
         if let Some((lang, body)) = self.code.take() {
             // Unterminated fence (e.g. still streaming).
             self.code_block(&lang, &body);
@@ -583,28 +681,146 @@ impl<'t> Renderer<'t> {
             self.render_table(t);
         }
         self.flush_inline();
-        while self
-            .out
-            .last()
-            .is_some_and(|l| l.spans.iter().all(|s| s.content.trim().is_empty()))
-        {
-            self.out.pop();
-        }
+    }
+
+    fn finish(mut self) -> Vec<Line<'static>> {
+        self.close();
+        self.out.truncate(shown(&self.out));
         self.out
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::tui::text::{line_text, line_width};
     use crate::tui::theme::{Depth, ThemePref};
+
+    thread_local! {
+        /// Bytes of Markdown rendered on this thread.
+        pub(crate) static RENDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     fn plain(md: &str, width: usize) -> Vec<String> {
         render(md, width, &Theme::test())
             .iter()
             .map(line_text)
             .collect()
+    }
+
+    /// Whatever stands in an answer and wherever it stops for a moment: what
+    /// was rendered as it came is what the whole text gives.
+    #[test]
+    fn a_growing_text_looks_like_the_whole_one() {
+        const BLOCKS: [&str; 49] = [
+            // A line may also end with "\r" alone, or with both.
+            "one\r\rtwo",
+            "- one\r- two\r\r```\rx\r\r```\rlast",
+            "one\r\n\r\n  two\r\n- three",
+            "Plain words, `code`, **bold** and a [link](https://example.org).",
+            "A longer paragraph that has to be wrapped at most of the widths, with ünï ✓ 漢字 in it.",
+            "# Heading",
+            "## Two\ntext right below",
+            "text\n===",
+            "text\n---",
+            "- one\n- two\n- three",
+            "- one\n\n- two",
+            "- a\n\n  b\n\n      c",
+            "- a\n  - b\n    - c\n\n      d",
+            "* star\n+ plus",
+            "1. first\n2. second",
+            "1. a\n\n1. b",
+            "10. ten\n11. eleven",
+            "- [ ] open\n- [x] done",
+            "- ```\n  x\n\n  y\n  ```",
+            "- a\n\n\n\nb",
+            "   - three\n   - four",
+            "  - two\n     - five",
+            "- a\nlazy",
+            "-",
+            "#",
+            "1.",
+            "```rust\nfn a() {}\n\nfn b() {}\n```",
+            "````md\n```\ninner\n\n```\n````",
+            "~~~\ntext\n\n~~~",
+            "```\nnever closed\n\n- not a list",
+            "    indented code\n\n    more of it",
+            "\ttab",
+            "> quote\n> more",
+            "> quote\nlazy",
+            "> - a\n>\n> - b",
+            "> ```\n> x\n\ny",
+            "| a | b |\n|---|--:|\n| 1 | 22 |\n| 333 | |",
+            "a | b\n--|--",
+            "---",
+            "***\ntext",
+            "<div>\nhtml\n</div>",
+            "<!-- a\n\nb -->",
+            "<pre>\nx\n\ny\n</pre>",
+            "<b>x</b> inline &amp; more  \nbreak",
+            "![picture](x.png)",
+            "see [name] and [other][name]",
+            "[name]: https://example.org/a",
+            "- [name]: https://example.org/b",
+            "\\\n\\",
+        ];
+        const BETWEEN: [&str; 4] = ["\n\n", "\n\n", "\n", "\n\n\n"];
+        let themes = [
+            Theme::test(),
+            Theme::new(Depth::None, ThemePref::Dark, None),
+        ];
+        let mut seed = 7u64;
+        let mut pick = |n: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        for round in 0..3000 {
+            // Addresses change what is above them; most answers have none.
+            let kinds = if round % 4 == 0 { 49 } else { 45 };
+            let mut md = String::new();
+            for _ in 0..1 + pick(9) {
+                md += BLOCKS[pick(kinds)];
+                md += BETWEEN[pick(4)];
+            }
+            let (width, theme) = (10 + pick(70), &themes[pick(2)]);
+            let mut text = Growing::default();
+            for (end, _) in md.match_indices('\n') {
+                if pick(3) == 0 {
+                    continue;
+                }
+                let so_far = &md[..end + 1];
+                text.go_on(so_far, width, theme);
+                let whole: Vec<_> = render(so_far, width, theme)
+                    .into_iter()
+                    .map(indented)
+                    .collect();
+                assert_eq!(text.lines(), whole, "width {width}: {so_far:?}");
+            }
+        }
+    }
+
+    /// A fence that comes in pieces takes the last paragraph back; another
+    /// width or other colours are another picture.
+    #[test]
+    fn a_growing_text_starts_over_when_it_has_to() {
+        let (theme, other) = (
+            Theme::test(),
+            Theme::new(Depth::None, ThemePref::Dark, None),
+        );
+        let mut text = Growing::default();
+        for (md, width, theme) in [
+            ("- a\n\n- b\n\nwords `c`\n\n", 30, &theme),
+            ("- a\n\n- b\n\n", 30, &theme),
+            ("- a\n\n- b\n\n- c\n\n", 30, &theme),
+            ("- a\n\n- b\n\n- c\n\n", 12, &theme),
+            ("- a\n\n- b\n\n- c\n\n`d`\n\n", 12, &other),
+        ] {
+            text.go_on(md, width, theme);
+            let whole = render(md, width, theme).into_iter().map(indented);
+            assert_eq!(text.lines(), whole.collect::<Vec<_>>(), "{md:?}");
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod banner;
 mod chatgpt;
 mod claude;
 mod data_lock;
+mod ending;
 mod guard;
 #[cfg(target_os = "linux")]
 mod init;
@@ -52,7 +53,7 @@ use crate::backend::{Backend, BackendChoice};
 struct Cli {
     /// Start the interactive UI with this prompt.
     prompt: Option<String>,
-    /// Use an in-process engine even when a server is configured or running.
+    /// Use this computer's data even when another server is saved here.
     #[arg(long, global = true)]
     local: bool,
     /// Data/config directory (default: XDG locations). Also `TESSERA_HOME`.
@@ -681,8 +682,7 @@ fn main() -> Result<()> {
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     builder.worker_threads(if interactive { 2 } else { cores.clamp(2, 4) });
     let rt = builder.enable_all().build()?;
-    let code = output::exit_code(rt.block_on(async_main(cli)))?;
-    rt.shutdown_timeout(std::time::Duration::from_millis(300));
+    let code = output::exit_code(ending::run(rt, async_main(cli)))?;
     if let Some(program) = again::leaving() {
         again::in_place(program);
         std::process::exit(1);
@@ -1576,7 +1576,11 @@ async fn async_main(cli: Cli) -> Result<i32> {
 /// The running server's own account of its memory (it can't be read from
 /// outside: the server keeps other processes out of its memory maps).
 async fn doctor_memory(paths: &Paths) -> Result<(String, Vec<String>)> {
-    if backend::load_client_file(paths).is_none() && backend::local_daemon(paths).await.is_none() {
+    let backend = if backend::load_client_file(paths).is_some() {
+        Backend::open(paths, BackendChoice { force_local: false }).await?
+    } else if let Some(server) = Backend::open_local(paths).await? {
+        server
+    } else {
         bail!(
             "no server is running here (`tessera serve`{})",
             if service::available() {
@@ -1585,8 +1589,7 @@ async fn doctor_memory(paths: &Paths) -> Result<(String, Vec<String>)> {
                 ""
             }
         );
-    }
-    let backend = Backend::open(paths, BackendChoice { force_local: false }).await?;
+    };
     let report: tessera_core::engine::MemoryReport =
         backend.call_as(Request::MemoryReport).await.map_err(|e| {
             if e.message.contains("unknown variant") {
@@ -1620,10 +1623,7 @@ async fn serve(
         Some((file, sure)) => (Some(file), sure),
         None => (None, false),
     };
-    let other = std::fs::read_to_string(backend::lock_file(&paths))
-        .ok()
-        .and_then(|s| serde_json::from_str::<backend::ServerLock>(&s).ok())
-        .filter(|l| l.pid != std::process::id() && process_alive(l.pid));
+    let other = backend::noted_server(&paths);
     if data_lock.is_none() || (!alone && other.is_some()) {
         trial::stopped();
         let msg = format!(
@@ -1793,16 +1793,8 @@ const ALREADY_RUNNING: i32 = 69;
 /// The second value: the lock counts, so no other server is there.
 async fn hold_data_lock(paths: &Paths) -> Result<Option<(std::fs::File, bool)>> {
     let path = paths.data_dir.join("server.lock");
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).truncate(false).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let file = opts
-        .open(&path)
-        .with_context(|| format!("opening {}", path.display()))?;
+    let file =
+        data_lock::open(&paths.data_dir).with_context(|| format!("opening {}", path.display()))?;
     for _ in 0..40 {
         match data_lock::lock_now(&file)
             .with_context(|| format!("couldn't lock {}; refusing to start", path.display()))?

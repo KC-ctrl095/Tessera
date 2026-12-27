@@ -25,6 +25,8 @@ pub struct Budget {
     pub event_ring: usize,
     /// Parsed chat histories kept in memory (bytes; 0 = none).
     pub history_cache: usize,
+    /// The same, as long as models read them for one step after another.
+    pub context_cache: usize,
     /// File versions kept for edit checks (bytes).
     pub file_cache: usize,
     /// Finished background commands kept for the `job` tool.
@@ -51,14 +53,20 @@ impl Budget {
         };
         let small = r < SMALL_RAM;
         let tiny = r < GIB;
+        let history_cache = if tiny {
+            0
+        } else {
+            (r / 512).min(24 * MIB) as usize
+        };
         Self {
             ram: Some(r),
             small,
             event_ring: if small { 1024 } else { 2048 },
-            history_cache: if tiny {
-                0
+            history_cache,
+            context_cache: if small {
+                history_cache
             } else {
-                (r / 512).min(24 * MIB) as usize
+                (r / 64).min(256 * MIB) as usize
             },
             file_cache: (r / 128).clamp(8 * MIB, 64 * MIB) as usize,
             kept_jobs: if small { 8 } else { 24 },
@@ -312,6 +320,7 @@ mod tests {
             (15, 4, 4, 8192)
         );
         assert_eq!((b.file_cache, b.history_cache), (64 << 20, 24 << 20));
+        assert_eq!(b.context_cache, 240 << 20);
         assert_eq!((b.kept_jobs, b.wal_limit), (24, 16 << 20));
         // Unknown: the same as a very big one (64 GiB).
         let unknown = Budget::for_ram(None);
@@ -319,6 +328,7 @@ mod tests {
         let big = Budget::for_ram(Some(64 * GIB));
         assert_eq!(unknown.with_ram(big.ram), big);
         assert_eq!(big.max_tabs, 16);
+        assert_eq!(big.context_cache, 256 << 20);
     }
 
     #[test]
@@ -345,11 +355,13 @@ mod tests {
             (2, 2, 2)
         );
         assert_eq!(mid.history_cache, 3_000 * 1024);
+        assert_eq!(mid.context_cache, mid.history_cache);
         // A "2 GB" board reports about 1.8 GiB: web views stay on.
         let two = Budget::for_ram(Some(1850 * MIB));
         assert!(!two.small && two.web_views);
         assert_eq!(two.max_tabs, 2);
         assert_eq!(two.lsp_memory_mb, 925);
+        assert_eq!(two.context_cache, 1850 << 14);
     }
 
     #[test]

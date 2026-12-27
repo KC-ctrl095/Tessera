@@ -271,7 +271,7 @@ impl Inner {
         self: &Arc<Self>,
         rt: &Arc<Rt>,
         model: &ModelRef,
-        entries: &[Entry],
+        entries: &Arc<Vec<Entry>>,
         internal: &SessionInternal,
         ledger: Option<&TaskLedger>,
         estimate: u64,
@@ -382,25 +382,23 @@ impl Inner {
                             // asks no other model for anything.
                             self.start_review(rt);
                         }
-                        if upto >= cut {
-                            return self.commit(
-                                rt, model, entries, internal, ledger, core, upto, estimate, fixed,
-                                budget, here,
+                        let full = self.with_words(&job.sid, &core, upto, entries);
+                        let small = || {
+                            let after = after_tokens(
+                                entries, internal, ledger, &full, upto, cal, &pictures,
                             );
-                        }
-                        let full = format!("{core}{}", context::appendix(entries, 0, upto));
-                        let after =
-                            after_tokens(entries, internal, ledger, &full, upto, cal, &pictures);
-                        // Nobody waits for a second one where only the new
-                        // message came since.
-                        let enough = if idle {
-                            budget.trigger * 4 / 5
-                        } else {
-                            budget.trigger * 3 / 5
+                            // Nobody waits for a second one where only the new
+                            // message came since.
+                            let enough = if idle {
+                                budget.trigger * 4 / 5
+                            } else {
+                                budget.trigger * 3 / 5
+                            };
+                            fixed + after <= enough
                         };
-                        if fixed + after <= enough {
+                        if upto >= cut || small() {
                             return self.commit(
-                                rt, model, entries, internal, ledger, core, upto, estimate, fixed,
+                                rt, model, entries, internal, ledger, full, upto, estimate, fixed,
                                 budget, here,
                             );
                         }
@@ -466,8 +464,9 @@ impl Inner {
         if cancel.is_cancelled() {
             return Err(anyhow!("cancelled"));
         }
+        let summary = self.with_words(&job.sid, &core, cut, entries);
         let done = self.commit(
-            rt, model, entries, internal, ledger, core, cut, estimate, fixed, budget, here,
+            rt, model, entries, internal, ledger, summary, cut, estimate, fixed, budget, here,
         )?;
         if done && let Some(why) = failed {
             tracing::warn!("the summariser failed ({why}); used a structured fallback checkpoint");
@@ -708,7 +707,7 @@ impl Inner {
         {
             let cal = internal.calibration(&model);
             let pictures = self.picture_tokens(&model, &internal);
-            let full = format!("{core}{}", context::appendix(&entries, 0, upto));
+            let full = self.with_words(&id, core, upto, &entries);
             let after = after_tokens(
                 &entries,
                 &internal,
@@ -765,11 +764,8 @@ impl Inner {
             job.cut
         );
         // Only what the summariser reads: the session itself isn't held.
-        let region: Vec<Entry> = entries
-            .iter()
-            .filter(|e| e.seq >= job.from && e.seq < job.cut)
-            .cloned()
-            .collect();
+        let read = |e: &&Entry| e.seq >= job.from && e.seq < job.cut;
+        let region: Arc<Vec<Entry>> = Arc::new(entries.iter().filter(read).cloned().collect());
         let me = self.clone();
         let waiting = idle.map(|_| rt.clone());
         let checkpoint = async move {
@@ -888,7 +884,7 @@ impl Inner {
     async fn summarize(
         &self,
         job: &SummaryJob,
-        entries: &[Entry],
+        entries: &Arc<Vec<Entry>>,
         cancel: &CancellationToken,
         in_place: Option<&Rt>,
     ) -> Result<(String, Option<String>), SummaryError> {
@@ -1069,7 +1065,7 @@ impl Inner {
         &self,
         rt: &Rt,
         job: &SummaryJob,
-        entries: &[Entry],
+        entries: &Arc<Vec<Entry>>,
         cancel: &CancellationToken,
     ) -> Option<Result<String, SummaryError>> {
         let (model, req) = {
@@ -1160,6 +1156,28 @@ impl Inner {
         }
     }
 
+    /// A checkpoint of everything before `cut`: `core` and what is repeated
+    /// word for word. `entries` begin where the last one does, so what that one
+    /// folded is read again.
+    fn with_words(&self, id: &str, core: &str, cut: u64, entries: &[Entry]) -> String {
+        // (What can't be read must not keep a chat from going on.)
+        let add = |all: &mut context::Appendix, e: Result<&Entry>| {
+            if let Ok(e) = e {
+                all.add(e);
+            }
+            Ok(())
+        };
+        let said = self.store.gather(id, ["user", "assistant"], cut, add);
+        let said = said.unwrap_or_else(|e| {
+            tracing::warn!("session {id}: a checkpoint without what earlier ones folded: {e:#}");
+            let mut said = context::Appendix::default();
+            let before = entries.iter().filter(|e| e.seq < cut);
+            before.for_each(|e| said.add(e));
+            said
+        });
+        format!("{}{}", core.trim(), said.text())
+    }
+
     /// Append the checkpoint: the history before `cut` is folded into it.
     #[allow(clippy::too_many_arguments)]
     fn commit(
@@ -1169,7 +1187,7 @@ impl Inner {
         entries: &[Entry],
         internal: &SessionInternal,
         ledger: Option<&TaskLedger>,
-        core: String,
+        summary: String,
         cut: u64,
         estimate: u64,
         fixed: u64,
@@ -1177,7 +1195,6 @@ impl Inner {
         here: &CancellationToken,
     ) -> Result<bool> {
         let cal = internal.calibration(model);
-        let summary = format!("{}{}", core.trim(), context::appendix(entries, 0, cut));
         let mut view_state = internal.clone();
         let mut after_view_tokens = after_tokens(
             entries,
@@ -1245,6 +1262,7 @@ impl Inner {
             }
             st.internal.pruned_until = st.internal.pruned_until.max(cut);
             st.internal.system_prompt = None; // pick up new memory/skills at the boundary
+            st.prompt_before = None; // also when it was due anyway: its notes are folded away
             st.internal.bot_prompts.clear();
             st.info.context.compactions += 1;
             history_edited(&mut st);
@@ -1378,8 +1396,8 @@ fn after_tokens(
             tokens_after: 0,
         },
     });
-    let v = context::build_view(
-        &tmp,
+    let v = context::view_of(
+        &Arc::new(tmp),
         &SessionInternal {
             pruned_until: internal.pruned_until.max(cut),
             ..internal.clone()
@@ -1536,6 +1554,86 @@ mod tests {
         println!(
             "Learned {first} and {second} for two models; shrank first to 32000; rewind cleared second"
         );
+    }
+
+    /// What the user wrote and the files that were changed stand in every
+    /// checkpoint, also in one after the server was started again: what a model
+    /// is asked with begins at the last one then.
+    #[tokio::test]
+    async fn words_and_files_stay_through_checkpoints_and_restarts() {
+        fn said(me: &Inner, rt: &Rt, text: &str) -> u64 {
+            let content = vec![ContentPart::text(text)];
+            let author = None;
+            me.append(rt, EntryBody::User { content, author })
+                .unwrap()
+                .seq
+        }
+        fn wrote(me: &Inner, rt: &Rt, path: &str) {
+            let call = AssistantPart::ToolCall {
+                id: path.into(),
+                name: "write".into(),
+                arguments: json!({ "path": path, "content": "x" }),
+            };
+            let body = EntryBody::Assistant {
+                content: vec![call],
+                model: rt.st.lock().info.model.clone(),
+                usage: Usage::default(),
+                stop: StopReason::ToolUse,
+                error: None,
+                author: None,
+            };
+            me.append(rt, body).unwrap();
+        }
+        fn fold(me: &Inner, rt: &Rt, cut: u64) -> String {
+            let (id, model, internal) = {
+                let st = rt.st.lock();
+                (
+                    st.info.id.clone(),
+                    st.info.model.clone(),
+                    st.internal.clone(),
+                )
+            };
+            let budget = me.compact_budget(rt, &model, &me.providers.model_info(&model).unwrap());
+            let entries = me.store.context_history(&id).unwrap();
+            let core = me.with_words(&id, "## Goal\nOn it goes.", cut, &entries);
+            let stop = CancellationToken::new();
+            me.commit(
+                rt, &model, &entries, &internal, None, core, cut, 9_000, 1_000, budget, &stop,
+            )
+            .unwrap();
+            let entries = me.store.context_history(&id).unwrap();
+            context::last_compaction(&entries).unwrap().1.to_string()
+        }
+        let (engine, home, rt) = test_support::engine().await;
+        let id = rt.st.lock().info.id.clone();
+        let me = &engine.0;
+        said(me, &rt, "Never touch the garden plan");
+        wrote(me, &rt, "first.md");
+        let cut = said(me, &rt, "Now the second list");
+        let first = fold(me, &rt, cut);
+        assert!(first.contains("garden plan") && first.contains("first.md"));
+        assert!(!first.contains("second list"));
+        for (words, file) in [("A third one", "second.md"), ("The fourth", "third.md")] {
+            wrote(me, &rt, file);
+            let cut = said(me, &rt, words);
+            let then = fold(me, &rt, cut);
+            for kept in ["garden plan", "second list", "first.md", file] {
+                assert_eq!(then.matches(kept).count(), 1, "{kept}: {then}");
+            }
+            assert!(!then.contains(words));
+        }
+        drop((rt, engine));
+        let engine = Engine::open(Paths::at(home.path()), EngineOptions { scheduler: false })
+            .await
+            .unwrap();
+        let me = &engine.0;
+        let rt = me.rt(&id).unwrap();
+        let cut = said(me, &rt, "The last one");
+        let then = fold(me, &rt, cut);
+        let all = ["garden plan", "second list", "A third one", "The fourth"];
+        for kept in all.iter().chain(&["first.md", "second.md", "third.md"]) {
+            assert_eq!(then.matches(kept).count(), 1, "{kept}: {then}");
+        }
     }
 
     #[test]

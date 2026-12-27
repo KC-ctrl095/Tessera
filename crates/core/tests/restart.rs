@@ -587,6 +587,28 @@ async fn waits_since(engine: &Engine, id: &str) -> u64 {
     since.unwrap()
 }
 
+/// How long the results say that the person was waited for (ms).
+fn waited(snap: &SessionSnapshot) -> u64 {
+    let details = snap.entries.iter().filter_map(|e| match &e.body {
+        EntryBody::ToolResult { details, .. } => details.as_ref(),
+        _ => None,
+    });
+    details.filter_map(|d| d["waited_ms"].as_u64()).sum()
+}
+
+/// The running turn's clock, as the apps were told of it last.
+fn clock(events: &mut tokio::sync::broadcast::Receiver<Event>) -> SessionInfo {
+    let mut last = None;
+    while let Ok(event) = events.try_recv() {
+        if let Event::SessionUpdated { session } = event
+            && session.waited_ms > 0
+        {
+            last = Some(session);
+        }
+    }
+    last.expect("it waited")
+}
+
 async fn allow(engine: &Engine, id: &str, request: &str) {
     engine
         .handle(
@@ -613,6 +635,7 @@ async fn an_approval_waits_on_under_the_same_card_and_its_answer_counts_once() {
     h.send(&s.id, "Send it").await;
     let card = open_approval(&h.engine, &s.id).await;
     let asked = waits_since(&h.engine, &s.id).await;
+    let since = h.info(&s.id).await.now.since.unwrap();
     assert!(
         wind(&h.engine, 60).await.running.is_empty(),
         "waiting for the user is no work"
@@ -621,9 +644,10 @@ async fn an_approval_waits_on_under_the_same_card_and_its_answer_counts_once() {
     let after = killed(&h, |dir| {
         let long_ago =
             "UPDATE session_state SET internal = json_set(internal, '$.asks[0].asked_at',
-             json_extract(internal, '$.asks[0].asked_at') - 3000000)";
+             json_extract(internal, '$.asks[0].asked_at') - 3000000);
+             UPDATE entries SET ts = ts - 3000000;";
         let db = rusqlite::Connection::open(Paths::at(dir).db_file()).unwrap();
-        db.execute(long_ago, []).unwrap();
+        db.execute_batch(long_ago).unwrap();
     })
     .await;
     let mut events = after.engine.subscribe();
@@ -643,6 +667,13 @@ async fn an_approval_waits_on_under_the_same_card_and_its_answer_counts_once() {
     let snap = says(&after.engine, &s.id, "Sent.").await;
     assert_eq!(lines(&h, "sent.txt"), 1);
     assert!(snap.approvals.is_empty());
+    // All that time was the person's: the turn's clock stood still, and the
+    // result says for how long.
+    let person = 3_000_000..3_060_000;
+    assert!(person.contains(&waited(&snap)), "{}", waited(&snap));
+    let info = clock(&mut events);
+    assert!(person.contains(&info.waited_ms), "{}", info.waited_ms);
+    assert_eq!(info.now.since, Some(since + info.waited_ms), "one clock");
 }
 
 /// What a chat asks, in the list of notifications.
@@ -803,18 +834,22 @@ async fn a_question_stays_on_its_card_over_a_restart() {
     until("the question", async || open(&h.engine).await.len() == 1).await;
     let before = open(&h.engine).await;
     let asked = waits_since(&h.engine, &s.id).await;
+    let first = std::time::Instant::now();
     let mut after = killed(&h, |_| {}).await;
     // However often: a chat that waits doesn't bring the server down.
     // (Every other time before it has asked again.)
+    let mut open_for = 0;
     for n in 0..5 {
         tokio::time::sleep(Duration::from_millis(400 * (n % 2))).await;
         if n % 2 == 1 {
             assert_eq!(waits_since(&after.engine, &s.id).await, asked);
         }
+        open_for = first.elapsed().as_millis() as u64;
         after = gone(&after.engine, after._dir.path(), |_| {}).await;
     }
     h.mock.push(text("Blue it is."));
     assert_eq!(open(&after.engine).await, before);
+    let mut events = after.engine.subscribe();
     // At once, maybe before the chat has asked again.
     after
         .engine
@@ -832,6 +867,11 @@ async fn a_question_stays_on_its_card_over_a_restart() {
     let out = &tool_results(&snap.entries)[0];
     assert!(out.2.contains("Blue") && !out.1, "{out:?}");
     assert!(open(&after.engine).await.is_empty());
+    // Waiting is no work, over however many starts, and it is counted once.
+    let open = open_for..=first.elapsed().as_millis() as u64 + 1_000;
+    for waited in [waited(&snap), clock(&mut events).waited_ms] {
+        assert!(open.contains(&waited), "{waited} of {open:?}");
+    }
 }
 
 /// The server may end between the two: the answer is written down first, only
@@ -1169,6 +1209,13 @@ async fn a_bot_nobody_waits_for_any_more_answers_once_after_a_restart() {
     assert_eq!(lines(&h, "forge.txt"), 1);
 }
 
+/// The chat's state was changed by hand here: a start has to look at it, as
+/// after an older version.
+fn nobody_knows_of(db: &rusqlite::Connection, chat: &str) {
+    let changed = db.execute("UPDATE sessions SET awake = NULL WHERE id = ?1", [chat]);
+    assert_eq!(changed.unwrap(), 1);
+}
+
 /// The bots whose turn for a chat is over, as far as the disk knows.
 const ANSWERED: &str = "SELECT count(*) FROM session_state t JOIN sessions s ON s.id = t.id
     WHERE json_extract(t.internal, '$.asked_by.done') AND json_extract(s.info, '$.status') = 'idle'";
@@ -1285,6 +1332,7 @@ async fn a_branch_of_a_bots_chat_doesnt_answer_for_it_after_a_restart() {
                 let set = "UPDATE session_state SET internal = json_set(internal, '$.asked_by', json(?1)) WHERE id = ?2";
                 let changed = db.execute(set, [copied.to_string(), branch.id.clone()]);
                 assert_eq!(changed.unwrap(), 1);
+                nobody_knows_of(&db, &branch.id);
             }
         })
         .await;
@@ -1368,6 +1416,9 @@ async fn a_report_that_was_done_but_not_delivered_is_delivered_once() {
                 )
                 .unwrap();
             assert_eq!(changed, 1);
+            let helper = "SELECT id FROM session_state WHERE internal LIKE '%report_due%'";
+            let helper: String = db.query_row(helper, [], |r| r.get(0)).unwrap();
+            nobody_knows_of(&db, &helper);
             if !arrived {
                 let from: u64 = db
                     .query_row(

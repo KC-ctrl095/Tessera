@@ -2,6 +2,7 @@
 // strokes (see `.icon` in base.css) so every size renders the same weight.
 import type { JSX } from "solid-js";
 import { createEffect, createMemo, onCleanup, splitProps } from "solid-js";
+import { drawn, withNextPicture } from "../lib/sharedClock";
 import { reducedMotion } from "../lib/util";
 
 const P = (d: string) => `<path d="${d}"/>`;
@@ -213,9 +214,10 @@ function move(el: HTMLElement, on: boolean) {
   if (!moving.size) clearInterval(clock), clock = undefined;
   else clock ??= setInterval(() => {
     beat = (beat + 1) % LIT.length;
-    moving.forEach(light);
+    lightAll();
   }, 200);
 }
+const lightAll = withNextPicture(() => { drawn(); moving.forEach(light); });
 let onScreen: IntersectionObserver | undefined;
 /** `el` moves with them while it is `at` work. */
 export function working(el: HTMLElement, at: () => boolean) {

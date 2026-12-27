@@ -68,7 +68,8 @@ run(async () => {
     // The part that draws a turn at work is still on its way when the first one begins.
     const late = [];
     p.on("Fetch.requestPaused", (e) => late.push(e.request.url));
-    await p.send("Fetch.enable", { patterns: [{ urlPattern: "*/chat/LiveNotes.tsx*" }] });
+    // (On the built page it shares a file with the list of tasks.)
+    await p.send("Fetch.enable", { patterns: ["*/chat/LiveNotes.tsx*", "*/TaskLedger-*"].map((urlPattern) => ({ urlPattern })) });
     await signIn(p, `Stuck ${label}`);
     await p.theme("dark");
     await open(p);

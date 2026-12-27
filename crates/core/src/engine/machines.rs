@@ -401,16 +401,18 @@ impl Inner {
         if std::mem::replace(&mut *self.machines.prompted.lock(), told.clone()) != told {
             self.invalidate_prompts();
         }
-        let _ = self.events.send(Event::MachinesChanged);
+        let _ = self.events.send(Event::MachinesChanged { activity: false });
     }
 
-    /// A machine got busy or added a line to its activity list. Clients draw
-    /// it; nothing agents are told changed, so prompts and Claude Code's
-    /// conversations stay as they are. (Renewing them here made each machine
-    /// command, from any chat, restart every Claude Code chat's process and
-    /// hold a message sent to one that waited on its background work.)
+    /// A machine got busy or added a line to its activity list. Clients that
+    /// show it draw it (the others fetch nothing: this comes twice with every
+    /// action, and the list is long); nothing agents are told changed, so
+    /// prompts and Claude Code's conversations stay as they are. (Renewing
+    /// them here made each machine command, from any chat, restart every
+    /// Claude Code chat's process and hold a message sent to one that waited
+    /// on its background work.)
     fn emit_machine_activity(&self) {
-        let _ = self.events.send(Event::MachinesChanged);
+        let _ = self.events.send(Event::MachinesChanged { activity: true });
     }
 
     fn save_machines(&self) {
@@ -1395,6 +1397,7 @@ impl Inner {
                 env: Default::default(),
                 stops: None,
                 files_only: false,
+                live: false,
             },
             reason: crate::util::truncate(reason, 500),
         });
@@ -1622,6 +1625,7 @@ impl Inner {
                 env: call.env,
                 stops: turn.or(call.stops),
                 files_only: level == MachineAccess::ReadOnly,
+                live: protect && matches!(action, NodeAction::Run { .. }),
             },
         };
         if call.cancel.is_cancelled() {
@@ -1715,35 +1719,7 @@ impl Inner {
                     // stored value. Rebuild from server-redacted progress,
                     // which was sanitized before its bounded buffer advanced.
                     let body = format!("{}{}", streams["stdout"].1, streams["stderr"].1);
-                    // Without an exit code, say why it ended. The status is
-                    // put in fixed words; the node's own closing line (it
-                    // adds it after a line break, so no command output is
-                    // in it) is the only text taken from its buffer.
-                    let mut status = result.exit_code.map_or_else(
-                        || {
-                            let end = result
-                                .output
-                                .lines()
-                                .rev()
-                                .take(3)
-                                .find(|l| l.starts_with("[stopped"));
-                            match end {
-                                Some(l) if l.starts_with("[stopped: the time limit") => {
-                                    "[stopped: the time limit ran out]".to_string()
-                                }
-                                Some(_) => "[stopped]".into(),
-                                None => "Command ended.".into(),
-                            }
-                        },
-                        |c| format!("[exit {c}]"),
-                    );
-                    if let Some(why) = result.output.lines().next_back().filter(|l| {
-                        l.starts_with("Stopped on this machine: ")
-                            && l.len() <= 200
-                            && !l.chars().any(char::is_control)
-                    }) {
-                        status = format!("{status}\n{why}");
-                    }
+                    let status = ended(&result);
                     result.output = format!("{}\n{status}", body.trim_end());
                 }
             }
@@ -1766,9 +1742,94 @@ impl Inner {
     }
 }
 
+/// How a command on a machine ended, from the last lines of its answer (all
+/// there is of it when it knew `NodeCall.live`). Without an exit code, say
+/// why it ended. The status is put in fixed words; the node's own closing
+/// line (it adds it after a line break, so no command output is in it) is
+/// the only text taken from its answer.
+fn ended(result: &NodeResult) -> String {
+    let mut status = result.exit_code.map_or_else(
+        || {
+            let end = result
+                .output
+                .lines()
+                .rev()
+                .take(3)
+                .find(|l| l.starts_with("[stopped"));
+            match end {
+                Some(l) if l.starts_with("[stopped: the time limit") => {
+                    "[stopped: the time limit ran out]".to_string()
+                }
+                Some(_) => "[stopped]".into(),
+                None => "Command ended.".into(),
+            }
+        },
+        |c| format!("[exit {c}]"),
+    );
+    if let Some(why) = result.output.lines().next_back().filter(|l| {
+        l.starts_with("Stopped on this machine: ")
+            && l.len() <= 200
+            && !l.chars().any(char::is_control)
+    }) {
+        status = format!("{status}\n{why}");
+    }
+    status
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A machine that answers with a command's last lines only
+    /// (`NodeCall.live`) ends it in the same words as one that repeats all
+    /// of its output.
+    #[test]
+    fn a_short_answer_ends_a_command_like_the_whole_one() {
+        let long = "x".repeat(3000);
+        let ends = [
+            "",
+            "\n",
+            "\r\n",
+            "made it",
+            "[stopped",
+            "[stopped: the time limit (5 s) ran out · 5.0s]",
+            "[stopped · 0.2s]",
+            "[exit 1 · 0.1s]",
+            "Stopped on this machine: paused.",
+            "Stopped on this machine: \u{7}",
+            "é[stopped",
+            long.as_str(),
+        ];
+        let stop = format!("Stopped on this machine: {}", "y".repeat(180));
+        let ends: Vec<&str> = ends.into_iter().chain([stop.as_str()]).collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for a in &ends {
+            for b in &ends {
+                for c in &ends {
+                    for (sep, last) in [("\n", ""), ("\r\n", "\n"), ("\n", "\n\n")] {
+                        let output = format!("first\nsecond\n{a}{sep}{b}{sep}{c}{last}");
+                        for exit_code in [None, Some(3)] {
+                            let of = |output: String| {
+                                ended(&NodeResult {
+                                    output,
+                                    ok: false,
+                                    refused: false,
+                                    exit_code,
+                                    image: None,
+                                })
+                            };
+                            let short = crate::node::exec::ending(&output);
+                            assert!(short.len() <= 5010);
+                            let whole = of(output.clone());
+                            assert_eq!(of(short), whole);
+                            seen.insert(whole);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen.len() >= 8, "every ending came: {seen:?}");
+    }
 
     /// A control that can't be queued (the machine's queue is full) cuts
     /// the connection instead of being lost.

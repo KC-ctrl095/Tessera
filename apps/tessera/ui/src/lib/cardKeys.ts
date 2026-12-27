@@ -25,8 +25,8 @@ const hold = (key: string) => {
   gave = heldAt = performance.now();
 };
 /** Whether a card's key is no answer: a page made it up, it is the rest of a word begun before the keyboard came here by
- *  itself, or it came as a second press. */
-export const tooSoon = (e: KeyboardEvent) => !e.isTrusted || ((pressedTwice() || performance.now() - keyboard.came < 500) && (hold(e.key), true));
+ *  itself, it came as a second press, or before the card could be read (`early`: ./cardPress.ts, as for a finger). */
+export const tooSoon = (e: KeyboardEvent, early: boolean) => !e.isTrusted || ((early || pressedTwice() || performance.now() - keyboard.came < 500) && (hold(e.key), true));
 /** What a key typed over a tile puts into its message box. */
 export function typedOver(paneId: string, key: string): string {
   const words = holding() + key;

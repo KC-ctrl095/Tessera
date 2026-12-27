@@ -17,6 +17,9 @@ export type NoticeEntry = Extract<Entry, { kind: "notice" }>;
 export type CompactionEntry = Extract<Entry, { kind: "compaction" }>;
 export type ToolCallPart = Extract<AssistantPart, { type: "tool_call" }>;
 
+/** Who "writes" when a chat goes on by itself (`job` `wake`, crates/core/src/engine/job_wakes.rs). */
+export const WOKE = "job-wake";
+
 export type StepItem =
   | { k: "thinking"; key: string; text: string; entry: AssistantEntry }
   | { k: "tool"; key: string; call: ToolCallPart; entry: AssistantEntry }
@@ -247,6 +250,8 @@ export function deriveItems(entries: readonly Entry[], cache: ItemCache, running
   const head: Worked | null = opts.fold && opts.headless ? { ms: 0, last: -1, at: 0, index: 0, end: entries.length } : null;
   let seg: Worked | null = head, before: Worked | null = null;
   let busy = !!head;
+  /** The agent has been at work in this turn: a message that comes now is said into that. (One right behind another, a moment later, was taken together with it.) */
+  let begun = busy;
   let mark = entries[0]?.ts ?? 0;
 
   const raw: Item[] = [];
@@ -283,7 +288,8 @@ export function deriveItems(entries: readonly Entry[], cache: ItemCache, running
           seg.end = i;
         }
         before = seg;
-        seg = { ms: 0, last: e.seq, at: e.ts, index: i, end: entries.length, aside: busy && e.kind === "user" && !e.author };
+        begun = busy && (begun || e.ts - mark > 1500);
+        seg = { ms: 0, last: e.seq, at: e.ts, index: i, end: entries.length, aside: begun && e.kind === "user" && !e.author };
         worked.set(e, seg);
         busy = true;
       } else if (seg) {
@@ -297,6 +303,7 @@ export function deriveItems(entries: readonly Entry[], cache: ItemCache, running
         seg.last = e.seq;
         seg.at = e.ts;
         busy = stillBusy(e, busy);
+        begun = true;
       }
       mark = e.ts;
     }
@@ -914,7 +921,7 @@ export function turnAnswerLine(entries: readonly Entry[]): string | undefined {
 }
 
 /** Where entry `seq` stands, or would (entries stand in the order of their seq). */
-function indexOf(entries: readonly Entry[], seq: number): number {
+export function indexOf(entries: readonly Entry[], seq: number): number {
   let lo = 0, hi = entries.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
@@ -1145,6 +1152,43 @@ export function drawSteps<T>(prev: readonly T[], next: readonly T[]): T[][] {
   const steps: T[][] = removes ? [next.filter((r) => was.has(r))] : [];
   for (let k = 0; k < runs; k++) steps.push(next.filter((r) => was.has(r) || run.get(r)! <= k));
   return steps;
+}
+
+/** How many rows a box holds before the next one begins. */
+const BOX = 60;
+const same = <T>(a: readonly T[] | undefined, b: readonly T[]) => a?.length === b.length && b.every((x, i) => x === a[i]);
+
+/**
+ * The rows that "Show earlier" and a jump far back bring stand in boxes, so that a page out of view is skipped as a
+ * whole (`.item-page` in chat.css): what a chat costs then doesn't grow with how much of it was opened. All that a chat
+ * opens with, and what comes from then on, stands in none (`rest`). A row never changes its box: it would be drawn
+ * anew, and what lives in it would start again. A box ends with what someone asked: under it no row is spaced by the
+ * one before it. (Only a rewind into a box takes that away: under it the chat goes on 6 px lower until it is loaded again.)
+ */
+export class RowBoxes {
+  /** The box of every row seen (0: none). The further back, the higher. */
+  private box = new WeakMap<Row, number>();
+  private last = 0;
+  private was = new Map<number, Row[]>();
+
+  /** The boxes with something in them, the oldest first, their rows and those without one: the same arrays for what didn't change. */
+  split(rows: readonly Row[]): { boxes: number[]; rows: Map<number, Row[]>; rest: Row[] } {
+    const known = rows.findIndex((r) => this.box.has(r)), now = new Map<number, Row[]>([[0, []]]);
+    let at = 0, fresh = 0;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i];
+      // What is new goes with the row after it, and before all that was there a box begins above every question.
+      if (i >= known) at = Math.max(at, this.box.get(r) ?? 0);
+      else if ((!fresh || now.get(at)!.length >= BOX) && (r.k === "user" || r.k === "authored")) at = fresh = ++this.last;
+      this.box.set(r, at);
+      let mine = now.get(at);
+      if (!mine) now.set(at, (mine = []));
+      mine.push(r);
+    }
+    for (const [k, all] of now) now.set(k, same(this.was.get(k), all.reverse()) ? this.was.get(k)! : all);
+    this.was = now;
+    return { boxes: [...now.keys()].filter(Boolean).reverse(), rows: now, rest: now.get(0)! };
+  }
 }
 
 /** Whether committed item `it` is what live row `r` was showing. */

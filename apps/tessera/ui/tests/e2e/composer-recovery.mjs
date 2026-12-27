@@ -261,19 +261,23 @@ run(async () => {
     const id = ids[0], original = s.api.getSession;
     const before = s.historyPaging.pages.get(id);
     s.historyPaging.pages.set(id, { before: 100 });
-    let release;
+    const asked = [], page = () => asked.find(a => a.page?.before_seq === 100);
     try {
-      s.api.getSession = () => new Promise((_, no) => release = no);
+      s.api.getSession = (_id, _since, page) => new Promise((_, no) => asked.push({ page, no }));
       const older = s.loadOlderHistory(id).catch(() => {});
-      while (!release) await new Promise(r => setTimeout(r, 10));
+      while (!page()) await new Promise(r => setTimeout(r, 10));
       const live = backend.status;
       backend.setStatus({ ...live, state: 'offline', error: 'Connection lost' });
-      release(Error('Connection lost')); await older;
+      page().no(Error('Connection lost')); await older;
       const cleared = !s.state.sessions[id].loadingOlderHistory;
       // Reconnect must not need the lost flight's map entry to make the button usable.
       backend.setStatus(live);
       return { 'failed page releases its loading flag across a connection change': cleared && !s.state.sessions[id].loadingOlderHistory };
-    } finally { s.api.getSession = original; if (before) s.historyPaging.pages.set(id, before); else s.historyPaging.pages.delete(id); }
+    } finally {
+      s.api.getSession = original;
+      for (const { no } of asked) no(Error('Connection lost')); // (Back again, the open chat was asked for too.)
+      if (before) s.historyPaging.pages.set(id, before); else s.historyPaging.pages.delete(id);
+    }
   });
   await step('10', async ({ w, file }) => {
     const id = w.openPane({ type: 'chat', sessionId: null });

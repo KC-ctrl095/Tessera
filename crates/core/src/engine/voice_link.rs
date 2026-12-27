@@ -298,7 +298,7 @@ impl Reply {
         }
     }
 
-    fn sentences(&mut self, secrets: &[String], budget: &mut usize, lines: &mut VecDeque<String>) {
+    fn sentences(&mut self, secrets: &Known, budget: &mut usize, lines: &mut VecDeque<String>) {
         if !self.ordered {
             return;
         }
@@ -393,7 +393,10 @@ impl LinkEpoch {
 impl Engine {
     pub fn voice_link_paired(&self) {
         // Refresh the owner's Devices list without joining the device event stream.
-        let _ = self.0.events.send(Event::MachinesChanged);
+        let _ = self
+            .0
+            .events
+            .send(Event::MachinesChanged { activity: false });
     }
 
     pub fn voice_link_epoch(&self, chat: &str) -> Result<LinkEpoch, ApiError> {
@@ -988,7 +991,7 @@ mod tests {
         let mut lines = VecDeque::new();
         let mut budget = MAX_SPOKEN;
         reply.push(0, line);
-        reply.sentences(&[], &mut budget, &mut lines);
+        reply.sentences(&Known::default(), &mut budget, &mut lines);
         assert_eq!(lines.pop_front().as_deref(), Some(hidden));
     }
 
@@ -1001,7 +1004,7 @@ mod tests {
         };
         let mut lines = VecDeque::new();
         let mut budget = MAX_SPOKEN;
-        let secrets = vec![secret.into()];
+        let secrets = Known::from(vec![secret.into()]);
         reply.push(0, "The sky is clear. Here is a fixture. ");
         reply.sentences(&secrets, &mut budget, &mut lines);
         assert_eq!(lines.pop_front().as_deref(), Some("The sky is clear."));

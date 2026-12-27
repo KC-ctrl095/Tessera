@@ -53,6 +53,25 @@ pub(super) struct Use {
     declared: Option<String>,
 }
 
+impl Use {
+    fn own_only() -> Self {
+        Self {
+            own_only: true,
+            ..Default::default()
+        }
+    }
+}
+
+/// What is known of a folder before anybody is asked.
+enum Known {
+    Use(Use),
+    Open {
+        setup: Setup,
+        all: Answers,
+        changed: bool,
+    },
+}
+
 /// What this chat was told, while it is loaded.
 #[derive(Default)]
 pub(in crate::engine) struct Told {
@@ -154,6 +173,14 @@ fn card(setup: &Setup, all: &Answers, changed: bool, cwd: &Path) -> ApprovalRequ
     }
 }
 
+/// The answer to a `ConfigChange` hook: whether the change is taken up.
+fn changed_line(fine: bool) -> Value {
+    match fine {
+        true => json!({}),
+        false => json!({"decision": "block", "reason": "Nobody has agreed to this yet."}),
+    }
+}
+
 impl Inner {
     /// Folders where a Claude Code chat has run before Tessera asked count as
     /// agreed to, with what they hold now. Once, beside the start: a folder on
@@ -163,15 +190,22 @@ impl Inner {
             self.claude_folders.send_replace(true);
             return;
         }
+        // (Before the first chat there is nothing to look for, and that one
+        // needn't wait for it.)
+        if self.store.no_chats().unwrap_or(false) && self.store.kv_set(RESTORED, "1").is_ok() {
+            self.claude_folders.send_replace(true);
+            return;
+        }
         let me = self.clone();
         std::thread::spawn(move || {
             let restore = || -> Result<()> {
-                for cwd in me.store.claude_code_folders()? {
-                    let setup = claude_folder::read(Path::new(&cwd), true);
-                    if !setup.is_empty() {
-                        me.claude_folder_said(&setup, true)?;
+                me.store.claude_code_folders(|cwd| {
+                    let setup = claude_folder::read(Path::new(cwd), true);
+                    match setup.is_empty() {
+                        true => Ok(()),
+                        false => me.claude_folder_said(&setup, true),
                     }
-                }
+                })?;
                 me.store.kv_set(RESTORED, "1")
             };
             if let Err(e) = restore() {
@@ -200,11 +234,12 @@ impl Inner {
         Ok(())
     }
 
-    async fn claude_folder_read(&self, rt: &Rt) -> Setup {
+    /// What the chat's folder brings now, or `dir` in its place.
+    async fn claude_folder_read(&self, rt: &Rt, dir: Option<&Path>) -> Setup {
         let (cwd, servers) = {
             let st = rt.st.lock();
             (
-                PathBuf::from(&st.info.cwd),
+                dir.unwrap_or(Path::new(&st.info.cwd)).to_path_buf(),
                 self.claude_external_allowed(&st, None),
             )
         };
@@ -227,6 +262,58 @@ impl Inner {
                 .any(|mode| config.sandbox_permission(mode) == PermissionMode::Auto)
     }
 
+    /// How a run started now uses the chat's folder, as far as nobody has to
+    /// be asked or told first. `ahead`: nobody has sent anything yet, and it
+    /// starts in this one, whatever is chosen meanwhile. What the folder brings
+    /// runs as soon as Claude Code starts, and they may still choose another
+    /// permission or send nothing: there YOLO is no yes.
+    async fn claude_folder_known(&self, rt: &Rt, ahead: Option<&Path>) -> Known {
+        let unasked = self.claude_folder_unasked(&rt.st.lock());
+        if unasked && ahead.is_none() {
+            return Known::Use(Use::default());
+        }
+        let setup = self.claude_folder_read(rt, ahead).await;
+        let digest = setup.digest();
+        let all = self.claude_folder_answers();
+        match answer(&all, &setup) {
+            Answer::Yes => Known::Use(Use {
+                own_only: false,
+                // (As its turn in YOLO has it, which looks at nothing.)
+                agreed: (!unasked).then_some(digest),
+                declared: Some(setup.declared()),
+            }),
+            // The message starts it, with what is there then.
+            _ if unasked => Known::Open {
+                setup,
+                all,
+                changed: false,
+            },
+            Answer::NotNow => Known::Use(Use::own_only()),
+            Answer::Open { .. } if rt.st.lock().folder.not_now.as_ref() == Some(&digest) => {
+                Known::Use(Use::own_only())
+            }
+            Answer::Open { changed } => Known::Open {
+                setup,
+                all,
+                changed,
+            },
+        }
+    }
+
+    /// The same for a run in `dir` nobody has written to yet: `None` where its
+    /// turn has a question or a word about the folder first, where only YOLO
+    /// speaks for what the folder brings, or where the folder doesn't answer.
+    pub(super) async fn claude_folder_ahead(&self, rt: &Rt, dir: &Path) -> Option<Use> {
+        if !*self.claude_folders.borrow() {
+            return None;
+        }
+        let known = self.claude_folder_known(rt, Some(dir));
+        match tokio::time::timeout(start::LOOK, known).await.ok()? {
+            Known::Use(used) => Some(used),
+            Known::Open { .. } => None,
+        }
+    }
+
     /// How a run started now uses the chat's folder. Asks first where someone
     /// is there to answer. `None`: the turn was stopped, or its model left.
     pub(super) async fn claude_folder(
@@ -241,33 +328,19 @@ impl Inner {
         }
         let mut ready = self.claude_folders.subscribe();
         let _ = tokio::time::timeout(Duration::from_secs(10), ready.wait_for(|r| *r)).await;
-        let own_only = Use {
-            own_only: true,
-            ..Default::default()
-        };
         loop {
-            if self.claude_folder_unasked(&rt.st.lock()) {
-                return Some(Use::default());
-            }
-            let setup = self.claude_folder_read(rt).await;
-            let digest = setup.digest();
-            let all = self.claude_folder_answers();
-            let changed = match answer(&all, &setup) {
-                Answer::Yes => {
-                    return Some(Use {
-                        own_only: false,
-                        agreed: Some(digest),
-                        declared: Some(setup.declared()),
-                    });
-                }
-                Answer::NotNow => return Some(own_only),
-                Answer::Open { changed } => changed,
+            let (setup, all, changed) = match self.claude_folder_known(rt, None).await {
+                Known::Use(used) => return Some(used),
+                Known::Open {
+                    setup,
+                    all,
+                    changed,
+                } => (setup, all, changed),
             };
-            {
-                let folder = &rt.st.lock().folder;
-                if [&folder.not_now, &folder.unanswered].contains(&&Some(digest.clone())) {
-                    return Some(own_only);
-                }
+            let digest = setup.digest();
+            let own_only = Use::own_only();
+            if rt.st.lock().folder.unanswered.as_ref() == Some(&digest) {
+                return Some(own_only);
             }
             if !self.claude_folder_someone_asks(rt) {
                 let new = rt.st.lock().folder.without.replace(digest.clone());
@@ -386,7 +459,7 @@ impl Inner {
     /// Whether what Claude Code may just have read is what was agreed to.
     pub(super) async fn claude_folder_is(&self, rt: &Rt, used: &Use) -> bool {
         match &used.declared {
-            Some(declared) => self.claude_folder_read(rt).await.declared() == *declared,
+            Some(declared) => self.claude_folder_read(rt, None).await.declared() == *declared,
             None => true,
         }
     }
@@ -401,28 +474,48 @@ impl Inner {
     ) {
         let (me, rt) = (self.clone(), rt.clone());
         tokio::spawn(async move {
-            let fine = me.claude_folder_unasked(&rt.st.lock()) || {
-                let setup = me.claude_folder_read(&rt).await;
-                answer(&me.claude_folder_answers(), &setup) == Answer::Yes
-            };
-            let out = match fine {
-                true => json!({}),
-                false => json!({"decision": "block", "reason": "Nobody has agreed to this yet."}),
-            };
-            let _ = tx.send(cc::hook_line(&request_id, out));
+            let fine =
+                me.claude_folder_unasked(&rt.st.lock()) || me.claude_folder_agreed(&rt).await;
+            let _ = tx.send(cc::hook_line(&request_id, changed_line(fine)));
         });
     }
 
+    /// The same between two turns, where nobody has sent anything: YOLO is no
+    /// yes to it either. `false`: a turn in YOLO wouldn't notice that this one
+    /// goes without the new setup, so it is of no more use.
+    pub(super) async fn claude_folder_changed_at_rest(
+        &self,
+        rt: &Rt,
+        request_id: &str,
+        tx: mpsc::UnboundedSender<String>,
+    ) -> bool {
+        let agreed = self.claude_folder_agreed(rt).await;
+        let _ = tx.send(cc::hook_line(request_id, changed_line(agreed)));
+        agreed || !self.claude_folder_unasked(&rt.st.lock())
+    }
+
+    /// Whether what the folder brings now was agreed to, or it brings nothing.
+    async fn claude_folder_agreed(&self, rt: &Rt) -> bool {
+        let setup = self.claude_folder_read(rt, None).await;
+        answer(&self.claude_folder_answers(), &setup) == Answer::Yes
+    }
+
     /// The project's CLAUDE.md, for a run that leaves the folder's own setup
-    /// out: Claude Code reads the two together or not at all.
-    pub(super) fn claude_folder_instructions(&self, rt: &Rt) -> String {
-        let cwd = PathBuf::from(&rt.st.lock().info.cwd);
+    /// out: Claude Code reads the two together or not at all. Beside it what
+    /// was found in there. (Empty where Claude Code reads it itself.)
+    pub(super) fn claude_folder_instructions(&self, start: &Start) -> (String, Vec<String>) {
+        if !start.folder.own_only || start.context.is_none() {
+            return Default::default();
+        }
+        let dir = &start.set.dir;
         let (text, findings) =
-            crate::prompt::claude_md(&cwd, &self.protected_paths(), &self.redaction_secrets());
-        self.report_findings(&mut rt.st.lock(), findings);
+            crate::prompt::claude_md(dir, &self.protected_paths(), &self.redaction_secrets());
         match text.is_empty() {
-            true => text,
-            false => format!("\n\n# Project instructions (CLAUDE.md)\n{text}"),
+            true => (text, findings),
+            false => (
+                format!("\n\n# Project instructions (CLAUDE.md)\n{text}"),
+                findings,
+            ),
         }
     }
 
@@ -440,7 +533,7 @@ impl Inner {
                 return Ok(None);
             }
         }
-        let setup = self.claude_folder_read(&rt).await;
+        let setup = self.claude_folder_read(&rt, None).await;
         if setup.is_empty() {
             return Ok(None);
         }

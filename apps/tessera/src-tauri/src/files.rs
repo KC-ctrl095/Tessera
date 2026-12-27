@@ -855,7 +855,13 @@ pub(crate) async fn file_window(
             let _ = into_the_room(&window);
             let _ = window.show();
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        Ok(window) => {
+            let file = window.clone();
+            let _ =
+                window.run_on_main_thread(move || crate::linux_window::draw_without_notes(&file));
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         Ok(_) => {}
         Err(e) => {
             views.0.lock().remove(&label);

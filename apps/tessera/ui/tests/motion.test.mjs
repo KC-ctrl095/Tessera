@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { transform } from "lightningcss";
 import ts from "typescript";
 
 const js = ts.transpileModule(readFileSync(new URL("../src/lib/motion.ts", import.meta.url), "utf8"), {
@@ -10,7 +11,7 @@ const js = ts.transpileModule(readFileSync(new URL("../src/lib/motion.ts", impor
 const css = readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8");
 const token = (name) => css.match(new RegExp(`^\\s+${name}: ([^;]+);`, "m"))[1];
 
-function harness() {
+function harness(says = token) {
   const api = {};
   const media = new EventTarget();
   media.matches = false;
@@ -21,7 +22,7 @@ function harness() {
     exports: api,
     require: () => ({ motionPreference: () => media, reducedMotion: () => media.matches }),
     document: { documentElement: {} },
-    getComputedStyle: () => ({ getPropertyValue(key) { reads.push(key); return token(key); } }),
+    getComputedStyle: () => ({ getPropertyValue(key) { reads.push(key); return says(key); } }),
     setTimeout(fn, duration) { const id = {}; timers.set(id, { fn, duration }); return id; },
     clearTimeout(id) { timers.delete(id); },
   });
@@ -40,6 +41,18 @@ test("script reads each motion token once and uses the CSS duration and curve", 
     assert.equal(animation.easing, token("--ease-out"));
   }
   assert.deepEqual(reads.sort(), ["--ease-out", "--t-slow"]);
+});
+
+test("a duration is the same in the built page, which writes it shorter", () => {
+  const built = transform({ filename: "tokens.css", code: Buffer.from(css), minify: true }).code.toString();
+  const short = (name) => built.match(new RegExp(`${name}:([^;}]+)`))[1];
+  const { api } = harness(short);
+  assert.notEqual(short("--t"), token("--t"));
+  for (const [speed, ms] of [["--t-fast", 120], ["--t", 160], ["--t-slow", 220]]) {
+    assert.equal(api.motionMs(speed), ms);
+    assert.equal(harness().api.motionMs(speed), ms);
+    assert.equal(api.move({ animate: (_, options) => options }, [], speed).duration, ms);
+  }
 });
 
 test("the named end event wins over the missing-event fallback", () => {

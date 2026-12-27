@@ -46,7 +46,8 @@ export default function NotificationInbox() {
     if (!list.some((x) => shown().has(x.id))) showAll();
   }));
   const byId = createMemo(() => new Map(items().map((n) => [n.id, n])));
-  const here = createMemo(() => items().filter((n) => shown().has(n.id)));
+  /** In the order it was shown in: what is told again moves to the top only when the list is opened anew. */
+  const here = createMemo(() => [...shown()].flatMap((id) => byId().get(id as number) ?? []));
   const asks = createMemo(() => allNeeds().filter((i) => shown().has(i.id)));
   const waiting = () => all().length - here().length - asks().length;
   const ids = createMemo(() => here().filter((n) => filter() === "all" || unread(n)).map((n) => n.id));

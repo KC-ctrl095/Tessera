@@ -45,7 +45,9 @@ Good to know:
   [CONTRIBUTING.md](../CONTRIBUTING.md#testing).
 - **The browser suites** start the interface, a fresh fake server for each suite and a headless Chromium. They need
   Node 22 and a Chromium (`CHROMIUM=/path/to/chrome`). `VITE_PORT`, `MOCK_PORT`, `CDP_PORT` and `E2E_OUT` change the
-  ports and where pictures and logs go. Without names, `run.sh` runs every suite.
+  ports and where pictures and logs go. Without names, `run.sh` runs every suite. They run on the page Vite serves
+  from `src/`. `BUILT=1` runs them on the page as the apps have it, minified: before a release, and whenever a script
+  reads what the styles say.
 - **`npm run mock`** starts the fake server alone. Without `PORT` it takes 7878, the port of a real Tessera server.
   Set `PORT` when one runs on your computer.
 
@@ -79,15 +81,20 @@ Good to know:
 | Phone UI | `apps/tessera/ui/tests/e2e/{mobile,phone-fixes,remote-cf,devices,setup,smoke,chat-ui,offline-models,stop-helpers,claude-tools,help-legal}.mjs` | foldable layouts, folded and open, in both themes; shell startup keeps the connection; repeated route notifications keep the workspace, composer and draft; Stop notices and helper cards; keyed Devices refresh keeps focus and scroll; the licenses fit and Back dismisses them |
 | Talking to a working agent | `crates/core/tests/{queue,claude_code,bots,agent_tiles,helper_approvals}.rs`, `apps/tessera/ui/tests/e2e/talk.mjs`, `tests/e2e/real/talk.mjs` (opt-in: a built server, a scripted model that takes its time), `real/talk-live.mjs` (opt-in: the same with a real model on a llama.cpp router; `node --test tests/e2e/real/router.test.mjs`: it sends nothing while another model is loaded there) | by the clock, whatever the agent is at (a command, a thought, a job, helpers, an approval, a question), in chats of Tessera's own and on Claude Code: the message is read and answered within seconds, the answer stays right under it while the work goes on, once it has folded and after the chat is opened again; nothing moves as an answered approval goes; what ran goes on, and nothing the user didn't allow runs |
 | Claude sign-in | `crates/server/tests/claude_setup.rs`, `crates/cli/tests/login_claude.rs`, `apps/tessera/ui/tests/e2e/signin-claude.mjs`, `tests/shown-pages.test.mjs`, `tests/e2e/real/signin-claude.mjs` (opt-in: a built server and the built app) | with stand-ins for Anthropic's installer and for Claude Code (`crates/server/tests/fixtures`), never a real account: installed and signed in from a phone in two presses; only the two programs ever run; who may start them; one at a time, taken over by a second device; reload, lost connection, restart and closing in the middle; nothing of it in events, log or files; a chat whose sign-in ended goes on once. `REAL_CLAUDE=…` runs the last one with Anthropic's own program in an empty home, up to the page it names and one wrong code |
-| First-load budget | `apps/tessera/ui/build/first-load-budget.mjs`, `tests/first-load-budget.test.mjs`, `tests/first-load-budget-build.mjs` | Final emitted HTML seeds scripts, module/script preloads, inline JS and their static **and startup dynamic** dependencies anywhere in the closure (including JS assets/workers), counted once from disk. Unknown/external/missing code fails closed. `npm run build` gates static launch at **610 KiB** and paired encrypted-browser cold start at **670 KiB** (static closure + `lib/e2e` and its pre-chat imports). Onboarding (browser and native Setup) and **FileWindow shell only** totals are printed but ungated; negative fixtures and the real-build HTML/manifest proof cover both gates. |
+| First-load budget | `apps/tessera/ui/build/{first-load-budget,chunks,start-page}.mjs`, `tests/{first-load-budget,chunks,start-page}.test.mjs`, `tests/first-load-budget-build.mjs` | Final emitted HTML seeds scripts, module/script preloads, inline JS and their static **and startup dynamic** dependencies anywhere in the closure (including JS assets/workers), counted once from disk. Unknown/external/missing code fails closed. `npm run build` gates three starts, in bytes **and in script files** (the limits: `tests/fixtures/first-load-budget.json`): the native one, a paired browser (`lib/e2e` and its pre-chat imports too) and that with what the app fetches by itself once it has settled (the test names the few parts that are left out, each with its reason). Onboarding (browser and native Setup) and **FileWindow shell only** totals are printed but ungated; negative fixtures and the real-build HTML/manifest proof cover the gates. |
 | App polish | `apps/tessera/ui/tests/e2e/{polish,desktop-ui,polish-targets}.mjs`, `tests/{photo-bytes,snippet}.test.mjs` | desktop and foldable, folded and open, in both themes: text contrast and accent button ink; horizontal tables; edge tooltips; offline send/header; separate server-backed voice/search saves with delayed-response edits; pairing; literal highlighted search/note previews; schedule round-trip; freedom and queue controls; actual 40px+ hit-tested fine/coarse targets and coordinate click/tap effects; three named mosaic tabs and server-empty Bots → New bot → create; hashed camera chunks |
 
 ## The first-load budget and recovery from failed loads
 
-The paired-browser limit is fixed, not recalculated at each build: the measured start is **681,767 bytes**, the
-HTML's 372 inline bytes included, and 670 KiB leaves **4,313 bytes** of headroom. This ordinary, already-paired
-`/web/` launch awaits encryption before chat can show. The gate excludes later user-triggered overlays and
-idle/post-chat preloads, not the encryption startup path. `LAUNCH_MODULES` selects the conditional roots and
+The limits are fixed (`tests/fixtures/first-load-budget.json`, with what was measured), not recalculated at each
+build, and stand at most 1% above the measured start, the page's inline script included. The page's style sheets have one of
+their own (`styles`): nothing is drawn before they are here. An ordinary, already-paired
+`/web/` launch awaits encryption before chat can show. Files count like bytes: the app is one file, its libraries a
+second one that a browser keeps over an update, and what follows by itself travels together (`file` in
+`build/startup-edges.mjs`, `build/chunks.mjs`). The connecting page's details stay apart, and are asked for only once
+the server answers: many browsers never ask again for a file they couldn't get, and whatever needs it is gone too. The
+gates exclude later user-triggered overlays, not the encryption
+startup path. `LAUNCH_MODULES` selects the conditional roots and
 `build/startup-edges.mjs` explicitly documents excluded conditional/post-chat edges by source and mode.
 **Unclassified dynamic edges anywhere in a static or dynamic startup dependency are counted by default**, not
 skipped. FileWindow is labelled **shell only** because the separate TextView is requested after the opener hands it
@@ -97,11 +104,12 @@ branch optional. Deferred imports are audited by **importing module and specifie
 each exempt import to be inside a function, and rejects a loader or lazy component's `.preload()` called from a
 module's top-level statement (including `void` and IIFEs, with direct named/namespace imports checked across
 modules, named function expressions bound to both their variable and internal name, and optional member/call forms
-recognized). Emitted per-owner edge metadata (`startup-edges.json`) must match the owning chunk; late unaudited or
+recognized). Emitted per-owner edge metadata (`startup-edges.json`, written only for these tests:
+`TESSERA_STARTUP_PROOF=1`) must match the owning chunk; late unaudited or
 duplicate imports count, including imports from shared static dependencies. Negative fixtures cover top-level
 imports/loader calls/preloads and the same-target escape. This is not whole-program effect analysis. The
-**real-network paired cold-start test** in `tests/e2e/built-ui.mjs` is the independent backstop and is required on
-the release checklist.
+**real-network paired cold-start test** in `tests/e2e/built-ui.mjs` is the independent backstop and is required
+before a release (docs/RELEASING.md).
 
 `tests/built-output-run.mjs` serves actual emitted UI files and a throwaway real encrypted server, records the
 paired cold-cache `/web/` network set until chat insertion, and compares it to the paired gate file set. Built
@@ -186,7 +194,7 @@ tag; `release.yml` runs the same script on the files it is about to publish, and
 
 | Part | What it shows |
 | --- | --- |
-| `before` | with `-Before` and the setup of 0.2.0: that version used in the background, the new setup opened over it by hand; the chat, a paired phone, the start at sign-in and one server are there |
+| `before` | with `-Before` and the setup of the version before: that one used in the background, the new setup opened over it by hand; the chat, a paired phone, the start at sign-in and one server are there |
 | `program` | the PowerShell installer under the execution policy of a new PC, the PATH, a server by hand, a second one refused, who may read its data, the background service and that it comes back |
 | `setup` | the silent setup for an ordinary account, first page, connecting an AI, first answer, a command refused without Tessera Guard, "Allow" under the answer and in front of Claude |
 | `guard`, `again`, `signin` | Guard installed by an administrator, the open window goes on by itself, a command allowed; Claude's sign-in, an answer and a command with it; window closed and opened; signed out and in again |
@@ -446,17 +454,25 @@ only the five largest histories. The full set stands for heavy use over a long t
 scheduled runs, helpers, channels), 490,000 entries and about 3 GB of made-up text. The five large chats have
 18,000, 12,500, 11,500, 7,700 and 6,700 entries. `shape.json` records the actual bytes.
 
-The measurement build is a production Vite build with opt-in source probes. It alone bypasses the bundle-byte check
-because instrumentation adds bytes. A separate normal `npm run build` MUST pass unchanged startup and size gates. No
+The measurement build is a production Vite build with opt-in source probes (`tests/launch-probes.test.mjs` fails when
+one no longer matches the source). It alone bypasses the bundle-byte check because instrumentation adds bytes. A separate normal `npm run build` MUST pass unchanged startup and size gates. No
 probes or bypass are shipped in normal builds.
 
 Chromium uses encrypted Noise `/web/`, desktop and 390/344 px phone viewports, 4x/6x CPU throttling,
 browser-cache-cold and warm reloads, restored newest messages and reconnect. JSON metrics record each RPC's response
 bytes and client-observed duration, decrypt/parse, metadata installation, snapshot installation/render work, long
 tasks, sidebar/newest paint, and out-of-renderer CDP composer input-to-animation-frame latency. `LAUNCH_PROFILE=1`
-saves CPU profiles. `ONLY=phone-4x` limits cases. `LAUNCH_CHECKS=1 ONLY=desktop` additionally checks old pins, older
+saves Chromium's trace of each cold start (`*.trace.json`, opens in its own tools) and the same as a tree with the
+source's names (`*.flame.json`, from `apps/tessera/ui/dev/flame.mjs`). `ONLY=phone-4x` limits cases. `LAUNCH_CHECKS=1 ONLY=desktop` additionally checks old pins, older
 sidebar search, helper counts, jobs, archive and bot/private reconnect. Pairing is inserted only into the explicitly
 marked throwaway store. The runner cleans up only its own server and start-identity-verified browser.
+
+`PERF_LINK="80 10 5"` puts a phone's network between the browser and the server (round trip in ms, Mbit down and up;
+`scripts/link.sh`, Linux only, no special rights) and prints one `LINK` line for each kind of start: when the list and
+the newest words stood on the screen, what had crossed the line by then, how many questions it took. `PERF_PAGE=device`
+keeps the app's own files on the device, as in the apps. `PERF_SEEDED=DIR` copies a seeded home instead of making one.
+`PERF_AT_WORK=1` has a made-up AI write in the chat on the screen while the page starts, and checks that no word of it
+is missing. Measure the old and the new program in turn, `LAUNCH_RUNS=5`.
 
 For exact list-store read and serialization timings, stop that throwaway server and run the ignored Rust component
 benchmark below. It is not whole-RPC server time. Chromium RPC duration includes transport, scheduling, decrypt and
@@ -469,6 +485,24 @@ TESSERA_LAUNCH_STORE=/your/output/home cargo test -p tessera-core --lib \
 
 For old-server fallback, run normal mock smoke/history tests with `MOCK_LEGACY_SESSION_LIST=1`. New mock servers
 negotiate paging by default.
+
+## Flame graphs (Linux, opt-in)
+
+Where the server's processor time goes. Build it with names, let a throwaway server do the work to look at, and record
+it with Linux's `perf` (as root, or after `sysctl kernel.perf_event_paranoid=1`, for the kernel's share too):
+
+```sh
+CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none \
+  RUSTFLAGS="-C force-frame-pointers=yes" cargo build --release --locked -p tessera
+python3 scripts/flame.py record now.json --pid PID --seconds 60 --title Now --cost 14.2 --unit "ms a step"
+python3 scripts/flame.py text now.json                         # what costs most
+python3 scripts/flame.py page flame.html before.json now.json  # a page to look into, on its own or in a chat
+```
+
+`--cost` is what the same work took (measure it apart, for example from `/proc/PID/stat`). With a cost in both trees
+the cheaper one is drawn narrower, so the saved time can be seen. The interface makes the same kind of tree from
+Chromium's trace, with styles, layout and painting under the function that asked for them: `flame()` in
+`apps/tessera/ui/dev/flame.mjs` around any part of an e2e suite, or `LAUNCH_PROFILE=1` above.
 
 ## Real web view benchmark (Linux, opt-in)
 
@@ -538,18 +572,18 @@ touch-to-photon latency.
 
 ## Measured footprint (release build, x86_64 Linux)
 
-The sizes marked 0.3.0 are of that version. The rest was measured on an earlier one in October 2026. The numbers
+The sizes marked 0.3.1 are of that version. The rest was measured on an earlier one in October 2026. The numbers
 show the order of things. They are not limits.
 
 | Metric | Value |
 |---|---|
-| `tessera` binary, with the browser app in it | about 50 MB in 0.3.0 (stripped, LTO thin) |
+| `tessera` binary, with the browser app in it | about 50 MB in 0.3.1 (stripped, LTO thin) |
 | Startup (`--version`) | 1.2 ms median |
 | Idle `tessera serve` | 19 MB resident, 2.8 MB private, 0.008 wake-ups a second (a fresh server after its first quiet minute) |
 | After three long chats (3 × 15 turns, 6 commands of ~29 KB output each, fake provider) | 29 MB private right after, 18 MB a minute later |
 | A streamed answer (2,000 pieces at 100 a second) | about 0.74 s of server CPU for one watcher, 1.1 s for six; ~510 messages per watcher instead of ~2,015 |
-| Android APK (arm64) | about 19 MB in 0.3.0 |
-| Web UI | entry + preloaded chunks + CSS: 892 KB raw, 267 KB gzipped (sent gzipped) |
+| Android APK (arm64) | about 19 MB in 0.3.1 |
+| Web UI | page, two scripts and the style sheet in 0.3.1: 783 KB raw, 244 KB gzipped (sent gzipped) |
 | Base prompt (system + tools) | ≈ 5.2k estimated tokens (with `lsp` more); ≤ 5,260 enforced by `base_prompt_and_tool_specs_fit_the_budget` (`tests/code.rs`) |
 | Small model mode prompt (system + tools) | ≈ 2k estimated tokens, 13 tools; ≤ 2,500 enforced by `small_mode_prompt_tools_and_requests` (`tests/small_mode.rs`) |
 

@@ -7,14 +7,14 @@ const SEEN_KEY = "tessera.notes.seen";
 /** The newest note time this device has shown in the list (server clock). */
 const [seenUpTo, setSeenUpTo] = createSignal<number | null>(lsGet<number | null>(SEEN_KEY, null));
 
-/** Notes agents wrote or changed since the list was last looked at here. */
+/** Notes agents wrote or changed since the list was last looked at here, but for those opened since. */
 export const unseenNotes = createRoot(() =>
   createMemo(() => {
     if (!state.notesLoaded) return 0;
     const seen = seenUpTo();
     // First run on this device: nothing is news yet.
     if (seen === null) return 0;
-    return Object.values(state.notes).filter((n) => !n.by_user && !n.archived && n.updated_at > seen).length;
+    return Object.values(state.notes).filter((n) => !n.by_user && !n.archived && n.updated_at > Math.max(seen, n.owner_opened_at ?? 0)).length;
   }),
 );
 

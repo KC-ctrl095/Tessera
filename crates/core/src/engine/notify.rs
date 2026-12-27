@@ -397,7 +397,7 @@ fn picture_size(mime: &str, path: &Path) -> Option<(u32, u32)> {
 }
 
 /// A JPEG's Exif orientation says to turn it by a quarter.
-fn lies_down(head: &[u8]) -> bool {
+pub(crate) fn lies_down(head: &[u8]) -> bool {
     let Some(at) = head
         .windows(6)
         .take(64 << 10)
@@ -831,7 +831,10 @@ impl Inner {
             }
             Request::ReadSharedFile { id, offset, len } => {
                 to_value(match crate::store::sent_picture(&id) {
-                    Some(place) => self.read_sent_picture(place, offset, len)?,
+                    Some(place) => {
+                        let at = crate::store::sent_at(&id);
+                        self.read_sent_picture(place, at, offset, len)?
+                    }
                     None => self.read_shared_file(&id, offset, len)?,
                 })
             }
@@ -2083,35 +2086,46 @@ impl Inner {
     fn read_sent_picture(
         &self,
         (chat, seq, nth): (&str, u64, usize),
+        at: Option<&str>,
         offset: u64,
         len: u32,
     ) -> Result<FileChunk, ApiError> {
         use base64::Engine as _;
         let base64 = base64::engine::general_purpose::STANDARD;
-        let entry = self.store.entry(chat, seq).map_err(internal)?;
-        let part = entry.and_then(|entry| match entry.body {
-            EntryBody::User { content, .. } => content.into_iter().nth(nth),
-            _ => None,
-        });
-        let Some(ContentPart::Image { data, .. }) = part else {
-            return Err(ApiError::new(
-                ErrorCode::NotFound,
-                "this picture is no longer in the chat",
-            ));
+        let none = |why: &str| ApiError::new(ErrorCode::NotFound, why);
+        // (One without a time stands for whatever is there now.)
+        let ts = at.map(|at| at.parse().unwrap_or(0));
+        let piece = |text: &str| {
+            let mut text = std::borrow::Cow::Borrowed(text.trim());
+            // (Some tool servers write it in lines. A browser reads that too.)
+            if text.bytes().take(80).any(|b| b.is_ascii_whitespace()) {
+                text = text.split_ascii_whitespace().collect();
+            }
+            let size = tessera_proto::picture::bytes(&text) as u64;
+            if offset > size {
+                return Err(bad("offset past the end of the file"));
+            }
+            let end = size.min(offset + len.clamp(1, MAX_CHUNK) as u64);
+            // Three bytes are four letters: only those of this piece are read.
+            let (from, to) = (offset / 3 * 4, end.div_ceil(3) * 4);
+            let bytes = text.get(from as usize..to as usize);
+            let bytes = bytes.and_then(|text| base64.decode(text).ok());
+            let skip = (offset % 3) as usize;
+            // (A tool server's can be fewer than its letters say: with
+            // something behind the padding.)
+            let part = bytes.as_deref();
+            let part = part.and_then(|b| b.get(skip..skip + (end - offset) as usize));
+            let part = part.ok_or_else(|| none("this picture can't be read"))?;
+            Ok(FileChunk {
+                data: base64.encode(part),
+                offset,
+                size,
+                eof: end >= size,
+            })
         };
-        let text = data.text().map_err(internal)?;
-        let bytes = base64.decode(text.trim()).map_err(internal)?;
-        let size = bytes.len() as u64;
-        if offset > size {
-            return Err(bad("offset past the end of the file"));
-        }
-        let end = size.min(offset + len.clamp(1, MAX_CHUNK) as u64);
-        Ok(FileChunk {
-            data: base64.encode(&bytes[offset as usize..end as usize]),
-            offset,
-            size,
-            eof: end >= size,
-        })
+        let found = self.store.sent_text((chat, seq, nth), ts, piece);
+        let found = found.map_err(internal)?;
+        found.unwrap_or_else(|| Err(none("this picture is no longer in the chat")))
     }
 
     /// Tessera's own copies stay as long as the server has room for them. Only

@@ -14,16 +14,18 @@ export function messageAttachments(content: readonly ContentPart[]): Attachment[
   for (const p of content) {
     if (p.type === "image") {
       n++;
+      const told = typeof p.data === "string" ? undefined : p.data, data = told ? "" : (p.data as string);
       attachments.push({
         id: id(),
         kind: "image",
         name: `image-${n}.${p.mime.split("/")[1]?.replace("jpeg", "jpg") || "png"}`,
         mime: p.mime,
-        data: p.data,
-        preview: imageSrc(p),
+        data,
+        preview: imageSrc(p) ?? "",
         width: 0,
         height: 0,
-        size: Math.floor((p.data.length * 3) / 4),
+        size: told?.size ?? Math.floor((data.length * 3) / 4),
+        told,
       });
       continue;
     }

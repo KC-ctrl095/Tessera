@@ -11,6 +11,7 @@
 
 use std::time::Duration;
 
+use futures::StreamExt;
 use tessera_proto::ProviderConnect;
 use url::Url;
 
@@ -423,10 +424,17 @@ impl Inner {
     /// The part of it on this machine, at `places`. Without `offer` nobody is
     /// there to ask: the first one that answers is what new chats use.
     async fn look_here(&self, places: &[&str], offer: bool) -> Vec<String> {
-        let http = self.providers.http().clone();
+        let http = self.providers.http();
         let mut found = Vec::new();
-        for base in places {
-            let Ok(models) = ask(&http, ProviderKind::OpenaiChat, base, None).await else {
+        // All at once (Windows takes a second or two to say that nobody is
+        // there, and a new server answers after this), heard in their order.
+        let asked = places.iter().map(|base| async move {
+            let answer = ask(http, ProviderKind::OpenaiChat, base, None).await;
+            (*base, answer)
+        });
+        let mut answers: futures::stream::FuturesOrdered<_> = asked.collect();
+        while let Some((base, answer)) = answers.next().await {
+            let Ok(models) = answer else {
                 continue;
             };
             let id = match self.provider_at(base) {
@@ -757,6 +765,51 @@ mod tests {
             engine.0.providers.discover(Some(id)).await;
         }
         found
+    }
+
+    /// A new server answers nobody before it has looked around: it waits as
+    /// long as the slowest place takes, not as long as all of them together.
+    #[tokio::test]
+    async fn the_places_on_this_computer_are_asked_at_once() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const NAMES: [&str; 5] = ["one", "two", "three", "four", "five"];
+        let (engine, _dir, _) = test_support::engine().await;
+        engine.0.config.write().default_model = None;
+        engine.0.providers.remove("fixture");
+        let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let place = door.local_addr().unwrap();
+        // It answers when all five have come, the last one first.
+        let here = Arc::new(tokio::sync::Barrier::new(NAMES.len()));
+        tokio::spawn(async move {
+            while let Ok((mut line, _)) = door.accept().await {
+                let here = here.clone();
+                tokio::spawn(async move {
+                    let mut head = [0; 2048];
+                    let n = line.read(&mut head).await.unwrap();
+                    let head = String::from_utf8_lossy(&head[..n]).into_owned();
+                    let at = |name: &&str| head.starts_with(&format!("GET /{name}/"));
+                    let nth = NAMES.iter().position(at).unwrap();
+                    here.wait().await;
+                    tokio::time::sleep(Duration::from_millis(80 - 20 * nth as u64)).await;
+                    let list = format!(r#"{{"data": [{{"id": "{}"}}]}}"#, NAMES[nth]);
+                    let n = list.len();
+                    let says = format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n\r\n{list}");
+                    line.write_all(says.as_bytes()).await.unwrap();
+                });
+            }
+        });
+        let places = NAMES.map(|name| format!("http://{place}/{name}/v1"));
+        let look = async {
+            let places = places.each_ref().map(String::as_str);
+            engine.0.look_here(&places, false).await
+        };
+        let found = tokio::time::timeout(Duration::from_secs(5), look).await;
+        let found = found.expect("they are asked one after the other");
+        let at = |id: &String| listed(&engine, id).base_url;
+        assert_eq!(found.iter().map(at).collect::<Vec<_>>(), places);
+        // The first in the list is what new chats use, not the first to answer.
+        let default = engine.0.config.read().default_model.clone().unwrap();
+        assert!(default.ends_with("/one"), "{default}");
     }
 
     fn listed(engine: &Engine, id: &str) -> ProviderInfo {

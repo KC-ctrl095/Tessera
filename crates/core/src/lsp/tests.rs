@@ -61,7 +61,7 @@ fn env(root: &Path, may_start: bool) -> SessionEnv {
         session: "s1".into(),
         cwd: root.to_path_buf(),
         turn: 1,
-        sandbox: None,
+        sandbox: Arc::new(|| None),
         may_start,
     }
 }
@@ -75,6 +75,65 @@ async fn eventually(mut f: impl FnMut() -> bool) -> bool {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     f()
+}
+
+/// Every step of a chat asks whether there is a server for its folder. A
+/// project is looked for, which takes a look at everything in the folder, only
+/// for the servers that are installed. On Windows it is the other way round:
+/// there a program takes more looks.
+#[test]
+fn a_project_is_looked_for_where_a_server_is_installed() {
+    use crate::platform::counted::{here, since};
+    let s = setup(Behavior::default(), |cfg| cfg.servers.clear());
+    let looks = || (since("a project", &s.root), here("a program"));
+    let count = |fits: &dyn Fn(&ServerDef) -> bool| s.mgr.defs.iter().filter(|d| fits(d)).count();
+    let installed = count(&|d| d.binary_for(&s.root).is_some());
+    let projects = count(&|d| d.matches_project(&s.root));
+    let few = |(project, program)| match cfg!(windows) {
+        true => program <= projects,
+        false => project <= installed,
+    };
+    looks();
+    let found = !s.mgr.detect(&s.root).is_empty();
+    assert!(few(looks()));
+    assert_eq!(s.mgr.any(&s.root), found);
+    assert!(few(looks()));
+}
+
+/// The home folder is no project, whatever lies in it: nothing is looked for.
+#[test]
+fn no_server_is_looked_for_in_the_home_folder() {
+    let s = setup(Behavior::default(), |_| {});
+    let home = dirs::home_dir().unwrap();
+    assert!(s.mgr.detect(&home).is_empty() && !s.mgr.any(&home));
+    assert_eq!(crate::platform::counted::here("a program"), 0);
+}
+
+/// What a server is started in is looked up when it starts, not for every
+/// file it is told about.
+#[tokio::test]
+async fn the_sandbox_is_looked_up_for_a_start_only() {
+    let s = setup(Behavior::default(), |_| {});
+    let looks = Arc::new(Mutex::new(0));
+    let mut e = env(&s.root, true);
+    e.sandbox = {
+        let looks = looks.clone();
+        Arc::new(move || {
+            *looks.lock() += 1;
+            None
+        })
+    };
+    let file = s.root.join("a.foo");
+    let (def, root) = s.mgr.route(&file, &s.root).unwrap();
+    assert_eq!(*looks.lock(), 0);
+    s.mgr.client(&def, &root, &e, true).await.unwrap();
+    assert_eq!(*looks.lock(), 1);
+    for n in 0..3 {
+        s.mgr.touch(&e, &file, "x");
+        let text = format!("x {n}");
+        s.mgr.after_write(&e, &file, None, &text, false).await;
+    }
+    assert_eq!(*looks.lock(), 1);
 }
 
 #[tokio::test]

@@ -19,7 +19,7 @@ const wait = async fn => { for(let i=0;i<200;i++){if(await fn())return;await new
 const child = (command,args,env={}) => { const p=spawn(command,args,{cwd:root,env:{...process.env,...env},stdio:['ignore','pipe','pipe']});children.push(p);p.stdout.on('data',d=>process.stdout.write(d));p.stderr.on('data',d=>process.stderr.write(d));return p; };
 const completion = p => new Promise((res,rej)=>{p.on('exit',code=>code===0?res():rej(Error(`child exit ${code}`)));p.on('error',rej);});
 try {
-  await build({root,configFile:resolve(root,'vite.config.ts'),build:{outDir:newer,manifest:true},plugins:[{name:'test-real-deployment-B',renderChunk(code,chunk){if(chunk.isEntry || chunk.facadeModuleId?.endsWith('/chat/RecallCard.tsx'))return {code:code+'\n;globalThis.__B=1;',map:null};}}]});
+  await build({root,configFile:resolve(root,'vite.config.ts'),build:{outDir:newer,manifest:true},plugins:[{name:'test-real-deployment-B',renderChunk(code,chunk){if(chunk.moduleIds.some(id=>/\/src\/(?:main|components\/chat\/RecallCard)\.tsx$/.test(id)))return {code:code+'\n;globalThis.__B=1;',map:null};}}]});
   const entryA=readFileSync(join(original,'index.html'),'utf8').match(/<script[^>]+src="([^"]+)"/)[1];
   const entryB=readFileSync(join(newer,'index.html'),'utf8').match(/<script[^>]+src="([^"]+)"/)[1];
   if(entryA===entryB)throw Error('test deployment must have a genuinely new emitted entry hash');

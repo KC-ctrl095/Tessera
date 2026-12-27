@@ -182,7 +182,78 @@ async function scenarios(p, tag, width, theme) {
   c.close();
 }
 
+/** Looking for a note to link with the keyboard open: the field and the first hits stand above Cancel and Save. */
+async function finder(w, h) {
+  await mock("/__mock/reset");
+  const c = await wsClient(`Notes for the finder ${w}`);
+  for (const title of ["Opening hours", "Gate codes", "Seed order", "Watering plan", "Prices"]) await c.rpc("save_note", { id: null, title, content: `# ${title}\n\nWritten for the shed.`, base_version: null });
+  const p = await device();
+  await p.viewport(w, h, true, 2);
+  await signIn(p, `Finder ${w}`);
+  await ui(p, `openBotEditor('${FORGE}')`);
+  await p.waitFor(el(".be-form"));
+  await fold(p, "knowledge");
+  await p.waitFor(el(".kn-actions .btn"));
+  const press = async (selector) => { const b = await p.box(selector); await p.tap(b.cx, b.cy); await sleep(300); };
+  await press(".kn-actions .btn");
+  await press(".kn-search input");
+  await p.viewport(w, Math.round(h * 0.56), true, 2);
+  await sleep(400);
+  await p.type("e");
+  await sleep(300);
+  const sight = await p.eval(`(() => {
+    const top = ${el(".be-form")}.getBoundingClientRect().top, bottom = ${el(".be-actions")}.closest('.form-foot').getBoundingClientRect().top;
+    return { typing: document.activeElement === ${el(".kn-search input")}, hits: document.querySelectorAll('.kn-option').length,
+      seen: [${el(".kn-search")}, ...[...document.querySelectorAll('.kn-option')].slice(0, 2)].map((e) => { const r = e.getBoundingClientRect(); return r.top >= top && r.bottom <= bottom; }) };
+  })()`);
+  await p.shot(`${SHOTS}/find-a-note-${w}.png`);
+  check(sight.typing && sight.hits > 2 && sight.seen.every(Boolean), `${w}: with the keyboard open "Find a note" and its first hits are in sight`, sight);
+  check(!p.errors.length, `${w}: no page errors`, p.errors);
+  await p.close();
+  c.close();
+}
+
+/** A new name takes the one for mentions along, in plain sight beside it, unless somebody chose that one. */
+async function renamed(w, h, touch) {
+  await mock("/__mock/reset");
+  const c = await wsClient(`Renamer ${w}`), NOVA = "bot_nova01";
+  const bot = async (id) => (await c.rpc("list_bots")).result.find((b) => b.id === id);
+  const p = await device();
+  await p.viewport(w, h, touch, touch ? 2 : 1);
+  await signIn(p, `Renamed ${w}`);
+  const edit = async (field, value) => {
+    await ui(p, `openBotEditor('${NOVA}')`);
+    await p.waitFor(el("#be-name"));
+    await sleep(500);
+    await fill(p, field, value);
+    const says = await p.eval(`${el("#be-handle")}.value`);
+    await p.shot(`${SHOTS}/renamed-${w}-${says}.png`);
+    await p.clickText(".be-actions button", "Save");
+    await p.waitFor(`!${el(".be-form")}`);
+    return [says, (await bot(NOVA)).handle];
+  };
+  const first = await edit("#be-name", "Stockroom");
+  check(first.join() === "stockroom,stockroom", `${w}: a renamed bot is mentioned by its new name, and the form shows it`, first);
+  check((await bot(FORGE)).can_message.join() === "stockroom", `${w}: whoever may message it still may`, (await bot(FORGE)).can_message);
+  await edit("#be-handle", "stock");
+  const chosen = await edit("#be-name", "Back room");
+  check(chosen.join() === "stock,stock", `${w}: a name for mentions that somebody chose stays`, chosen);
+  await ui(p, "openBotEditor(null)");
+  await p.waitFor(el("#be-name"));
+  await sleep(500);
+  await fill(p, "#be-name", "Till");
+  await openMore(p);
+  await fill(p, "#be-handle", "till-2");
+  const typed = await p.eval(`${el("#be-handle")}.value`);
+  check(typed === "till-2", `${w}: what is typed as the name for mentions of a new bot stays there`, typed);
+  check(!p.errors.length, `${w}: no page errors`, p.errors);
+  await p.close();
+  c.close();
+}
+
 run(async () => {
+  for (const [w, h] of [[344, 882], [822, 1316]]) await finder(w, h);
+  for (const [w, h, touch] of [[412, 915, true], [1440, 900, false]]) await renamed(w, h, touch);
   for (const behavior of [false, true]) for (const [width, height] of [[344, 780], [412, 915], [840, 1050], [1440, 900]]) {
     for (const theme of ["dark", "light"]) {
       const tag = `${width}-${theme}`;
@@ -237,6 +308,11 @@ run(async () => {
       await ui(p, "setBotEditor(null)");
       await botUI(p, `openBotProfile('${FORGE}')`);
       await capture(p, tag, "profile", ".bp", width);
+      const access = await p.eval(`(() => {
+        const row = ${el(".bp-access-link")}, [sign, words, arrow, ...more] = [...row.children].map((e) => e.getBoundingClientRect()), says = row.querySelector('.setting-help');
+        return { more: more.length, beside: sign.right <= words.left && words.right <= arrow.left, level: [sign, arrow].every((r) => r.top >= words.top && r.bottom <= words.bottom), whole: says.scrollWidth <= says.clientWidth };
+      })()`);
+      check(!access.more && access.beside && access.level && access.whole, `${tag}: "Chats this bot can read" is one row, sign, words and arrow, and nothing of it is cut off`, access);
       await ui(p, "setBotEditor(null)");
       await botUI(p, "openBotTemplate('assistant')");
       await capture(p, tag, "template", ".be-form", width);

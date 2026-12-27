@@ -29,6 +29,10 @@ moves_queued?: boolean,
  */
 try_again?: boolean,
 /**
+ * Supports `get_ready` and `get_new_chat_ready`.
+ */
+gets_ready?: boolean,
+/**
  * Tells of commands in the background how they go on and how they
  * ended (`SessionInfo::commands`), and supports `stop_command`.
  */
@@ -57,6 +61,11 @@ job_reminders?: boolean,
  * Compact board events can be enabled with `negotiate_events`.
  */
 light_events: boolean,
+/**
+ * Messages without their big pictures can be enabled with
+ * `negotiate_pictures`.
+ */
+pictures_apart?: boolean,
 /**
  * Bot chat access can be set separately from work memory.
  */

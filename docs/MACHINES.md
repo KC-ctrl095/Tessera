@@ -543,7 +543,7 @@ computer allows.
 | Time for one action | The computer's time limit, from 10 seconds to 1 hour |
 | Reading a file | 8 MB of it. Named pipes and other special files aren't read. |
 | Writing or editing a file | 16 MB |
-| A command's output | 1 MB |
+| A command's output | 1 MB. On a slow connection, what hasn't been sent 5 seconds after the command ended is left out, and the output says so. |
 | A folder's listing | 500 entries |
 | Backup of a startup file | 2 MB a file. A larger one is noted when it changes but not backed up. The last 500 changes are kept. |
 | Web views | 8 tabs, 24 pages with their pop-ups |

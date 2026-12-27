@@ -24,9 +24,9 @@ use super::app::{
     App, Boot, ConfirmAction, Hit, Modal, PickKind, Picker, perm_label, thinking_name,
 };
 use super::ask;
-use super::markdown;
+use super::markdown::{self, Growing};
 use super::motif::{self, Sq};
-use super::pane::{ApprovalView, CompKind, Live, LiveCache, Pane};
+use super::pane::{ApprovalView, CompKind, Drawn, Live, LiveBlock, Pane};
 use super::text::{self, span};
 use super::theme::Theme;
 use super::transcript::{self, BotLook, Env, Speaker};
@@ -639,16 +639,16 @@ fn stable_split(s: &str) -> usize {
     last
 }
 
-/// The streaming message, cached per pane: only a pane whose stream moved
-/// (or whose indicator steps) is re-rendered.
-fn live_lines(
-    live: &Live,
-    cache: &mut LiveCache,
+/// The streaming message, kept as it was drawn: only a pane whose stream moved
+/// (or whose indicator steps) is rendered again, and of a long answer only
+/// the paragraph that is being written.
+fn draw_live(
+    live: &mut Live,
     env: &Env<'_>,
     header: Option<(&Speaker, bool)>,
     think: (Option<Instant>, Option<u64>),
     after_row: bool,
-) -> Vec<Line<'static>> {
+) {
     let mut h = DefaultHasher::new();
     (
         live.version,
@@ -684,74 +684,16 @@ fn live_lines(
             .hash(&mut h);
     }
     let key = h.finish();
-    if cache.key == key && !cache.lines.is_empty() {
-        return cache.lines.clone();
+    if live.drawn.key == key && !live.drawn.blocks.is_empty() {
+        return;
     }
-    // (a row?, lines)
-    let mut blocks: Vec<(bool, Vec<Line<'static>>)> = Vec::new();
-    for (i, p) in live.content.iter().enumerate() {
-        match p {
-            AssistantPart::Thinking { text: th, .. } => {
-                if !th.trim().is_empty() {
-                    let live_now = i == last && !live.ended;
-                    let lines = transcript::live_thinking(
-                        th,
-                        if live_now { think.0 } else { None },
-                        if live_now { None } else { think.1 },
-                        env,
-                    );
-                    blocks.push((!env.thinking, lines));
-                }
-            }
-            AssistantPart::Text { text: tx } => {
-                if tx.trim().is_empty() {
-                    continue;
-                }
-                let width = env.width.saturating_sub(2);
-                let split = stable_split(tx);
-                let mut lines = Vec::new();
-                if split > 0 {
-                    let reuse = matches!(&cache.prefix, Some((pi, sp, w, _)) if *pi == i && *sp == split && *w == width);
-                    if !reuse {
-                        let pre = markdown::render(&tx[..split], width, env.theme);
-                        cache.prefix = Some((i, split, width, pre));
-                    }
-                    if let Some((_, _, _, pre)) = &cache.prefix {
-                        lines.extend(pre.iter().cloned());
-                    }
-                    lines.push(Line::default());
-                    lines.extend(markdown::render(&tx[split..], width, env.theme));
-                } else {
-                    lines = markdown::render(tx, width, env.theme);
-                }
-                blocks.push((
-                    false,
-                    lines
-                        .into_iter()
-                        .map(|mut l| {
-                            if !l.spans.is_empty() {
-                                l.spans.insert(0, Span::raw("  "));
-                            }
-                            l
-                        })
-                        .collect(),
-                ));
-            }
-            AssistantPart::ToolCall {
-                name, arguments, ..
-            } => {
-                blocks.push((true, transcript::streaming_call(name, arguments, env)));
-            }
-        }
-    }
+    let mut old = std::mem::take(&mut live.drawn.blocks);
     let mut out = Vec::new();
     if let Some((sp, replying)) = header {
-        out.push(Line::default());
-        out.push(transcript::speaker_line(
-            sp,
-            env,
-            replying.then_some("is replying…"),
-        ));
+        out.push(LiveBlock::Lines(vec![
+            Line::default(),
+            transcript::speaker_line(sp, env, replying.then_some("is replying…")),
+        ]));
     }
     // Rows stack under rows; prose gets a blank line.
     let mut prev: Option<bool> = if header.is_some() {
@@ -762,22 +704,67 @@ fn live_lines(
         None
     };
     let mut first = true;
-    for (row, b) in blocks {
+    let mut gap = |row: bool| {
         let gap = match prev {
             Some(true) => !row,
             Some(false) => !(first && header.is_some()),
             None => true,
         };
-        if gap {
-            out.push(Line::default());
-        }
-        out.extend(b);
         prev = Some(row);
         first = false;
+        if gap { vec![Line::default()] } else { vec![] }
+    };
+    for (i, p) in live.content.iter().enumerate() {
+        match p {
+            AssistantPart::Thinking { text: th, .. } => {
+                if !th.trim().is_empty() {
+                    let live_now = i == last && !live.ended;
+                    let mut lines = gap(!env.thinking);
+                    lines.extend(transcript::live_thinking(
+                        th,
+                        if live_now { think.0 } else { None },
+                        if live_now { None } else { think.1 },
+                        env,
+                    ));
+                    out.push(LiveBlock::Lines(lines));
+                }
+            }
+            AssistantPart::Text { text: tx } => {
+                if tx.trim().is_empty() {
+                    continue;
+                }
+                let width = env.width.saturating_sub(2);
+                let split = stable_split(tx);
+                let mut lines = gap(false);
+                if split > 0 {
+                    let mut done = old
+                        .iter()
+                        .position(|b| matches!(b, LiveBlock::Finished(part, _) if *part == i))
+                        .map_or_else(
+                            || LiveBlock::Finished(i, Growing::default()),
+                            |n| old.swap_remove(n),
+                        );
+                    if let LiveBlock::Finished(_, text) = &mut done {
+                        text.go_on(&tx[..split], width, env.theme);
+                    }
+                    out.push(LiveBlock::Lines(lines));
+                    out.push(done);
+                    lines = vec![Line::default()];
+                }
+                let tail = markdown::render(&tx[split..], width, env.theme);
+                lines.extend(tail.into_iter().map(markdown::indented));
+                out.push(LiveBlock::Lines(lines));
+            }
+            AssistantPart::ToolCall {
+                name, arguments, ..
+            } => {
+                let mut lines = gap(true);
+                lines.extend(transcript::streaming_call(name, arguments, env));
+                out.push(LiveBlock::Lines(lines));
+            }
+        }
     }
-    cache.key = key;
-    cache.lines = out.clone();
-    out
+    live.drawn = Drawn { key, blocks: out };
 }
 
 fn draw_transcript(f: &mut Frame, r: Rect, ctx: &Ctx<'_>, p: &mut Pane) {
@@ -826,7 +813,7 @@ fn draw_transcript(f: &mut Frame, r: Rect, ctx: &Ctx<'_>, p: &mut Pane) {
         p.live_author.as_deref() == Some(tessera_core::tools::meta::CHECK_AUTHOR)
             || (l.content.iter().all(transcript::quiet_part) && p.transcript.quiet_check_open())
     };
-    let live = match p.live.as_ref() {
+    let live = match p.live.as_mut() {
         Some(l) if !quiet(l) => {
             let author = p.live_author.clone().or(bot_id.clone());
             let labelled = channel || bot_id.is_some();
@@ -837,24 +824,24 @@ fn draw_transcript(f: &mut Frame, r: Rect, ctx: &Ctx<'_>, p: &mut Pane) {
                 }
                 _ => None,
             };
-            live_lines(
+            draw_live(
                 l,
-                &mut p.live_cache,
                 &env,
                 header,
                 (p.think_started, p.think_live_ms),
                 after_row,
-            )
+            );
+            l.drawn.blocks.iter().map(|b| b.lines().len()).sum()
         }
-        _ => Vec::new(),
+        _ => 0,
     };
-    let intro: Vec<Line<'static>> = if p.transcript.is_empty() && live.is_empty() {
+    let intro: Vec<Line<'static>> = if p.transcript.is_empty() && live == 0 {
         welcome(ctx, p, width)
     } else {
         Vec::new()
     };
     let trailer: Vec<Line<'static>> =
-        if active && live.is_empty() && p.running.is_empty() && p.approvals.is_empty() {
+        if active && live == 0 && p.running.is_empty() && p.approvals.is_empty() {
             let label = match p.session.as_ref().map(|s| s.status) {
                 Some(SessionStatus::Compacting) => "Summarizing the conversation…",
                 _ => "Working…",
@@ -866,7 +853,7 @@ fn draw_transcript(f: &mut Frame, r: Rect, ctx: &Ctx<'_>, p: &mut Pane) {
         } else {
             vec![Line::default()]
         };
-    let total = intro.len() + total_items + live.len() + trailer.len();
+    let total = intro.len() + total_items + live + trailer.len();
 
     // Keep the viewport anchored while content grows below it.
     if p.scroll > 0 && width == p.last_width && total > p.last_total {
@@ -882,9 +869,11 @@ fn draw_transcript(f: &mut Frame, r: Rect, ctx: &Ctx<'_>, p: &mut Pane) {
     let buf = f.buffer_mut();
     let mut y = 0usize;
     let mut idx = 0usize;
+    let live = p.live.iter().filter(|_| live > 0);
     let blocks = std::iter::once(intro.as_slice())
         .chain(p.transcript.blocks())
-        .chain([live.as_slice(), trailer.as_slice()]);
+        .chain(live.flat_map(|l| l.drawn.blocks.iter().map(LiveBlock::lines)))
+        .chain([trailer.as_slice()]);
     'outer: for block in blocks {
         let len = block.len();
         if idx + len <= start {
@@ -2489,6 +2478,65 @@ pub(crate) mod tests {
         for c in term.backend().buffer().content() {
             assert!(c.fg == ratatui::style::Color::Reset && c.bg == ratatui::style::Color::Reset);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A long answer is drawn as fast at its end as at its beginning: what is
+    /// finished is neither rendered again nor copied.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_answer_costs_no_more_at_its_end() {
+        let (mut app, dir) = test_app().await;
+        app.pane_mut()
+            .apply_info(info("s1", SessionStatus::Running));
+        app.pane_mut().live = Some(Live {
+            content: vec![AssistantPart::Text {
+                text: "The first words.\n\n".into(),
+            }],
+            ..Live::default()
+        });
+        fn finished(app: &mut App) -> (*const Line<'static>, String) {
+            let live = app.pane_mut().live.as_ref().unwrap();
+            let done = live.drawn.blocks.iter().find_map(|b| match b {
+                LiveBlock::Finished(_, g) => Some(g.lines()),
+                _ => None,
+            });
+            let done = done.unwrap_or_default();
+            let last = done.last().map(text::line_text).unwrap_or_default();
+            (done.as_ptr(), last)
+        }
+        // The bytes of Markdown gone through for twenty more paragraphs.
+        let twenty = |app: &mut App, from: usize| {
+            markdown::tests::RENDERED.set(0);
+            for n in from..from + 20 {
+                for piece in [
+                    format!("Paragraph {n}, as long"),
+                    " as they are.\n\n".into(),
+                ] {
+                    let live = app.pane_mut().live.as_mut().unwrap();
+                    live.version += 1;
+                    let Some(AssistantPart::Text { text }) = live.content.last_mut() else {
+                        unreachable!();
+                    };
+                    text.push_str(&piece);
+                    let before = finished(app).0;
+                    let screen = shot(app, 80, 24);
+                    let (now, last) = finished(app);
+                    assert!(screen.contains(piece.trim_end()), "{screen}");
+                    if piece.ends_with('\n') {
+                        // More of the same paragraph: the lines above stay where they are.
+                        assert_eq!(before, now);
+                        assert!(last.contains(&format!("Paragraph {}, as", n - 1)) || n == 1);
+                    }
+                }
+            }
+            markdown::tests::RENDERED.get()
+        };
+        let early = twenty(&mut app, 1);
+        for n in 1..20 {
+            twenty(&mut app, 20 * n + 1);
+        }
+        let late = twenty(&mut app, 401);
+        assert!(late < early * 3 / 2, "{early} bytes at first, {late} later");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

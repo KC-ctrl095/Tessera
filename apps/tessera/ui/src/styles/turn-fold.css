@@ -29,7 +29,8 @@
 .failed-more { white-space: pre-line; }
 .step-time { font-size: var(--fs-s); font-weight: 400; color: var(--muted); white-space: pre; font-variant-numeric: tabular-nums; flex: none; }
 /* What the turn says stands close under its line, also while the words it takes the place of are still there, unseen. */
-:is(.item-fold, .turn-fold) + .item:has(.msg-assistant):not(.work-history),
+.item-fold + .item:has(.msg-assistant):not(.work-history),
+.turn-fold + .item:has(.msg-assistant):not(.work-history),
 .item-fold + .work-note[hidden] + .item:has(.msg-assistant):not(.work-history) { margin-top: calc(8px - var(--gap)); }
 .item-fold:not(:has(.turn-fold-head:not([hidden]))) + .item { margin-top: 0; }
 @container pane (max-width: 390px) {
@@ -42,4 +43,4 @@
   .plan-mark { transition: color var(--t); }
 }
 /* (Not the turn just watched: what was read under its line stays where it is. And not one of which something goes on.) */
-.no-work > .item-fold:not(.watched):has(.turn-fold:not(.open, .live, .goes)):not(:has(.plan-mark:not([data-state="done"]))) { display: none; }
+:is(.no-work, .no-work > .item-page) > .item-fold:not(.watched):has(.turn-fold:not(.open, .live, .goes)):not(:has(.plan-mark:not([data-state="done"]))) { display: none; }

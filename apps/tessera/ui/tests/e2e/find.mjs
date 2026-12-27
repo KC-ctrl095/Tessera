@@ -1,7 +1,8 @@
 // Finding (Ctrl+F): one bar for a chat, a note, a file, a terminal and a web page, in the place of the tile's header, where nothing can lie over
 // it. Which hit of how many, every one of them marked, the one that one is at in view and standing out. In a chat also
 // what is folded away: only what holds the hit opens, and closes again with the next. Escape and Back leave.
-import { check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
+import path from "node:path";
+import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
 
 const ws = (p, js) => p.eval(`__mod('lib/workspace.ts').then(m => { ${js} })`);
 const CTRL = 2, SHIFT = 8;
@@ -128,6 +129,59 @@ run(async () => {
   await sleep(300);
   await p.click(".find-close");
   await sleep(200);
+
+  console.log("— a hit of the search over all chats");
+  const step = (command, description, text, details) => ["bash", { command, description }, undefined, { exit_code: 0, duration_ms: 2000, ...details }, text];
+  const shelves = (at, words) => Array.from({ length: 400 }, (_, i) => (i === at ? words : `[${i + 1}/400] shelf ${i + 1} is full of seed trays`)).concat("[exit 0 · 2.0s]").join("\n");
+  const seed = (id, title, ...calls) => mock("/__mock/live-wall", { phase: "seed", between: true, id, title, ask: "What is on the shelves?", turn: [{ calls }] }).then(() => mock("/__mock/live-wall", { phase: "finish", text: "Nothing is missing." }));
+  await seed("ses_find_old", "Last year's shelves", step("make list", "List the shelves", shelves(20, "[21/400] a winch-handle, bent")));
+  for (let i = 0; i < 62; i++) {
+    await mock("/__mock/live-wall", { phase: "ask", text: `And shelf ${i + 1}?` });
+    await mock("/__mock/live-wall", { phase: "finish", text: "It is full." });
+  }
+  await seed("ses_find_shelves", "Shelves", step("make list", "List the shelves", shelves(210, "[211/400] the spare crank-wheel")), step("make tidy", "Tidy up", "Moved the gooseneck\n[exit 0 · 2.0s]", { diff: "--- a/shelves.md\n+++ b/shelves.md\n@@ -1 +1 @@\n-one\n+two" }));
+  /** Where a hit led: the word that stands out, its step, what the bar says, and the steps that are open. */
+  const led = async (p) => {
+    await p.waitFor(`document.querySelector('.find-bar')`, 4000).catch(() => {});
+    await sleep(600);
+    const { now, seen, step } = await marks(p);
+    return { now, seen, step: step && /List the shelves/.test(step), says: await says(p), typed: await p.eval(`document.querySelector('.find-field input')?.value`), open: await p.eval(`document.querySelectorAll('.pane.focused .tool.open').length`) };
+  };
+  const right = (at, words, says) => at.now === words && at.seen && at.step && at.typed === words && at.says === says && at.open === 1;
+  const search = async (words) => {
+    await p.key("k", "KeyK", CTRL, 75);
+    await p.waitFor(`document.querySelector('.palette input')`);
+    await p.type(words);
+    await p.waitFor(`document.querySelector('.palette [aria-selected=true] .hit-snippet')`);
+    const hit = await p.eval(`document.querySelector('.palette [aria-selected=true]').textContent`);
+    await p.key("Enter", "Enter", 0, 13);
+    return hit;
+  };
+  const named = await search("crank-wheel");
+  let at = await led(p);
+  check(/Output/.test(named) && right(at, "crank-wheel", "1 of 1"), "in what a step printed, it leads to the line: its step is open, the word stands out, and the bar has it", [named, at]);
+  check((await where(p)) === "find", "…with the cursor in the bar, to go on from there", await where(p));
+  await p.shot(path.join(SHOTS, "find-output-1440.png"));
+  await p.key("Escape", "Escape", 0, 27);
+  await sleep(300);
+  await search("trays crank-wheel");
+  at = await led(p);
+  check(right(at, "crank-wheel", "1 of 1"), "words that stand apart there lead to the longest of them", at);
+  await p.eval(`document.querySelector('.pane.focused .transcript').scrollTop = 0`);
+  await sleep(200);
+  await search("crank-wheel");
+  await sleep(300);
+  at = await led(p);
+  check(right(at, "crank-wheel", "1 of 1"), "the same hit once more, with the bar open, leads there again", at);
+  await search("winch-handle");
+  at = await led(p);
+  check(right(at, "winch-handle", "1 of 1+") || right(at, "winch-handle", "1 of 1"), "one far back in another chat as well", at);
+  await p.key("Escape", "Escape", 0, 27);
+  await sleep(300);
+  await search("gooseneck");
+  await p.waitFor(`document.querySelector('.pane.focused .flash')`);
+  check(!(await bar(p)), "words the page doesn't have lead to the message, as every other hit does", await bar(p));
+  await sleep(300);
 
   console.log("— a note");
   const lines = Array.from({ length: 120 }, (_, i) => (i % 40 === 5 ? `Buy a tent peg, number ${i}` : `Line ${i}`));
@@ -356,6 +410,22 @@ run(async () => {
     await t.eval(`history.back()`);
     await sleep(400);
     check(!(await bar(t)) && (await t.eval(`!!document.querySelector('.transcript [data-seq]')`)), "Back closes the bar and stays in the chat");
+    // A hit of the search over all chats, marked "Output".
+    await t.eval(`__mod('lib/ui.ts').then((m) => m.setDrawerOpen(true))`);
+    await t.waitFor(`document.querySelector('.drawer-layer.open .sb-search input')`);
+    await sleep(350);
+    await t.eval(`(() => { const i = document.querySelector('.drawer-layer.open .sb-search input'); i.focus(); i.value = 'crank-wheel'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await t.waitFor(`document.querySelector('.drawer-layer.open .hit')`);
+    await sleep(300);
+    const hit = await t.box(".drawer-layer.open .hit");
+    await t.tap(hit.cx, hit.cy);
+    const to = await led(t);
+    check(right(to, "crank-wheel", "1 of 1") && (await bar(t)).inHead, "a hit in what a step printed leads to the line", to);
+    check(!(await t.eval(`document.activeElement?.matches('input, textarea')`)), "…without the keyboard coming up over it", await t.eval(`document.activeElement?.outerHTML.slice(0, 80)`));
+    await t.shot(path.join(SHOTS, `find-output-${w}.png`));
+    await t.eval(`history.back()`);
+    await sleep(400);
+    check(!(await bar(t)) && (await t.eval(`document.querySelector('.pane.focused .transcript').textContent.includes('What is on the shelves?')`)), "Back closes the bar and stays there");
     await t.close();
   }
 

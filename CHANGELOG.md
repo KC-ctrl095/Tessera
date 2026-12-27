@@ -5,9 +5,167 @@ on top. The downloads are on the [releases page](../../releases).
 
 To see your version, open **Settings → Updates**, or type `tessera --version`.
 
+- [0.3.1](#031), December 27, 2026
 - [0.3.0](#030), December 25, 2026
 - [0.2.0](#020), December 6, 2026
 - [0.1.0](#010), October 26, 2026
+
+## 0.3.1
+
+December 27, 2026
+
+The same Tessera, faster and lighter everywhere. Nothing new to learn, and
+nothing was taken away. Two faults on phones are gone too: if you use the app on
+a phone, take this version soon.
+
+### Faster
+
+**Claude answers sooner.** Claude Code gets ready while you write, not only after
+you press send. In our test the first word came after 0.6 seconds instead of 1.4.
+Nothing is asked and nothing is used up before you send.
+
+**Long chats stay quick.** Scrolling up through thousands of messages takes a
+third of the time it took and doesn't jump while you read. Typing in such a chat
+keeps up with you.
+
+**An answer that is being written** costs a phone or a computer much less. Only
+the new words are drawn now, not the whole paragraph again and again. In our
+tests that is 60 percent less work for plain words, 70 on a phone, and a third
+less for a table. (A long block of code costs nearly what it did.) So other chats
+stay quick meanwhile, and a battery lasts longer.
+
+**The app opens sooner**, above all on a slow phone or a slow line. In our test
+with a phone's network the newest message was there after 0.9 seconds instead of
+1.7. In a browser the first picture comes after 0.1 seconds instead of 0.9. What
+travels is packed: a start needs 261 KB instead of 805.
+
+**An open app fetches only the chats you look at.** With many chats at work it
+used to download the words of all of them. With twelve at work that is 0.9
+instead of 5.9 MB a second.
+
+**Your other computers answer sooner** over a slow line. A command there needs
+half as many trips.
+
+**Search** answers while you type, also with hundreds of thousands of messages.
+
+**The server starts at once**, however many chats it holds. It used to read every
+one of them before it answered. In our test with 22,600 chats on a slow disk the
+first start took 79 seconds and every later one 44. Now that is 4 seconds, and
+less than one from then on.
+
+### Lighter
+
+**Many agents cost the server much less.** One step of an agent takes 40 percent
+less work than before. With many long chats at once the difference is far
+greater: in our endurance test with twelve of them the agents slowed down to a
+sixth of their pace. Now they keep it. And when the work is done, memory goes
+back: a quarter of an hour later the server held 54 MB instead of 106.
+
+**Long Claude chats use up a plan more slowly.** Tessera no longer repeats an
+agent's plan and your memory with every message. In our test chat of 60 turns
+Claude had to read about a quarter less.
+
+**Quiet when nobody looks.** The desktop app on Linux and the phone app take
+their news in one go while they are out of sight, instead of all the time. An
+open terminal on Windows no longer looks a hundred times a second whether there
+is something new.
+
+### Repaired
+
+**A chat that waits for long work says so, and goes on.** While a training or a
+download runs for hours, the list, the tab and the chat now say what it waits for
+and when it looks again. Where it went on by itself, the chat shows after how
+long and why. An agent that says "I'll look again in an hour" is now held to it.
+Before, such a chat could simply rest until you wrote. A bot's chat can wait like
+this too, and nothing is called finished while its chat still waits.
+
+**Work that Claude sent off on its own is left alone.** When Claude started a
+training with `nohup`, it could end ten minutes after the answer, together with
+the idle Claude Code. Now it runs on, as in Claude Code's own terminal, until it
+is done or you stop the chat's work, and Claude is asked to follow it.
+
+**Long work is no longer cut off after twelve hours.** That was a guard against
+a chat that got stuck, but it went by the clock alone. Now only a chat in which
+nothing new came for twelve hours is paused. The same goes for helpers, builds
+and training runs that Claude leaves running in the background.
+
+**A page you swipe on a phone glides to its place.** It moved for a moment and
+then jumped the last third of the way. So did everything else that Tessera moves
+by itself, on every device: a window that fills the screen or trades places, a
+photo you swipe away, a message that goes in, an alert that leaves.
+
+**Phones: a message that waited for the network** kept the processor at full
+speed until it was sent. So did a file being saved, an update and an open
+sign-in.
+
+**Phones: alerts that never came.** Whoever had never touched a notification
+setting got none once the app was away for a while.
+
+**Chats stay where they are.** Your own message no longer sits too low and jumps
+as the answer begins. A chat that fits into its window stands in it whole. A page
+with photos keeps its place while they load, and the photo you look at comes
+first.
+
+**After a gap in the connection** every list and chat shows what really happened
+meanwhile. Stop, Pin, Archive, Rename and Delete pressed without a network say
+that they wait. They are done when it is back, if the app is still open.
+
+**What a step says is so.** The output of a stopped command is what it printed. A
+long output says how much is left out. Time a card waited for you is no longer
+counted as work, also over a restart. A hit in a command's output leads to that
+line.
+
+**Undo the changes** leaves alone what you change in a file while the question
+is open, and says so.
+
+**A password you replace stays hidden** like the new one. Only a very simple one
+doesn't, such as a plain word or a simple number.
+
+**Tessera's own folder on another disk.** If you moved it and left a link in its
+place, commands were kept away from the link but not always from the real folder.
+Now both are off limits.
+
+**A task or a bot deleted on one device** no longer comes back when you press
+Save in a form that was still open on another.
+
+**Usage** opens at once also with years of history, keeps one colour for each
+model, and says "Free" only for what runs on your own computers.
+
+**What you wrote stays in a very long chat.** When a chat outgrows its AI, the
+agent goes on from a summary that repeats your first and your latest messages
+word for word. After a restart of the server the next summary knew only what came
+since the one before. Now it looks at the whole chat again. (Chats with Claude
+Code make their own summaries and never had this fault.)
+
+**Notes.** "Compare" shows whole lines, first theirs and then yours. An open
+"Version history" follows other devices.
+
+**`tessera run`** gave the right answer and then sometimes ended as if it had
+crashed.
+
+**A folder's own Claude Code setup** that changes in the middle of a chat waits
+for your OK. YOLO chats still don't ask.
+
+**Terminals on an older Windows** could fold long lines at the wrong place until
+their window changed its size. That happened on Windows Server 2022, not on
+Windows 11.
+
+**Commands beside a busy server.** `tessera sessions`, `doctor`, `run` and
+`notify` opened the data themselves when the server took longer than five
+seconds to answer, and chats at work were marked as cut off. Now they say that
+the server is busy.
+
+**The database.** SQLite is the newest of its line, without a very rare fault
+that could damage a database.
+
+### Good to know
+
+- After the update each server looks through its older chats and writes its
+  search index anew, once, in the background. With very many chats that takes
+  some minutes. Everything works meanwhile.
+- The logo at the start stands a little lower and smaller, and no longer jumps.
+- On Linux the strip beside a window you make larger has the page's colour
+  instead of white.
 
 ## 0.3.0
 

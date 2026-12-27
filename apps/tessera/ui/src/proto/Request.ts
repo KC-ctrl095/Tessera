@@ -56,7 +56,7 @@ import type { VoiceLinkOpen } from "./VoiceLinkOpen";
 /**
  * A client → server call. Each variant's response type is documented.
  */
-export type Request = { "method": "hello", "params": { client: string, version: string, } } | { "method": "negotiate_events" } | { "method": "list_sessions", "params": { archived: boolean, } } | { "method": "list_session_page", "params": { archived: boolean, limit: number | null, before: SessionListCursor | null,
+export type Request = { "method": "hello", "params": { client: string, version: string, } } | { "method": "negotiate_events" } | { "method": "negotiate_pictures" } | { "method": "follow_chats", "params": { session_ids: Array<string>, } } | { "method": "list_sessions", "params": { archived: boolean, } } | { "method": "list_session_page", "params": { archived: boolean, limit: number | null, before: SessionListCursor | null,
 /**
  * Open tiles, even if old, archived, private, a helper or a job.
  */
@@ -97,7 +97,7 @@ subagents: boolean | null, } } | { "method": "order_pins", "params": { session_i
 /**
  * With `start`: as in `send`.
  */
-client_id?: string, } } | { "method": "take_back", "params": { session_id: string, id: string, } } | { "method": "try_again", "params": { session_id: string, } } | { "method": "set_session_daybreak", "params": { session_id: string, enabled: boolean, } } | { "method": "dequeue", "params": { session_id: string, index: number, id?: string, } } | { "method": "get_queued_attachments", "params": { session_id: string, id: string, } } | { "method": "edit_queued", "params": { session_id: string, index: number, text: string, attachments?: QueuedAttachmentEdit, } } | { "method": "move_queued", "params": { session_id: string, id: string, before?: string, } } | { "method": "steer_queued", "params": { session_id: string, index: number, id?: string, } } | { "method": "interrupt_queued", "params": { session_id: string, index: number, id?: string, } } | { "method": "list_boards", "params": { session_id?: string, } } | { "method": "get_board", "params": { id: string, } } | { "method": "get_page_preview", "params": { session_id: string, id: string, } } | { "method": "create_board", "params": { session_id: string, title: string, content: BoardContent, placed?: boolean, } } | { "method": "delete_board", "params": { id: string, } } | { "method": "answer_board", "params": { id: string, ask_id: string, answer: AskAnswer, } } | { "method": "board_fetch", "params": { id: string, method: string, path: string, headers: Array<[string, string]>,
+client_id?: string, } } | { "method": "take_back", "params": { session_id: string, id: string, } } | { "method": "try_again", "params": { session_id: string, } } | { "method": "get_ready", "params": { session_id: string, } } | { "method": "get_new_chat_ready", "params": { cwd: string | null, model: ModelRef | null, bot_id: string | null, thinking: ThinkingLevel | null, permission: PermissionMode | null, fast: boolean | null, subagents: boolean | null, } } | { "method": "set_session_daybreak", "params": { session_id: string, enabled: boolean, } } | { "method": "dequeue", "params": { session_id: string, index: number, id?: string, } } | { "method": "get_queued_attachments", "params": { session_id: string, id: string, } } | { "method": "edit_queued", "params": { session_id: string, index: number, text: string, attachments?: QueuedAttachmentEdit, } } | { "method": "move_queued", "params": { session_id: string, id: string, before?: string, } } | { "method": "steer_queued", "params": { session_id: string, index: number, id?: string, } } | { "method": "interrupt_queued", "params": { session_id: string, index: number, id?: string, } } | { "method": "list_boards", "params": { session_id?: string, } } | { "method": "get_board", "params": { id: string, } } | { "method": "get_page_preview", "params": { session_id: string, id: string, } } | { "method": "create_board", "params": { session_id: string, title: string, content: BoardContent, placed?: boolean, } } | { "method": "delete_board", "params": { id: string, } } | { "method": "answer_board", "params": { id: string, ask_id: string, answer: AskAnswer, } } | { "method": "board_fetch", "params": { id: string, method: string, path: string, headers: Array<[string, string]>,
 /**
  * Base64.
  */
@@ -114,7 +114,12 @@ client_id?: string, } } | { "method": "keep_note_text", "params": { id: string, 
  * (`by_day`) are the device's own. Empty (older clients): the
  * server's time zone.
  */
-utc_offsets?: Array<UtcOffset>, } } | { "method": "set_subscription", "params": { provider: string, plan?: string, monthly_usd?: number, } } | { "method": "set_model_price", "params": { provider: string, model: string, price?: Price, } } | { "method": "set_model_small", "params": { provider: string, model: string, mode: SmallMode, } } | { "method": "set_model_room", "params": { provider: string, model: string, tokens?: number, } } | { "method": "set_model_reply", "params": { provider: string, model: string, tokens?: number, } } | { "method": "fork_session", "params": { session_id: string, at_seq?: number, } } | { "method": "rewind", "params": { session_id: string, to_seq: number, files: boolean, conversation: boolean, dry_run: boolean, } } | { "method": "edit_message", "params": { session_id: string,
+utc_offsets?: Array<UtcOffset>,
+/**
+ * `by_day` begins with this day (`YYYY-MM-DD`): the device has
+ * the ones before. Absent: every day of the period.
+ */
+days_from?: string, } } | { "method": "set_subscription", "params": { provider: string, plan?: string, monthly_usd?: number, } } | { "method": "set_model_price", "params": { provider: string, model: string, price?: Price, } } | { "method": "set_model_small", "params": { provider: string, model: string, mode: SmallMode, } } | { "method": "set_model_room", "params": { provider: string, model: string, tokens?: number, } } | { "method": "set_model_reply", "params": { provider: string, model: string, tokens?: number, } } | { "method": "fork_session", "params": { session_id: string, at_seq?: number, } } | { "method": "rewind", "params": { session_id: string, to_seq: number, files: boolean, conversation: boolean, dry_run: boolean, } } | { "method": "edit_message", "params": { session_id: string,
 /**
  * The message's `seq` and `ts`: another one in its place is left alone.
  */

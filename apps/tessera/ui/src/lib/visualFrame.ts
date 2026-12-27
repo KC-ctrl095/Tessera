@@ -359,36 +359,36 @@ export function visualQuery(box: HTMLElement, theme: "light" | "dark"): Record<s
 
 // ── coming near the viewport ────────────────────────────────────────────
 
-const observers = new WeakMap<Element, IntersectionObserver>();
+/** One for all who watch from as far, by the scrolling chat. */
+const observers = new WeakMap<Node, Record<string, IntersectionObserver>>();
 const watchers = new WeakMap<Element, (near: boolean) => void>();
-let viewportObserver: IntersectionObserver | undefined;
 
 /** How far outside the visible part of the chat a visual is already drawn. */
 const NEAR = "900px 0px";
 
 /** Call `cb` with whether `el` is near the visible part of its scrolling chat; returns the unwatch. */
-export function watchNear(el: HTMLElement, cb: (near: boolean) => void): () => void {
+export function watchNear(el: HTMLElement, cb: (near: boolean) => void, margin = NEAR): () => void {
   if (typeof IntersectionObserver === "undefined") {
     cb(true);
     return () => {};
   }
-  const root = el.closest(".transcript");
-  let io: IntersectionObserver;
-  const handler = (entries: IntersectionObserverEntry[]) => {
+  const root = el.closest(".transcript"), of = observers.get(root ?? document) ?? {};
+  observers.set(root ?? document, of);
+  const io = of[margin] ??= new IntersectionObserver((entries) => {
     for (const en of entries) watchers.get(en.target)?.(en.isIntersecting);
-  };
-  if (root) {
-    io = observers.get(root) ?? new IntersectionObserver(handler, { root, rootMargin: NEAR });
-    observers.set(root, io);
-  } else {
-    io = viewportObserver ??= new IntersectionObserver(handler, { rootMargin: NEAR });
-  }
+  }, { root, rootMargin: margin });
   watchers.set(el, cb);
   io.observe(el);
   return () => {
     io.unobserve(el);
     watchers.delete(el);
   };
+}
+
+/** How far the row `el` stands in is from the middle of the screen now (for nothing inside a row the browser doesn't draw has a place). */
+export function fromMiddle(el: Element): number {
+  const { top, bottom } = (el.closest(".item") ?? el).getBoundingClientRect(), middle = innerHeight / 2;
+  return Math.max(0, top - middle, middle - bottom);
 }
 
 /** Call `cb` once `el` is below the visible part of its scrolling chat (above it, whatever it does moves what is in view); returns the unwatch. */

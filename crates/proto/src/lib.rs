@@ -128,13 +128,34 @@ wire! {
     #[serde(tag = "type", rename_all = "snake_case")]
     pub enum ContentPart {
         Text { text: String },
-        /// Base64 image data.
+        /// Base64 image data, or where it is (`negotiate_pictures`).
         Image {
             mime: String,
-            #[cfg_attr(feature = "ts", ts(type = "string"))]
+            #[cfg_attr(feature = "ts", ts(as = "PictureData"))]
             data: Picture,
         },
     }
+
+    /// A message's big picture, told of instead of sent: `id` works in
+    /// `read_shared_file`.
+    #[derive(Eq)]
+    pub struct PictureRef {
+        pub id: String,
+        /// Its bytes.
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
+        pub size: u64,
+        /// Its sides as it is drawn. Absent where the picture doesn't say so itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        pub width: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        pub height: Option<u32>,
+    }
+
+    /// [`Picture`] as it is written.
+    #[serde(untagged)]
+    pub enum PictureData { Text(String), Told(PictureRef) }
 
     #[serde(tag = "type", rename_all = "snake_case")]
     pub enum AssistantPart {
@@ -2058,6 +2079,10 @@ wire! {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         pub try_again: bool,
+        /// Supports `get_ready` and `get_new_chat_ready`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        pub gets_ready: bool,
         /// Tells of commands in the background how they go on and how they
         /// ended (`SessionInfo::commands`), and supports `stop_command`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2086,6 +2111,11 @@ wire! {
         /// Compact board events can be enabled with `negotiate_events`.
         #[serde(default)]
         pub light_events: bool,
+        /// Messages without their big pictures can be enabled with
+        /// `negotiate_pictures`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        pub pictures_apart: bool,
         /// Bot chat access can be set separately from work memory.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
@@ -2702,6 +2732,12 @@ wire! {
         /// the period would have cost at API prices.
         #[serde(default)]
         pub subscriptions: Vec<SubscriptionInfo>,
+        /// When the first request of all was recorded: a device that wants
+        /// the whole history asks for it in parts, back to here. Absent:
+        /// there is none, or an older server.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+        pub first: Option<u64>,
     }
 
     #[derive(Default)]
@@ -4144,11 +4180,19 @@ wire! {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         pub files_only: bool,
+        /// For `run`: the server makes the agent's text from what came live
+        /// (`node_progress`), so the answer needs only the last lines, how
+        /// the command ended, and not all of it a second time. Older servers
+        /// send none, older machines answer with all of it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        pub live: bool,
     }
 
     /// A machine's answer to a `node_call`.
     pub struct NodeResult {
-        /// Text for the agent (already scrubbed of credential-looking values).
+        /// Text for the agent (already scrubbed of credential-looking values;
+        /// only its end when the call said `live` and output came live).
         pub output: String,
         pub ok: bool,
         /// The machine refused it (its scope, pause or state): nothing ran.
@@ -4501,6 +4545,18 @@ wire! {
         /// → true. This connection accepts board metadata with `content_ref`.
         /// Fetch large bodies with `get_board` only when they are shown.
         NegotiateEvents,
+        /// → true. This connection is told of big pictures in messages
+        /// (`PictureRef`) and asks for those that are shown.
+        NegotiatePictures,
+        /// → true. From now on what is said and done in a chat comes only for
+        /// the chats this connection holds: the ones named here, those it asks
+        /// for (`get_session`, `get_session_page`) and those it creates. Of
+        /// every other chat comes what a list of chats and a notification
+        /// need, never its words: `session_updated` without `task`,
+        /// `entry_noted` instead of `entry_added`, of `stream_delta` the
+        /// first of each part, empty, and no `tool_output` or
+        /// `entries_changed`. Sent again it names all of them anew.
+        FollowChats { #[serde(default)] session_ids: Vec<String> },
         /// → `Vec<SessionInfo>`
         ListSessions { #[serde(default)] archived: bool },
         /// → `SessionListPage`. Cheap bounded metadata, not full chat details.
@@ -4592,6 +4648,24 @@ wire! {
         /// that failed (status `error`), which goes on from what the chat
         /// holds. Changes nothing in any other state.
         TryAgain { session_id: String },
+        /// → null. Someone writes the next message of this chat. One that runs
+        /// in Claude Code has it started by the time they send it. Says nothing
+        /// of what is written and changes nothing anybody sees. An app sends it
+        /// once per chat and few minutes (`ServerInfo.gets_ready`).
+        GetReady { session_id: String },
+        /// → null. The same for a chat that doesn't exist yet: someone writes
+        /// its first message. With what `create_session` and `update_session`
+        /// are given for it then. It is made by those alone, and shows nowhere
+        /// before.
+        GetNewChatReady {
+            #[serde(default)] cwd: Option<String>,
+            #[serde(default)] model: Option<ModelRef>,
+            #[serde(default)] bot_id: Option<String>,
+            #[serde(default)] thinking: Option<ThinkingLevel>,
+            #[serde(default)] permission: Option<PermissionMode>,
+            #[serde(default)] fast: Option<bool>,
+            #[serde(default)] subagents: Option<bool>,
+        },
         /// → `SessionInfo`. Opt this chat into Daybreak Blue. Enabling requires
         /// confirmed access for its current OpenAI model. Off by default.
         SetSessionDaybreak { session_id: String, enabled: bool },
@@ -4805,6 +4879,11 @@ wire! {
             #[serde(default, skip_serializing_if = "Vec::is_empty")]
             #[cfg_attr(feature = "ts", ts(as = "Option<Vec<UtcOffset>>", optional))]
             utc_offsets: Vec<UtcOffset>,
+            /// `by_day` begins with this day (`YYYY-MM-DD`): the device has
+            /// the ones before. Absent: every day of the period.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts", ts(optional))]
+            days_from: Option<String>,
         },
         /// → null. The flat-fee plan a provider is billed by (e.g.
         /// `openai-codex`): its name and monthly fee in US dollars, shown
@@ -5976,6 +6055,16 @@ wire! {
         },
         /// A persisted history item.
         EntryAdded { session_id: String, entry: Entry },
+        /// An item was added to a chat this connection doesn't follow
+        /// (`follow_chats`). `call_id`: it is that call's result.
+        EntryNoted {
+            session_id: String,
+            #[cfg_attr(feature = "ts", ts(type = "number"))]
+            seq: u64,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts", ts(optional))]
+            call_id: Option<String>,
+        },
         /// Persisted items were rewritten in place (a secret was moved out of
         /// the conversation): replace the shown ones that have these `seq`s.
         EntriesChanged { session_id: String, entries: Vec<Entry> },
@@ -6109,8 +6198,14 @@ wire! {
         BrowserDialogClosed { board_id: String },
         /// Machines were added, removed, came online, went offline, were
         /// paused or changed what they allow, or a device connected or went
-        /// away: fetch `list_machines` (and `list_devices`).
-        MachinesChanged,
+        /// away: fetch `list_machines` (and `list_devices`). With `activity`
+        /// only what runs on them or ran last is new (`running`, `recent`):
+        /// who doesn't show that has nothing to fetch.
+        MachinesChanged {
+            #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+            #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+            activity: bool,
+        },
         /// A notification for the user, sent only to the devices that take
         /// them: show it when `sent`; a scheduled one (not `sent` yet) tells
         /// a phone when to wake up.
@@ -6307,6 +6402,21 @@ pub mod e2e {
         /// session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub proof: Option<String>,
+        /// The server may pack what it sends (docs/PROTOCOL.md, "Packed
+        /// messages"). Absent from devices before this: it doesn't.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub unpacks: Option<Unpacks>,
+    }
+
+    /// Which packed messages a device opens.
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+    pub struct Unpacks {
+        /// Those of at least so many bytes before packing: below, opening
+        /// one costs this device more than the bytes it saves.
+        pub from: u32,
+        /// The number of the protocol's words it has, for small messages.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub words: Option<u32>,
     }
 
     /// What a browser's [`SessionAuth::proof`] signs, before the handshake hash.
@@ -6879,6 +6989,7 @@ impl Event {
             Event::SessionRemoved { session_id }
             | Event::SessionRewound { session_id, .. }
             | Event::EntryAdded { session_id, .. }
+            | Event::EntryNoted { session_id, .. }
             | Event::EntriesChanged { session_id, .. }
             | Event::StreamStarted { session_id, .. }
             | Event::StreamDelta { session_id, .. }
@@ -6899,6 +7010,26 @@ impl Event {
 
 #[cfg(test)]
 mod tests {
+    /// An app from before `activity` reads `machines_changed` as ever, and
+    /// what an older server sends reads as "everything may be new".
+    #[test]
+    fn machines_changed_reads_in_old_and_new_apps() {
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Before {
+            MachinesChanged,
+        }
+        let of = |activity| serde_json::to_string(&Event::MachinesChanged { activity }).unwrap();
+        for sent in [of(true), of(false)] {
+            let Before::MachinesChanged = serde_json::from_str(&sent).unwrap();
+        }
+        assert_eq!(of(false), r#"{"type":"machines_changed"}"#);
+        assert!(matches!(
+            serde_json::from_str(&of(false)).unwrap(),
+            Event::MachinesChanged { activity: false }
+        ));
+    }
+
     #[test]
     fn an_older_transcript_is_not_confirmation() {
         let old: super::Transcript =
@@ -7435,6 +7566,9 @@ mod tests {
 /// Serving a whiteboard's HTML as an isolated page: the same strict policy
 /// wherever it is shown (the apps' custom protocol, the server's own page).
 pub mod board {
+    use std::io::Read as _;
+    use std::sync::OnceLock;
+
     /// No network at all: scripts only from the page itself and the bundled
     /// libraries, styles only from the page, images, fonts and media only
     /// from data: and blob: URLs.
@@ -7491,23 +7625,28 @@ pub mod board {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
     }
 
+    /// A library a board can use. It lies in the program packed (build.rs), is
+    /// opened by the first board that asks for it, and kept.
+    struct Lib {
+        path: &'static str,
+        mime: &'static str,
+        packed: &'static [u8],
+        open: OnceLock<Vec<u8>>,
+    }
+
     macro_rules! lib {
         ($path:literal, $mime:literal) => {
-            (
-                $path,
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../assets/board-lib/",
-                    $path
-                ))
-                .as_slice(),
-                $mime,
-            )
+            Lib {
+                path: $path,
+                mime: $mime,
+                packed: include_bytes!(concat!(env!("OUT_DIR"), "/board-lib/", $path)),
+                open: OnceLock::new(),
+            }
         };
     }
 
     /// Libraries a board can use, served under `/board-lib/`.
-    const LIBS: &[(&str, &[u8], &str)] = &[
+    static LIBS: [Lib; 7] = [
         lib!("three.module.js", "text/javascript"),
         lib!("three-addons/controls/OrbitControls.js", "text/javascript"),
         lib!(
@@ -7522,9 +7661,16 @@ pub mod board {
 
     /// A bundled library by its path under `/board-lib/`.
     pub fn lib(path: &str) -> Option<(&'static [u8], &'static str)> {
-        LIBS.iter()
-            .find(|(p, ..)| *p == path)
-            .map(|(_, b, m)| (*b, *m))
+        let lib = LIBS.iter().find(|l| l.path == path)?;
+        let text = lib.open.get_or_init(|| {
+            let mut text = Vec::new();
+            flate2::read::DeflateDecoder::new(lib.packed)
+                .read_to_end(&mut text)
+                .expect("packed by build.rs");
+            text.shrink_to_fit();
+            text
+        });
+        Some((text, lib.mime))
     }
 
     /// How a board's page is drawn, from the query of its address:
@@ -7727,6 +7873,27 @@ pub mod board {
                     assert_eq!(prefix.find("<script>"), Some(shim));
                 }
             }
+        }
+
+        /// A megabyte of text that few people ever need takes little room in
+        /// the program, and a board gets it byte for byte.
+        #[test]
+        fn libraries_lie_packed_and_come_out_whole() {
+            let packed: usize = LIBS.iter().map(|l| l.packed.len()).sum();
+            assert!(packed < 300_000, "{packed} bytes in the program");
+            let files = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/board-lib");
+            for l in &LIBS {
+                let file = std::fs::read(format!("{files}/{}", l.path)).unwrap();
+                let (first, mime) = lib(l.path).unwrap();
+                assert!(first == file, "{}", l.path);
+                assert_eq!(mime, "text/javascript");
+                assert_eq!(
+                    first.as_ptr(),
+                    lib(l.path).unwrap().0.as_ptr(),
+                    "opened once"
+                );
+            }
+            assert!(lib("measure.js").is_none());
         }
 
         #[test]

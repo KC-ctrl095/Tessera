@@ -39,6 +39,8 @@ export interface WindowEffects {
 }
 export const windowEffects = () => native<WindowEffects>("window_effects");
 export const setSeeThrough = (on: boolean) => native<WindowEffects>("set_see_through", { on });
+/** The page's theme, for what shows where the page isn't yet while the window grows. */
+export const pageGround = (light: boolean) => native<null>("page_ground", { light });
 
 export interface LocalServerInfo {
   /** The `tessera` CLI is installed. */

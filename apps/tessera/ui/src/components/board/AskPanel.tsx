@@ -5,7 +5,7 @@ import type { AskAnswer } from "../../proto/AskAnswer";
 import type { Whiteboard } from "../../proto/Whiteboard";
 import { answerAsk, choiceNotes } from "../../lib/boardControls";
 import { answering, cardAnswered, cardShown, pressedTwice, tooSoon } from "../../lib/cardKeys";
-import { pressable } from "../../lib/cardPress";
+import { pressable, tooEarly } from "../../lib/cardPress";
 import { plainWords } from "../../lib/stepWords";
 import { state } from "../../lib/store";
 import { coarsePointer } from "../../lib/util";
@@ -85,7 +85,7 @@ export function AskPanel(props: { board: Whiteboard; where: "tile" | "chat"; pan
       : null;
     if (!act) return;
     e.preventDefault();
-    if (!e.repeat && !tooSoon(e)) void act();
+    if (!e.repeat && !tooSoon(e, tooEarly(card))) void act();
   };
 
   const Answer = (b: { icon: IconName; words: string; key?: string; main?: boolean; off?: boolean; sent?: boolean; act: () => void }) => (

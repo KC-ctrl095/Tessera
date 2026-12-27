@@ -5,6 +5,7 @@
 import { Show, lazy } from "solid-js";
 import { dropAlerts } from "../lib/alerts";
 import { inboxItems, inboxOpen, inboxUnread, setInboxOpen } from "../lib/inboxState";
+import { refreshInbox } from "../lib/notificationInbox";
 import { allNeeds } from "../lib/store";
 import { Icon } from "./icons";
 
@@ -13,7 +14,7 @@ const NotificationInbox = lazy(() => import("./NotificationInbox"));
 export function openInbox() {
   dropAlerts();
   setInboxOpen(true);
-  void import("../lib/notificationInbox").then((m) => m.refreshInbox());
+  void refreshInbox();
 }
 
 export function NotificationBell(props: { class?: string }) {

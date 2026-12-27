@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn bot(n: usize, instructions: String) -> Bot {
     serde_json::from_value(serde_json::json!({
-        "id": format!("big{n}"), "name": format!("Big {n}"), "handle": format!("big{n}"), "avatar": "B",
+        "id": "", "name": format!("Big {n}"), "handle": format!("big{n}"), "avatar": "B",
         "color": "#336699", "role": "r", "personality": "p",
         "instructions": instructions, "permission": "default", "tools": "read_only"
     }))

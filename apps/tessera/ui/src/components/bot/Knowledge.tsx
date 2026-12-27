@@ -1,8 +1,9 @@
 // A bot's knowledge: notes from the library it knows (`Bot.knowledge`, note
 // ids). Pick notes, or add a text / Markdown file: it becomes a note (yours)
 // and the bot knows it. Files are read here and never uploaded as files.
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { NoteInfo } from "../../proto/NoteInfo";
+import { keepFieldInView } from "../../lib/fieldInView";
 import { fileDestination } from "../../lib/workspace";
 import { NOTE_MAX, rememberNote } from "../../lib/notes";
 import { api, state } from "../../lib/store";
@@ -117,7 +118,7 @@ export function KnowledgeEditor(props: { ids: string[]; onChange: (ids: string[]
           </ul>
         </Show>
         <Show when={picking()}>
-          <div class="kn-pick">
+          <div class="kn-pick" data-keep ref={(el) => onCleanup(keepFieldInView(el))}>
             <label class="kn-search">
               <Icon name="search" size={14} />
               <input value={q()} placeholder="Find a note" aria-label="Find a note" onInput={(e) => setQ(e.currentTarget.value)} />

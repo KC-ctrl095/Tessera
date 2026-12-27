@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -90,6 +91,16 @@ pub(super) struct Guardrails {
     last_repeat: Option<String>,
     pub verify: Verification,
     pub memory_refusals: std::sync::Arc<crate::tools::memory_result::Refusals>,
+    /// What this turn started last that runs on by itself.
+    pub runs_on: Option<RunsOn>,
+}
+
+/// Work that a command started and let go of (`nohup train &`): nothing here
+/// follows it.
+pub(super) struct RunsOn {
+    pub command: String,
+    /// On another computer.
+    pub machine: bool,
 }
 
 struct Repeated {
@@ -262,6 +273,7 @@ impl Guardrails {
             last_repeat: None,
             verify,
             memory_refusals: Default::default(),
+            runs_on: None,
         }
     }
 
@@ -348,6 +360,7 @@ impl Guardrails {
         self.edit_noted.clear();
         self.tool_failures.clear();
         self.memory_refusals = Default::default();
+        self.runs_on = None;
         self.context_trimmed();
     }
 
@@ -366,6 +379,15 @@ impl Guardrails {
         {
             self.unchanged = self.unchanged.saturating_add(1);
             return None;
+        }
+        let runs = |of: &str| name == of && !out.is_error;
+        let machine = runs("machines") && args["action"] == "run";
+        if (machine || runs("bash"))
+            && let Some(command) = args["command"].as_str()
+            && crate::tools::bash::queue::runs_on(command)
+        {
+            let command = crate::util::one_line(command, 100);
+            self.runs_on = Some(RunsOn { command, machine });
         }
         let seen = self.verify.observe(name, args, out);
         let machine_change = name == "machines"
@@ -430,8 +452,11 @@ impl Guardrails {
                     }
                 }
                 ContentPart::Text { text } => hash.update(text),
+                // (Of its megabytes only whether they are the same ones: their
+                // SHA-256 takes a small server longer than the whole step.)
                 ContentPart::Image { data, .. } => {
-                    hash.update(crate::llm::pictures::digest(data).unwrap_or_default());
+                    let text = data.text().unwrap_or_default();
+                    hash.update(self.repeats.hasher().hash_one(&*text).to_le_bytes());
                 }
             }
             hash.update("\0");
@@ -1150,6 +1175,26 @@ mod tests {
 
     fn fail(text: &str) -> ToolOutput {
         ToolOutput::error(text)
+    }
+
+    /// Whether a picture is the same one again shows without its digest, which
+    /// takes a small server twenty milliseconds.
+    #[test]
+    fn a_picture_that_comes_back_is_only_compared() {
+        let mut guard = guard(LoopLimits::default());
+        let notes = ["A", "A", "B", "B", "B"].map(|letter| {
+            let data: tessera_proto::Picture = letter.repeat(1 << 20).into();
+            let mut out = ToolOutput::text("plot.png");
+            out.content.push(ContentPart::Image {
+                mime: "image/png".into(),
+                data: data.clone(),
+            });
+            let note = guard.observe("read", &json!({"path": "plot.png"}), &out);
+            let made = data.digest(|_| [7; 32]).unwrap() != [7; 32];
+            assert!(!made, "nobody needed its digest");
+            note.is_some()
+        });
+        assert_eq!(notes, [false, false, false, false, true]);
     }
 
     #[test]

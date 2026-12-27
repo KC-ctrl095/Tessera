@@ -202,7 +202,7 @@ function observe() {
     if (answer) {
       const y = answer.getBoundingClientRect().top;
       // (Its place in what the page holds: that can begin lower than the view, so that nothing being read moves.)
-      const seen = { y, at, page: y - box.top + at - (parseFloat(content.style.marginTop) || 0) };
+      const lead = parseFloat(content.style.marginTop) || 0, seen = { y, at, lead, page: y - box.top + at - lead };
       if (!folded) { out.answer ??= y; out.before = seen; }
       else out.finished ??= seen;
       out.drift = Math.max(out.drift, Math.abs(y - (folded ? out.finished.y : out.answer)));
@@ -501,9 +501,10 @@ run(async () => {
       check(r.report && r.returned && !r.besideText, `${w} the latest words give way to a report and to the answer, and go on under the report`, { report: r.report, returned: r.returned, beside: r.besideText });
       check(r.lines >= 15 && !r.shifts.length && r.places.length === 2, `${w} no line already being read moved more than one pixel, but for the line that made way for the plan, once`, { places: r.places, shifts: r.shifts });
       check(r.streamed && !r.missing && r.drift < 1 && r.held >= 1000 && r.folded && r.painted > 200, `${w} first answer line steady before and after the idle fold`, { drift: r.drift, missing: r.missing, streamed: r.streamed, folded: r.folded, held: r.held, painted: r.painted });
-      // The plan and the report fold away above the answer: the page goes back by as much, also with nothing to scroll.
+      // The plan and the report fold away above the answer, and there is room for all that is left: the chat stands whole in the
+      // view then, from the question on and with no gap over it (stays-whole.mjs). The answer goes up for that, once (above).
       const gone = r.before.page - r.finished.page;
-      check(gone > 0 && Math.abs(r.before.y - r.finished.y) <= 1.5, `${w} the answer's first line stays where it is in the view when the turn folds`, { gone, before: r.before, finished: r.finished });
+      check(gone > 0 && !r.finished.at && !r.finished.lead && r.finished.y < r.before.y, `${w} the chat stands whole when the turn folds, and the answer goes up with what folds away over it`, { gone, before: r.before, finished: r.finished });
       const tops = [r.room?.from ?? 0, ...(r.room?.steps ?? [])];
       const moves = tops.slice(1).map((t, i) => t - tops[i]).filter(d => Math.abs(d) >= 1);
       const moved = tops.at(-1) - tops[0];

@@ -145,7 +145,7 @@ async function unit(p) {
     const p = box.querySelector('p:last-of-type');
     const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
     const t1 = walker.nextNode();
-    document.getSelection().setBaseAndExtent(t1, 4, t1, 13);
+    md.select(t1, 4, t1, 13);
     const picked = document.getSelection().toString();
     for (const more of [' in', ' small', ' pieces', ' with \`code', ' spans\` too.']) r.update((r.src || para) + more, false);
     out.selTail = document.getSelection().toString() === picked;
@@ -166,7 +166,7 @@ async function unit(p) {
     const cfence = '\\u0060\\u0060\\u0060ts\\n' + Array.from({ length: 400 }, (_, k) => '  const r' + k + ' = await client.request("x", { since: ' + k + ' });').join('\\n') + '\\n\\u0060\\u0060\\u0060\\n\\nAfter the code.';
     cr.update(cfence.slice(0, 9000), false);
     const ct = cbox.querySelector('code').firstChild;
-    document.getSelection().setBaseAndExtent(ct, 5000, ct, 5040);
+    md.select(ct, 5000, ct, 5040);
     const cpicked = document.getSelection().toString();
     cr.update(cfence, false);
     await idle(cbox);
@@ -256,6 +256,8 @@ async function streamRun(p, ws, label, mobile, throttle) {
     const p = ${tailP};
     const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
     const t = w.nextNode();
+    // The browser tells of it first, whoever marks words, and however (\`byHand\` does it for real).
+    p.dispatchEvent(new Event('selectstart', { bubbles: true, cancelable: true }));
     document.getSelection().setBaseAndExtent(t, 0, t, Math.min(40, t.data.length));
     const md = document.querySelector('${T} .msg-assistant .md');
     md.firstElementChild.__mark = 'reply';
@@ -331,9 +333,12 @@ async function streamRun(p, ws, label, mobile, throttle) {
     whole.append(md.renderMarkdownFragment(${JSON.stringify(text)}));
     md.enhance(whole, true);
     const think = document.querySelector('${T} .thinking.open .thinking-body .md');
+    // (A table wider than the page is told so once it is laid out, lib/markdown.ts fadesAside. The other one never was.)
+    const drawn = el.cloneNode(true);
+    for (const wide of drawn.querySelectorAll('.table-wrap.goes-on')) wide.classList.remove('goes-on');
     return {
-      same: el.innerHTML === whole.innerHTML,
-      len: [el.innerHTML.length, whole.innerHTML.length],
+      same: drawn.innerHTML === whole.innerHTML,
+      len: [drawn.innerHTML.length, whole.innerHTML.length],
       kept: el.firstElementChild.__mark === 'reply',
       inItem: !!el.closest('.item'),
       sameRow: el.closest('.item').__mark === 'row',
@@ -357,6 +362,51 @@ async function streamRun(p, ws, label, mobile, throttle) {
   const gap = await p.eval(`(() => { const t = document.querySelector('${T}'); return Math.round(t.scrollHeight - t.scrollTop - t.clientHeight); })()`);
   check(gap <= 2, `${label}: "Jump to latest" goes back to the end (${gap}px off)`);
   return { mon, info };
+}
+
+/**
+ * A word marked by hand in the paragraph being written. The app remembers that nothing is marked until something could have
+ * been (lib/markdown.ts `selected`): that has to hold for what a mouse and a finger do, with pieces coming all the while.
+ */
+async function byHand(p, ws, label, mobile) {
+  const { id } = (await ws.rpc("create_session", { title: "Marked by hand" })).result;
+  await open(p, id);
+  const piece = (text) => ws.rpc("mock_stream_delta", { session_id: id, text });
+  const last = `[...document.querySelectorAll('${T} .msg-assistant .md > p')].at(-1)`;
+  await piece("Settled block first.\n\nFor a workshop this is plenty: two cores handle a dozen chats. ");
+  await p.waitFor(`${last}?.textContent.includes('a dozen chats')`);
+  // (Slowly enough that all of it is drawn anew with every piece: the beginning of a longer one no longer is, lib/mdstream.ts FIX_AFTER.)
+  let writes = true;
+  const written = (async () => { for (; writes; await sleep(30)) await piece("And on. "); })();
+  await sleep(300);
+  const at = await p.eval(`(() => { const r = document.createRange(), t = document.createTreeWalker(${last}, NodeFilter.SHOW_TEXT).nextNode(); r.setStart(t, 6); r.setEnd(t, 14); const b = r.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
+  const mouse = (type, clickCount = 1) => p.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount });
+  if (mobile) {
+    // The browser's own long press: here only a finger made of the mouse has one, and its events are never acknowledged.
+    await p.send("Emulation.setEmitTouchEventsForMouse", { enabled: true, configuration: "mobile" });
+    void mouse("mousePressed");
+    await until(p, "String(getSelection())", 3000);
+    void mouse("mouseReleased");
+    await sleep(120);
+    await p.send("Emulation.setEmitTouchEventsForMouse", { enabled: false });
+  } else for (const n of [1, 2]) for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, n);
+  const marked = () => p.eval(`(() => {
+    const s = document.getSelection(), p = ${last}, r = document.createRange();
+    r.selectNodeContents(p);
+    if (p.contains(s.anchorNode)) r.setEnd(s.anchorNode, s.anchorOffset);
+    return { word: String(s), after: String(r), of: p.textContent.length };
+  })()`);
+  const right = (m) => m.word === "workshop" && m.after === "For a ";
+  const first = await marked();
+  const on = await until(p, `${last}.textContent.length > ${first.of + 150}`);
+  const later = await marked();
+  writes = false;
+  await written;
+  check(on && right(first) && right(later), `${label}: a word marked with ${mobile ? "a long press" : "a double click"} in the paragraph being written stays marked as it goes on (${first.of} → ${later.of} characters)`, { first, later });
+  await ws.rpc("mock_stream_delta", { session_id: id, finish: true });
+  await until(p, `!document.querySelector('${T} .md.streaming')`);
+  const end = await marked();
+  check(right(end), `${label}: …and once the answer is complete`, end);
 }
 
 /** A running tool's output grows in place (appended, not replaced) and its collapsed tail is its last lines. */
@@ -414,6 +464,7 @@ run(async () => {
       await p.shot(`${SHOTS}/stream-done-${label}-${t}.png`);
     }
     await toolRun(p, ws, label);
+    await byHand(p, ws, label, mobile);
     console.log("errors", p.errors);
     check(!p.errors.length, `${label}: no page errors`, p.errors);
     await p.close();

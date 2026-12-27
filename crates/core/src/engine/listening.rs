@@ -54,6 +54,9 @@ pub(super) struct Listening {
     /// Since when an approval or a question has been open to the person:
     /// meanwhile the turn doesn't work, and its clock stands still.
     asked_at: Option<Instant>,
+    /// For how long one was open already when this start of the server took
+    /// the chat up (ms): counted when the wait is over.
+    before: u64,
     /// For how long that was (ms): the next result says so.
     waited: u64,
     /// The same for the whole turn.
@@ -167,7 +170,11 @@ impl RtState {
         let asking = self.info.status == SessionStatus::AwaitingApproval;
         let since = std::mem::replace(&mut self.listening.asked_at, asking.then_some(now));
         let waited = since.map_or(Duration::ZERO, |at| now - at);
-        let ms = waited.as_millis() as u64;
+        let mut ms = waited.as_millis() as u64;
+        // Not yet as the card is shown again: another start may still come.
+        if since.is_some() || !asking {
+            ms += std::mem::take(&mut self.listening.before);
+        }
         self.info.waited_ms += ms;
         // The same for the clock in the lists.
         if let Some(since) = &mut self.info.now.since {
@@ -175,6 +182,10 @@ impl RtState {
         }
         self.listening.waited += ms;
         self.listening.turn_waited += waited;
+    }
+
+    pub(super) fn waited_before(&mut self, ms: u64) {
+        self.listening.before = ms;
     }
 
     /// The result about to be written says how long the person was waited

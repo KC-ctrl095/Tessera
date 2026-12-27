@@ -459,10 +459,16 @@ window.addEventListener("resize", () => ws.setViewport({ w: window.innerWidth, h
 const sessionOf = (p: Pane | undefined) => (p?.content.type === "chat" ? p.content.sessionId : null);
 
 // The store resyncs whatever the tiles show (every workspace).
-setOpenSessionsProvider(() =>
-  Object.values(ws.panes)
-    .map(sessionOf)
-    .filter((x): x is string => !!x),
+setOpenSessionsProvider(
+  () =>
+    Object.values(ws.panes)
+      .map(sessionOf)
+      .filter((x): x is string => !!x),
+  // (Beside a phone's page there are more tiles, not seen yet.)
+  () => {
+    const w = ws.cur();
+    return (ws.mode() === "tile" && !w.maximized() ? w.order() : [w.focused()]).map((id) => sessionOf(ws.panes[id ?? ""])).filter((x): x is string => !!x);
+  },
 );
 
 /** What a tile showed is gone: so is the tile. Nobody closed it here, whoever is writing elsewhere goes on writing. */
@@ -2044,7 +2050,7 @@ export type ComposerMemory = { attachments: Attachment[]; preparing: number; tok
 let attachmentToken = 0;
 const [attachmentDrafts, setAttachmentDrafts] = createStore<Record<string, ComposerMemory>>({});
 export const composerAttachments = (identity: string) => attachmentDrafts[identity]?.attachments ?? [];
-export const attachmentsPreparing = (identity: string) => !!attachmentDrafts[identity]?.preparing;
+export const attachmentsPreparing = (identity: string) => !!attachmentDrafts[identity]?.preparing || composerAttachments(identity).some((a) => a.told);
 let signIn = 0;
 /** What was begun under one sign-in ends with it. */
 export const signInGeneration = () => signIn;

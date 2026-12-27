@@ -37,5 +37,13 @@ const root = document.getElementById("root")!;
 // there (no connection, no tiles), so it can't change what the app keeps.
 const fileWindow = fileWindowToken();
 const FileWindow = lazy(() => import("./components/files/FileWindow").then(m => ({ default: m.FileWindow })));
-if (fileWindow) render(() => <FileWindow token={fileWindow} />, root);
-else render(() => <App />, root);
+// The built page doesn't hold its first picture back for the styles (build/start-page.mjs). The app waits for them, or for
+// the word that they are lost, and starts once: switched on, a lost sheet is asked for again in some browsers.
+const styles = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"][media="not all"]');
+const start = () => {
+  if (styles) styles.media = "all";
+  root.replaceChildren(); // That picture goes: the app draws the same one.
+  render(() => (fileWindow ? <FileWindow token={fileWindow} /> : <App />), root);
+};
+if (!styles || styles.sheet) start();
+else void new Promise((done) => (styles.onload = styles.onerror = done)).then(start);

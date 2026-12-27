@@ -653,7 +653,7 @@ pub fn small_specs(specs: Vec<ToolSpec>, s: &Small) -> Vec<ToolSpec> {
                     }
                     .into();
                     t.parameters =
-                        json!({"type": "object", "properties": props, "required": ["path"]});
+                        json!({"type": "object", "properties": props, "required": ["path"]}).into();
                 }
                 "task" => {
                     t.description = TASK_SMALL.into();
@@ -664,7 +664,7 @@ pub fn small_specs(specs: Vec<ToolSpec>, s: &Small) -> Vec<ToolSpec> {
                             "plan": {"type": "array", "items": {"type": "string"}},
                             "done": {"type": "array", "items": {"type": "integer"}}
                         }
-                    });
+                    }).into();
                 }
                 "docs" => t.description = DOCS_SMALL.into(),
                 "whiteboard" if !extra => {
@@ -678,7 +678,7 @@ pub fn small_specs(specs: Vec<ToolSpec>, s: &Small) -> Vec<ToolSpec> {
                             "options": {"type": "array", "items": {"type": "string"}}
                         },
                         "required": ["action", "prompt"]
-                    });
+                    }).into();
                 }
                 name if !extra && !CORE_TOOLS.contains(&name) => return None,
                 _ => {}
@@ -1040,7 +1040,7 @@ pub mod check {
         vec![ToolSpec {
             name: TOOL.into(),
             description: "The current date and time.".into(),
-            parameters: json!({"type": "object", "properties": {}}),
+            parameters: json!({"type": "object", "properties": {}}).into(),
         }]
     }
 
@@ -1064,6 +1064,7 @@ pub mod check {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::Said;
 
     fn p(id: &str) -> Profile {
         profile(id, None)
@@ -1293,7 +1294,7 @@ mod tests {
         ToolSpec {
             name: name.into(),
             description: format!("{name} in full"),
-            parameters: json!({"type": "object"}),
+            parameters: json!({"type": "object"}).into(),
         }
     }
 
@@ -1411,7 +1412,7 @@ mod tests {
             "{}\nTypes: explore (search).",
             crate::tools::meta::AGENT_INTRO
         );
-        specs[6].parameters = json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]});
+        specs[6].parameters = json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}).into();
         let names = |s: &[ToolSpec]| s.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
         let lean = lean_start_specs(specs.clone(), &LeanStart::default());
         // The user's own MCP tools and a language server stay.
@@ -1560,8 +1561,8 @@ mod tests {
         );
         let mut called = Vec::new();
         for m in &a {
-            match m {
-                Msg::Assistant(parts) => {
+            match m.said() {
+                Said::Assistant(parts) => {
                     for part in parts {
                         if let AssistantPart::ToolCall { id, name, .. } = part {
                             assert_eq!(mistral_id(id), *id, "ids fit every template");
@@ -1569,11 +1570,11 @@ mod tests {
                         }
                     }
                 }
-                Msg::ToolResult { call_id, name, .. } => {
+                Said::ToolResult { call_id, name, .. } => {
                     let (id, n) = called.last().unwrap();
-                    assert_eq!((call_id, name), (id, n));
+                    assert_eq!((call_id, name), (id.as_str(), n.as_str()));
                 }
-                Msg::User(_) => {}
+                Said::User(_) => {}
             }
         }
         for t in EXAMPLE_TOOLS {

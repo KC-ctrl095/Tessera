@@ -146,7 +146,7 @@ fn tool_tokens(req: &Value, prefix: &str) -> u64 {
                 &[tessera_core::llm::ToolSpec {
                     name: t["function"]["name"].as_str().unwrap().into(),
                     description: t["function"]["description"].as_str().unwrap_or("").into(),
-                    parameters: t["function"]["parameters"].clone(),
+                    parameters: t["function"]["parameters"].clone().into(),
                 }],
                 &[],
             )

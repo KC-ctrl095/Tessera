@@ -86,7 +86,7 @@
 .need-where {
   color: var(--faint);
 }
-.need-why > * + *::before {
+.need-why > :not(:first-child)::before {
   content: " · ";
   color: var(--faint);
 }

@@ -174,6 +174,10 @@ export class Page {
     await this.send("Page.addScriptToEvaluateOnNewDocument", {
       source: `window.__mod = (n) => { const want = '/src/' + n; const hit = performance.getEntriesByType('resource').map((e) => e.name).filter((u) => { try { return new URL(u).pathname === want; } catch { return false; } }).pop(); return import(hit ?? want); };`,
     });
+    // …and its libraries: "solid-js", "solid-js_store", "dompurify". (On the built page both come from built.config.mjs.)
+    await this.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: "window.__lib = (name) => import(performance.getEntriesByType('resource').map((e) => e.name).find((u) => new URL(u).pathname.endsWith('/' + name + '.js')));",
+    });
     await this.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.__paints = ${paints};` });
     // The browser lists 250 loaded files and forgets the rest. The app has more: what loads late would seem never to come.
     await this.send("Page.addScriptToEvaluateOnNewDocument", { source: "performance.setResourceTimingBufferSize(5000);" });
@@ -575,11 +579,11 @@ export function finish() {
 }
 
 /** A plain WebSocket client for the mock (no UI). */
-export async function wsClient(name = "script") {
+export async function wsClient(name = "script", more = "") {
   const pr = await fetch(MOCK + "/api/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: await pairingCode(), device_name: name }) });
   const { token } = await pr.json();
   if (!token) throw new Error("pairing failed");
-  const ws = new WebSocket(MOCK.replace("http", "ws") + `/api/ws?token=${token}`);
+  const ws = new WebSocket(MOCK.replace("http", "ws") + `/api/ws?token=${token}${more}`);
   const events = [];
   const pending = new Map();
   let id = 0;

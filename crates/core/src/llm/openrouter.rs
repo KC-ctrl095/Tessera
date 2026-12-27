@@ -19,7 +19,8 @@ fn needs_markers(model: &str) -> bool {
     m.starts_with("anthropic/") || m.starts_with("~anthropic/") || m.contains("claude")
 }
 
-/// Add caching to a request body built by `openai_chat::build_body`.
+/// Add caching to a request of `openai_chat`. Whether its system prompt gets a
+/// mark too.
 ///
 /// For Claude: a breakpoint on the system prompt (which, with the tools
 /// before it, never changes in a session) and the automatic one that
@@ -27,49 +28,65 @@ fn needs_markers(model: &str) -> bool {
 /// marker of its own; OpenRouter places it on every Claude host). The
 /// `session_id` (`cache_key`, the chat's id) keeps the conversation on the
 /// provider that holds its cache, for every model.
-pub fn add_caching(body: &mut Value, model: &str, session: &str) {
+pub fn add_caching(body: &mut Value, model: &str, session: &str) -> bool {
     if !session.is_empty() && session.len() <= 256 {
         body["session_id"] = json!(session);
     }
-    if !needs_markers(model) {
-        return;
+    let marked = needs_markers(model);
+    if marked {
+        body["cache_control"] = json!({"type": "ephemeral"});
     }
-    if let Some(sys) = body
-        .get_mut("messages")
-        .and_then(|m| m.get_mut(0))
-        .filter(|m| m["role"] == "system")
-        && let Some(text) = sys["content"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-    {
-        sys["content"] =
-            json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]);
-    }
-    body["cache_control"] = json!({"type": "ephemeral"});
+    marked
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn body() -> Value {
-        json!({
-            "model": "m",
-            "messages": [
-                {"role": "system", "content": "You are helpful."},
-                {"role": "user", "content": "hi"},
-                {"role": "assistant", "content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
-                {"role": "tool", "tool_call_id": "c1", "content": "data"}
+    /// A small conversation as OpenRouter gets it.
+    fn sent(system: &str, model: &str, session: &str) -> Value {
+        use super::super::{LlmRequest, Msg, openai_chat};
+        use tessera_proto::{AssistantPart, ContentPart, ThinkingLevel};
+        let req = LlmRequest {
+            model: model.into(),
+            system: system.into(),
+            messages: vec![
+                Msg::User(vec![ContentPart::text("hi")]),
+                Msg::Assistant(vec![AssistantPart::ToolCall {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    arguments: json!({}),
+                }]),
+                Msg::ToolResult {
+                    call_id: "c1".into(),
+                    name: "read".into(),
+                    content: vec![ContentPart::text("data")],
+                    is_error: false,
+                },
             ],
-            "stream": true
-        })
+            tools: vec![],
+            thinking: ThinkingLevel::Auto,
+            max_output: None,
+            cache_key: session.into(),
+            fast: false,
+            daybreak: false,
+            no_tool_calls: false,
+        };
+        let ep = openai_chat::Endpoint {
+            http: &reqwest::Client::new(),
+            base_url: "https://openrouter.ai/api/v1",
+            headers: &[],
+            style: crate::thinking::ChatStyle::OpenRouter,
+            vision: false,
+            replay: Default::default(),
+            wire: &Default::default(),
+        };
+        openai_chat::request_body(&ep, &req)
     }
 
     #[test]
     fn claude_gets_a_system_breakpoint_and_the_automatic_one() {
-        let mut b = body();
-        add_caching(&mut b, "anthropic/claude-sonnet-5.5", "sess-1");
+        let b = sent("You are helpful.", "anthropic/claude-sonnet-5.5", "sess-1");
         assert_eq!(
             b["messages"][0]["content"],
             json!([{"type": "text", "text": "You are helpful.", "cache_control": {"type": "ephemeral"}}])
@@ -88,15 +105,13 @@ mod tests {
             "google/gemini-3-pro",
             "deepseek/deepseek-v3.2",
         ] {
-            let mut b = body();
-            add_caching(&mut b, model, "sess-1");
+            let b = sent("You are helpful.", model, "sess-1");
             assert_eq!(b["messages"][0]["content"], "You are helpful.", "{model}");
             assert!(b.get("cache_control").is_none(), "{model}");
             assert_eq!(b["session_id"], "sess-1");
         }
         // No usable session id: nothing added.
-        let mut b = body();
-        add_caching(&mut b, "openai/gpt-6.1", "");
+        let b = sent("You are helpful.", "openai/gpt-6.1", "");
         assert!(b.get("session_id").is_none());
     }
 
@@ -114,9 +129,7 @@ mod tests {
 
     #[test]
     fn an_empty_system_prompt_gets_no_marker() {
-        let mut b = body();
-        b["messages"][0]["content"] = json!("");
-        add_caching(&mut b, "anthropic/claude-opus-5.5", "s");
+        let b = sent("", "anthropic/claude-opus-5.5", "s");
         assert_eq!(b["messages"][0]["content"], "");
         assert_eq!(b["cache_control"], json!({"type": "ephemeral"}));
     }

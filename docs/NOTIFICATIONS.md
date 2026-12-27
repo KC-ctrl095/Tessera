@@ -103,8 +103,10 @@ computer for news.
 
 - **With the app open,** alerts come at once.
 - **After you leave the app** it stays connected for up to five minutes while a
-  chat works, and for 30 seconds when none does. **Faster alerts while
-  working** turns this off.
+  chat works. When none does, Android may cut the connection within seconds, so
+  the phone looks for news once more, about a minute after you left. With
+  **Faster alerts while working** switched off, it does the same while a chat
+  works.
 - **With the app closed,** the phone looks for news about every 15 minutes, and
   when a reminder is due. In deep sleep Android can make that much longer.
 

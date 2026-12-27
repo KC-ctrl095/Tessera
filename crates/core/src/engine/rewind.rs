@@ -48,6 +48,10 @@ impl RtState {
 /// How long an edited message waits for the work it stops.
 const STOPS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Why a file stays that the person was shown as one that goes back or goes.
+/// (The apps look for these words, `ui/src/lib/rewindAction.ts`.)
+const CHANGED_MEANWHILE: &str = "changed meanwhile, by a command or by hand";
+
 /// A changed message on its way into the place of the one it was.
 struct Edited {
     /// The one it was: its seq and when it was sent.
@@ -535,6 +539,14 @@ impl Inner {
             depth: 0,
             cleared: None,
         };
+        // The person may have written in a file since they were asked: only
+        // what they were shown goes, and what the agent itself left there.
+        let rt = self.rt(&res.session.id).ok();
+        let shown_then = rt
+            .as_ref()
+            .map(|rt| std::mem::take(&mut rt.st.lock().files_shown))
+            .unwrap_or_default();
+        let mut shown_now = HashMap::new();
         for (path, (first, last)) in snaps {
             let p = Path::new(path);
             let name = shown(path);
@@ -560,6 +572,15 @@ impl Inner {
                 Some(before) => {
                     if current.as_deref() == Some(before.as_slice()) {
                         continue; // already as it was
+                    }
+                    let known = [last.after_hash.as_ref(), shown_then.get(path)];
+                    if let Some(now) = &current_hash {
+                        if dry_run {
+                            shown_now.insert(path.clone(), now.clone());
+                        } else if known != [None, None] && !known.contains(&Some(now)) {
+                            skip(res, CHANGED_MEANWHILE.into());
+                            continue;
+                        }
                     }
                     if let (Some(after), Some(now)) = (&last.after_hash, &current_hash)
                         && after != now
@@ -594,13 +615,18 @@ impl Inner {
                     };
                     match &last.after_hash {
                         Some(after) if *after == now => {
-                            if !dry_run && let Err(e) = crate::tools::file_object::Destination::prepare_guarded(p,
+                            if dry_run {
+                                shown_now.insert(path.clone(), now);
+                            } else if let Err(e) = crate::tools::file_object::Destination::prepare_guarded(p,
                                 |p| crate::tools::files::authorize_file(p, &ctx, false), ctx.admission.clone())
                                 .and_then(|d| d.delete(current.as_deref().unwrap()).map_err(|e| e.to_string())) {
                                 skip(res, format!("could not delete it: {e}"));
                                 continue;
                             }
                             res.deleted.push(name.clone());
+                        }
+                        _ if shown_then.contains_key(path) => {
+                            skip(res, CHANGED_MEANWHILE.into())
                         }
                         Some(_) => skip(
                             res,
@@ -615,6 +641,9 @@ impl Inner {
                     }
                 }
             }
+        }
+        if let Some(rt) = rt.filter(|_| dry_run) {
+            rt.st.lock().files_shown = shown_now;
         }
     }
 }

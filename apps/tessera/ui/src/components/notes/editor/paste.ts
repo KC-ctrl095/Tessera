@@ -10,6 +10,7 @@ import { EditorView } from "@codemirror/view";
 import { clipboardFiles, dropMayHide, droppedFiles, pasteMayHide, transferFiles } from "../../../lib/clipboard";
 import { fileDestination } from "../../../lib/workspace";
 import { altFor, uploadPicture } from "../../../lib/noteAssets";
+import { blobAt } from "../../../lib/toldPicture";
 import { toast, toastError } from "../../../lib/ui";
 import { noteHooks } from "./hooks";
 
@@ -30,7 +31,7 @@ interface Style {
 /** A picture in pasted HTML that must go to the server first (`data:`), by placeholder. */
 export interface PastedPicture {
   token: string;
-  dataUrl: string;
+  file: File;
   alt: string;
 }
 
@@ -115,9 +116,12 @@ class Converter {
   img(el: HTMLImageElement): string {
     const src = el.getAttribute("src") ?? "";
     const alt = (el.getAttribute("alt") ?? "").replace(/[[\]\n]+/g, " ").trim();
-    if (/^data:image\/(png|jpe?g|gif|webp);base64,/i.test(src)) {
+    // (A picture of a chat here, copied with the words around it: its address says nothing to anybody else.)
+    const shown = blobAt(src);
+    if (shown || /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(src)) {
       const token = `uploading-${Math.random().toString(36).slice(2, 10)}`;
-      this.pictures.push({ token, dataUrl: src, alt });
+      const name = alt || "Pasted picture";
+      this.pictures.push({ token, file: shown ? new File([shown], name, { type: shown.type }) : dataFile(src, name), alt });
       return `![${alt}](${token})`;
     }
     if (/^https?:\/\//i.test(src)) return `![${alt}](${src.replace(/[()\s]/g, (c) => encodeURIComponent(c))})`;
@@ -266,6 +270,10 @@ export function addPictures(view: EditorView, files: File[], at: number) {
   const line = view.state.doc.lineAt(at);
   if (at > line.from && at < line.to) at = line.to;
   placeBlock(view, md, at);
+  // Picked in a menu, with nobody writing here, the caret is behind them now, but the browser still has it where it was. A
+  // tap on that very place would be no change to the browser, so the editor would never hear of it.
+  const seen = getSelection();
+  if (view.root.activeElement !== view.contentDOM && view.contentDOM.contains(seen?.focusNode ?? null)) seen!.removeAllRanges();
   for (const it of items) void finishUpload(view, it.token, () => uploadPicture(it.f));
 }
 
@@ -338,9 +346,8 @@ function pasteRich(view: EditorView, html: string, plain: string): boolean {
     placeBlock(view, md, r.from);
   } else view.dispatch({ changes: { from: r.from, to: r.to, insert: md }, selection: EditorSelection.cursor(r.from + md.length), scrollIntoView: true, userEvent: "input.paste" });
   for (const p of pictures) {
-    const file = dataFile(p.dataUrl, p.alt || "Pasted picture");
-    pending.set(p.token, URL.createObjectURL(file));
-    void finishUpload(view, p.token, () => uploadPicture(file));
+    pending.set(p.token, URL.createObjectURL(p.file));
+    void finishUpload(view, p.token, () => uploadPicture(p.file));
   }
   return true;
 }

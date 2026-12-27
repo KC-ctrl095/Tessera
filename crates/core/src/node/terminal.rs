@@ -16,6 +16,7 @@ use tessera_proto::{
 use tokio::sync::mpsc;
 
 use super::Link;
+use super::line::{Line, PIECE};
 use super::log::{NodeLog, entry};
 use crate::config::Paths;
 use crate::terminal::{Closed, Host, Limits, Out, Sink};
@@ -70,10 +71,10 @@ impl NodeTerminals {
         self.host.count()
     }
 
-    /// Connected (again): output goes to the server over `link`.
-    pub fn connected(&self, link: Arc<dyn Link>) {
+    /// Connected (again): output goes to the server along `line`.
+    pub(super) fn connected(&self, line: Arc<Line>) {
         let (tx, rx) = mpsc::channel::<Out>(256);
-        tokio::spawn(forward(link, rx));
+        tokio::spawn(forward(line, rx));
         *self.sink.lock() = Some(Sink { conn: CONN, tx });
     }
 
@@ -85,14 +86,6 @@ impl NodeTerminals {
     pub fn disconnected(&self, why: &str) {
         self.close_all(why);
         *self.sink.lock() = None;
-    }
-
-    fn owner(&self, id: &str) -> Option<String> {
-        self.host
-            .list(None)
-            .into_iter()
-            .find(|i| i.id == id)
-            .map(|i| i.owner)
     }
 
     /// The server's messages about terminals, in order.
@@ -140,33 +133,33 @@ impl NodeTerminals {
                 // doesn't read holds up only its own terminal; past 1 MB
                 // waiting, the terminal says so and takes no more).
                 NodeTermDown::Input { id, data } => {
-                    if let Some(owner) = self.owner(&id) {
+                    if let Some(owner) = self.host.owner_of(&id) {
                         let _ = self.host.type_in(&id, &owner, data.as_bytes());
                     }
                 }
                 NodeTermDown::Resize { id, cols, rows } => {
-                    if let Some(owner) = self.owner(&id) {
+                    if let Some(owner) = self.host.owner_of(&id) {
                         let _ = self.host.resize(&id, &owner, cols, rows);
                     }
                 }
                 NodeTermDown::Ack { id, upto } => {
-                    if let Some(owner) = self.owner(&id) {
+                    if let Some(owner) = self.host.owner_of(&id) {
                         let _ = self.host.ack(&id, &owner, upto);
                     }
                 }
                 NodeTermDown::Attach { id } => {
                     let sink = self.sink.lock().clone();
-                    if let (Some(owner), Some(sink)) = (self.owner(&id), sink) {
+                    if let (Some(owner), Some(sink)) = (self.host.owner_of(&id), sink) {
                         let _ = self.host.attach(&id, &owner, sink, None);
                     }
                 }
                 NodeTermDown::Detach { id } => {
-                    if let Some(owner) = self.owner(&id) {
+                    if let Some(owner) = self.host.owner_of(&id) {
                         let _ = self.host.detach(&id, &owner);
                     }
                 }
                 NodeTermDown::Close { id } => {
-                    if let Some(owner) = self.owner(&id) {
+                    if let Some(owner) = self.host.owner_of(&id) {
                         let _ = self.host.close(&id, &owner, "closed");
                     }
                 }
@@ -316,8 +309,9 @@ impl NodeTerminals {
     }
 }
 
-/// Send terminal output to the server, in order, a batch per request.
-async fn forward(link: Arc<dyn Link>, mut rx: mpsc::Receiver<Out>) {
+/// Send terminal output to the server, in order: what is there goes at once,
+/// a batch per request.
+async fn forward(line: Arc<Line>, mut rx: mpsc::Receiver<Out>) {
     use base64::Engine as _;
     let up = |o: Out| match o {
         Out::Output { id, seq, data } => NodeTermUp::Output {
@@ -327,19 +321,23 @@ async fn forward(link: Arc<dyn Link>, mut rx: mpsc::Receiver<Out>) {
         },
         Out::Exit { id, code, reason } => NodeTermUp::Exit { id, code, reason },
     };
-    while let Some(first) = rx.recv().await {
-        let mut size = 0usize;
-        let mut msgs = vec![up(first)];
-        while size < 128 << 10
+    let size = |o: &Out| match o {
+        Out::Output { data, .. } => data.len(),
+        Out::Exit { .. } => 0,
+    };
+    while let Some(mut last) = rx.recv().await {
+        let mut bytes = size(&last);
+        let mut msgs = Vec::new();
+        while bytes < PIECE
             && let Ok(more) = rx.try_recv()
         {
-            if let Out::Output { data, .. } = &more {
-                size += data.len();
+            bytes += size(&more);
+            if let Some(more) = last.join(more) {
+                msgs.push(up(std::mem::replace(&mut last, more)));
             }
-            msgs.push(up(more));
         }
-        // An error: the connection is going, and its terminals end with it.
-        let _ = link.call(Request::NodeTerminal { msgs }).await;
+        msgs.push(up(last));
+        line.send(Request::NodeTerminal { msgs }, bytes).await;
     }
 }
 
@@ -392,6 +390,16 @@ mod tests {
         }
     }
 
+    /// So far away that no answer is back yet.
+    struct Far(Arc<Server>);
+
+    impl Link for Far {
+        fn call(&self, req: Request) -> BoxFuture<'static, Result<Value, ApiError>> {
+            drop(self.0.call(req));
+            Box::pin(futures::future::pending())
+        }
+    }
+
     fn open(id: &str) -> NodeTermDown {
         NodeTermDown::Open {
             id: id.into(),
@@ -411,6 +419,52 @@ mod tests {
         }
     }
 
+    /// What a program prints goes out without waiting for the server's
+    /// answer to what it printed before, and typing, drawing and resizing
+    /// don't look through `/proc` for what runs there.
+    #[tokio::test]
+    async fn a_letter_costs_no_way_there_and_back_and_no_look_at_programs() {
+        let _dog = crate::terminal::watchdog("a machine terminal test", 60);
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::platform::canonicalize(dir.path()).unwrap();
+        let paths = Paths::at(root.join("tessera"));
+        paths.ensure().unwrap();
+        let terms = NodeTerminals::new(paths, Some(root.clone()));
+        let _closing = Closing(&terms);
+        let server = Arc::new(Server::default());
+        let link: Arc<dyn Link> = Arc::new(Far(server.clone()));
+        terms.connected(Line::new(link.clone()));
+        let scope = MachineScope {
+            terminal: TerminalAccess::Full,
+            ..Default::default()
+        };
+        terms.handle(&link, vec![open("t1")], &scope, false);
+        for n in 1..=5 {
+            let id = || "t1".to_string();
+            let typed = NodeTermDown::Input {
+                id: id(),
+                data: format!("echo node-$(({n}+20))\r"),
+            };
+            let resize = NodeTermDown::Resize {
+                id: id(),
+                cols: 80 + n,
+                rows: 24,
+            };
+            let drawn = NodeTermDown::Ack {
+                id: id(),
+                upto: n.into(),
+            };
+            let asked = crate::terminal::ASKED.get();
+            terms.handle(&link, vec![typed, resize, drawn], &scope, false);
+            assert_eq!(crate::terminal::ASKED.get(), asked);
+            let s = server.clone();
+            let want = format!("node-{}", n + 20);
+            server
+                .wait("its output", move |_| s.output("t1").contains(&want))
+                .await;
+        }
+    }
+
     #[tokio::test]
     async fn this_computer_decides_and_keeps_its_own_record() {
         let _dog = crate::terminal::watchdog("a machine terminal test", 60);
@@ -424,7 +478,7 @@ mod tests {
         let _closing = Closing(&terms);
         let server = Arc::new(Server::default());
         let link: Arc<dyn Link> = server.clone();
-        terms.connected(link.clone());
+        terms.connected(Line::new(link.clone()));
         let mut scope = MachineScope::default();
 
         // Off here (the default): refused, whatever the server thinks.
@@ -549,7 +603,7 @@ mod tests {
         let _closing = Closing(&terms);
         let server = Arc::new(Server::default());
         let link: Arc<dyn Link> = server.clone();
-        terms.connected(link.clone());
+        terms.connected(Line::new(link.clone()));
         let scope = MachineScope {
             terminal: TerminalAccess::Sandboxed,
             ..MachineScope::default()
@@ -616,7 +670,7 @@ mod tests {
         let _closing = Closing(&terms);
         let server = Arc::new(Server::default());
         let link: Arc<dyn Link> = server.clone();
-        terms.connected(link.clone());
+        terms.connected(Line::new(link.clone()));
         let scope = MachineScope {
             terminal: TerminalAccess::Full,
             ..MachineScope::default()

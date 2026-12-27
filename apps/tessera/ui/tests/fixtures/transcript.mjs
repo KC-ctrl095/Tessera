@@ -30,6 +30,7 @@ const util = load('util');
 export const live = load('liveToolLabel', {
   './tools': tools, './transcript': transcript, './util': util, './tool-presentation.json': require('../../src/lib/tool-presentation.json'),
 });
+export const woke = load('woke');
 export const when = load('when', { './sharedClock': { clock: () => 0 } });
 /** Where a chat stands, in words. A chat called `question` has one open; what one needs the person for comes from `now.needs`, as in lib/needs.ts. */
 export const said = load('chatState', { './sharedClock': { clock: () => 0, second: () => 0 }, './inboxState': {}, './store': {}, './util': util, './when': when, './workspace': {} });

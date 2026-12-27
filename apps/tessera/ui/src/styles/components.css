@@ -1185,7 +1185,7 @@ select.input {
   text-overflow: ellipsis;
   color: var(--text-2);
 }
-.toast-line > span + span::before {
+.toast-line > span:not(:first-child)::before {
   content: " · ";
   color: var(--faint);
   font-weight: 400;

@@ -57,7 +57,9 @@ async function film(p, state, step, set = () => 'void 0') {
   }
 }
 
-run(async () => {
+// (It turns a constant round in the source on its way to the browser. The built page has only what came of it.)
+if (process.env.BUILT) console.log('ALL OK (skipped: needs the page from src/)');
+else run(async () => {
   if (out) fs.mkdirSync(out, { recursive: true });
   for (const [name, width, height, dpr, mobile] of out ? profiles : profiles.slice(0, 1)) for (const theme of out ? ['dark', 'light'] : ['dark']) {
     await mock('/__mock/reset'); await mock('/__mock/mosaics/reset');

@@ -12,7 +12,8 @@ function token(name: string) {
 
 type Speed = "--t-fast" | "--t" | "--t-slow";
 type Curve = "--ease" | "--ease-out" | "--spring";
-export const motionMs = (speed: Speed) => parseFloat(token(speed));
+/** (The build shortens "160ms" to ".16s".) */
+export const motionMs = (speed: Speed) => parseFloat(token(speed)) * (token(speed).endsWith("ms") ? 1 : 1000);
 
 export function move(el: Element | null | undefined, frames: Keyframe[], speed: Speed, curve: Curve = "--ease-out", fill?: FillMode) {
   if (reducedMotion()) return;

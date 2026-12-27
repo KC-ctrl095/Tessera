@@ -1,4 +1,5 @@
 import type { ContentPart } from "../proto/ContentPart";
+import type { PictureRef } from "../proto/PictureRef";
 
 export const MAX_IMAGE_SIDE = 2048;
 
@@ -22,6 +23,10 @@ export interface Attachment {
   pasted?: string;
   /** Came with a message that is being changed and is on the server already: the message's own part about it. */
   kept?: string;
+  /** A picture of such a message that is not here yet: where it is. It isn't sent before it came or was taken out (./rewindAction.ts). */
+  told?: PictureRef;
+  /** That one couldn't come. */
+  lost?: boolean;
 }
 
 /** Limits shared with the server (see `attach()` in the engine). */
@@ -92,17 +97,30 @@ export const pictureParts = (a: Attachment): ContentPart[] => [
   ...(/^image(\.\w+)?$/.test(a.name) ? [] : [{ type: "text" as const, text: `[Attached image: ${a.name.replace(/\p{Cc}/gu, "")} · ${humanBytes(Math.floor((a.data.length * 3) / 4))}]` }]),
 ];
 
-export const imageSrc = (p: Extract<ContentPart, { type: "image" }>) => `data:${p.mime};base64,${p.data}`;
+export type ImagePart = Extract<ContentPart, { type: "image" }>;
+/** Undefined for one the server only told of: its bytes are asked for (./toldPicture.ts). */
+export const imageSrc = (p: ImagePart) => ((p.data as PictureRef).id ? undefined : `data:${p.mime};base64,${p.data}`);
+export interface OwnImage { part: ImagePart; src?: string; name?: string }
+/** How large it is, where its message says so. */
+export const toldSize = ({ data }: ImagePart): [number, number] | undefined => {
+  const { width, height } = data as PictureRef;
+  return width && height ? [width, height] : undefined;
+};
+/** A picture no larger than this stays as it is: a sign, an icon. */
+export const TINY = 120;
+/** The frame of one that is alone in a message of mine (chat.css). A very long one is cut, a tiny one has a little room around it: the viewer shows all of it. */
+export const aloneShape = ([w, h]: [number, number] = [320, 240]) =>
+  Math.max(w, h) > TINY ? { "--w": `${w}px`, "--shape": Math.min(6, Math.max(0.62, w / h)) } : { "--w": "0px", "--shape": 240 / (h + 24) };
 
 /** The note after an attached image (the image itself is shown): it has its name. */
 const ATTACHED_IMAGE = /^\[Attached image: (.+?) · [^\n]*\]\s*$/;
 export const pictureName = (text: string) => ATTACHED_IMAGE.exec(text)?.[1];
 
 /** The pictures of a message, each with the name it came with (a private chat keeps none). */
-export function ownImages(content: readonly ContentPart[]): { src: string; name?: string }[] {
-  const out: ReturnType<typeof ownImages> = [];
+export function ownImages(content: readonly ContentPart[]): OwnImage[] {
+  const out: OwnImage[] = [];
   for (const p of content) {
-    if (p.type === "image") out.push({ src: imageSrc(p) });
+    if (p.type === "image") out.push({ part: p, src: imageSrc(p) });
     else if (p.type === "text" && out.length) out[out.length - 1].name ??= pictureName(p.text);
   }
   return out;

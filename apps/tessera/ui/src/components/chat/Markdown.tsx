@@ -1,6 +1,7 @@
 import { createEffect, onCleanup } from "solid-js";
 import { StreamRenderer, adopt, park } from "../../lib/mdstream";
 import type { Placement } from "../../lib/visuals";
+import { toPicture } from "../../lib/picture";
 import { copyText, openExternal } from "../../lib/util";
 
 /** How many Markdown blocks are streaming right now (across all tiles). */
@@ -20,7 +21,8 @@ let live = 0;
 export function Markdown(props: { text: string; streaming?: boolean; class?: string; answer?: boolean; placement?: Placement }) {
   let el!: HTMLDivElement;
   let r: StreamRenderer | undefined;
-  let raf = 0;
+  /** Takes back the picture that was asked for. */
+  let asked: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let counted = false;
   const count = (on: boolean) => {
@@ -35,7 +37,7 @@ export function Markdown(props: { text: string; streaming?: boolean; class?: str
   let cost = 0;
 
   const render = () => {
-    raf = 0;
+    asked = undefined;
     timer = undefined;
     const text = props.text;
     const streaming = !!props.streaming;
@@ -49,17 +51,17 @@ export function Markdown(props: { text: string; streaming?: boolean; class?: str
     if (import.meta.env.DEV) (window as { __mdTrace?: [number, number][] }).__mdTrace?.push([text.length, cost]);
   };
   const cancel = () => {
-    if (raf) cancelAnimationFrame(raf);
+    asked?.();
     clearTimeout(timer);
-    raf = 0;
+    asked = undefined;
     timer = undefined;
   };
   const schedule = () => {
-    if (raf || timer) return;
+    if (asked || timer) return;
     // Several replies at once, or a tail that is slow to redo: fewer renders, never a busy main thread.
     const gap = Math.max(live > 2 ? 80 : 0, cost > 8 ? cost * 3 : 0) - (performance.now() - lastAt);
-    if (gap > 4) timer = setTimeout(() => ((timer = undefined), (raf = requestAnimationFrame(render))), gap);
-    else raf = requestAnimationFrame(render);
+    if (gap > 4) timer = setTimeout(() => ((timer = undefined), (asked = toPicture(render))), gap);
+    else asked = toPicture(render);
   };
 
   createEffect(() => {

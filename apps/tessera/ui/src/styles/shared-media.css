@@ -4,6 +4,8 @@
 .shared-media-open img { display: block; width: 100%; height: 100%; object-fit: contain; object-position: 0 0; }
 .shared-media-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
+/* The frame of a message's picture that is on its way (components/chat/ToldImage.tsx). */
+.coming { position: relative; }
 /* Waiting for its first picture: to see on black, too. */
 .shared-media .media-frame:not(.seen) { background: var(--hover); }
 

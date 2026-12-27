@@ -29,8 +29,9 @@ async function press(p, touch, sel, nth = 0) {
   await sleep(500);
   return at;
 }
-/** What the rows of the opened turn say, from top to bottom: a page's number, "Part n", or a line's own words. */
-const rows = (p) => p.eval(`[...document.querySelectorAll('${pane} .transcript-inner > .item:not(.item-fold)')].slice(1).map(e => /page-(\\d+)\\.md/.exec(e.textContent)?.[1] ?? /^(Part \\d+)\\./.exec(e.textContent.trim())?.[1] ?? (e.matches('.work-earlier') ? e.textContent : '')).filter(Boolean)`);
+/** What the rows of the opened turn say, from top to bottom: a page's number, "Part n", or a line's own words.
+ *  (What came from an older page stands in a box of its own.) */
+const rows = (p) => p.eval(`[...document.querySelectorAll('${pane} :is(.transcript-inner, .item-page) > .item:not(.item-fold)')].slice(1).map(e => /page-(\\d+)\\.md/.exec(e.textContent)?.[1] ?? /^(Part \\d+)\\./.exec(e.textContent.trim())?.[1] ?? (e.matches('.work-earlier') ? e.textContent : '')).filter(Boolean)`);
 
 async function scene(name, size, fn) {
   const [w, h, touch, dpr] = SIZE[size];
@@ -136,6 +137,36 @@ run(async () => {
     await sleep(700);
     const later = await p.eval(`Math.round(document.querySelector('${pane} .work-step .tool.open .tool-head').getBoundingClientRect().top - document.querySelector('${view}').getBoundingClientRect().top)`);
     check(Math.abs(later - top.head) <= 1, `${at}what the agent does next does not move it`, { before: top.head, after: later });
+  });
+
+  // What was opened of a turn's work is open when one comes back from another chat, its steps and thoughts as the turn itself: also the
+  // step that runs, and what stands behind "Details". What was closed again stays closed.
+  for (const size of ['desktop', 'phone']) await scene('another chat', size, async (p, touch, at) => {
+    const bash = (command, description, text) => ['bash', { command, description }, undefined, { exit_code: 0, duration_ms: 900 }, text];
+    const f = await wall({ phase: 'seed', id: 'ses_open_away', title: 'Away', ask: 'Build it', elapsed: 90000, output: '[1/45] Compiling part 1\n', turn: [
+      { think: 'The old build is in the way.\n\nIt goes first.', calls: [bash('make clean', 'Clean up', 'removed build\n[exit 0 · 0.9s]')] }, { calls: [bash('make list', 'List the parts', '45 parts\n[exit 0 · 0.9s]')] },
+      { calls: [bash('make all', 'Build the planner')] }] });
+    await open(p, f.id);
+    await p.waitFor(`document.querySelector('${pane} .work-head')`);
+    await sleep(600);
+    await press(p, touch, '.turn-fold.live .work-head');
+    await press(p, touch, '.work-step .thinking-head');
+    for (const nth of [0, 1, 2, 1]) await press(p, touch, '.work-step .tool-head', nth);
+    await press(p, touch, '.work-step .tool-audit > summary');
+    const steps = () => p.eval(`[...document.querySelectorAll('${pane} .work-step :is(.thinking, .tool)')].map((e) => (e.querySelector('.step-words') ?? e.querySelector('.thinking-preview')).textContent + (e.classList.contains('open') ? ', open' : '') + (e.querySelector('.tool-audit')?.open ? ', details' : ''))`);
+    const left = await steps();
+    check(left.join('|') === 'The old build is in the way., open|Clean up, open, details|List the parts|Build the planner, open', `${at}(a thought, a finished step with its details and the one that runs are open, one is closed again)`, left);
+    await open(p, 'ses_7d3a91e5c4b2');
+    await p.waitFor(`!document.querySelector('${pane} .turn-fold.live') && document.querySelector('${pane} .transcript [data-seq]')`);
+    await wall({ phase: 'print', text: '[2/45] Compiling part 2\n' });
+    await open(p, f.id);
+    await p.waitFor(`document.querySelector('${pane} .work-step .tool-head')`);
+    await sleep(700);
+    const back = await steps();
+    check(back.join('|') === left.join('|'), `${at}back from another chat every step is as it was left`, back);
+    const live = await p.eval(`[...document.querySelectorAll('${pane} .work-step .tool.open .tool-live')].at(-1)?.textContent`);
+    check(/part 1\n\[2\/45\] Compiling part 2/.test(live), `${at}and the one that runs shows what it printed meanwhile`, live);
+    await p.shot(path.join(SHOTS, `work-open-away-${size}.png`));
   });
 
   // The step that runs, opened at the foot of the view before it says anything: its command can be read and, under it, that.

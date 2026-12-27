@@ -65,6 +65,26 @@ impl Out {
             }
         }
     }
+
+    /// `more`, which came right behind it, goes along in this piece. Given
+    /// back if it can't: it isn't the same terminal's next output, or that is
+    /// enough for one piece.
+    pub fn join(&mut self, more: Out) -> Option<Out> {
+        match (self, more) {
+            (
+                Out::Output { id, seq, data },
+                Out::Output {
+                    id: i,
+                    seq: s,
+                    data: d,
+                },
+            ) if *id == i && *seq + data.len() as u64 == s && data.len() + d.len() <= PIECE => {
+                data.extend_from_slice(&d);
+                None
+            }
+            (_, more) => Some(more),
+        }
+    }
 }
 
 /// Where a terminal's output goes: a connection (`conn` tells them apart)
@@ -97,6 +117,9 @@ pub struct Limits {
     pub keep: usize,
     /// How often the time limits are looked at.
     pub tick: Duration,
+    /// What a program writes within this after the last piece goes out
+    /// together. After a pause it goes at once.
+    pub together: Duration,
 }
 
 /// Half an hour without typing while nothing runs.
@@ -111,6 +134,14 @@ pub const MAX_OPEN: usize = 4;
 pub const MAX_TOTAL: usize = 16;
 pub const WINDOW: u64 = 256 << 10;
 pub const KEEP: usize = 256 << 10;
+/// Output goes out in pieces of up to this: each one is a message to pack,
+/// send, unpack, draw and acknowledge.
+pub const PIECE: usize = 32 << 10;
+/// Read at once, however little room the device has left.
+#[cfg(any(unix, windows))]
+const READ: usize = 16 << 10;
+/// Sooner than a screen can show it.
+pub const TOGETHER: Duration = Duration::from_millis(4);
 /// Largest piece of input taken at once (a long paste).
 pub const MAX_INPUT: usize = 64 << 10;
 /// Typed but not yet read by the program, at most, for each terminal.
@@ -131,6 +162,7 @@ impl Default for Limits {
             window: WINDOW,
             keep: KEEP,
             tick: Duration::from_secs(5),
+            together: TOGETHER,
         }
     }
 }
@@ -304,6 +336,12 @@ impl Host {
             .filter(|(_, _, t)| runs(t) == Runs::Nothing)
             .min_by_key(|(left, since, _)| (*left, *since))
             .map(|(_, _, t)| t.clone())
+    }
+
+    /// Whose terminal it is.
+    pub fn owner_of(&self, id: &str) -> Option<String> {
+        let terms = self.0.terms.lock();
+        terms.get(id).map(|t| t.info.owner.clone())
     }
 
     fn get(&self, id: &str, owner: &str) -> Result<Arc<Term>> {
@@ -747,7 +785,16 @@ enum Runs {
     Unknown,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread asked what runs in a terminal: several files of
+    /// `/proc` each time.
+    pub(crate) static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn runs(t: &Term) -> Runs {
+    #[cfg(test)]
+    ASKED.set(ASKED.get() + 1);
     #[cfg(unix)]
     {
         let shell = crate::sandbox::program_pid(t.pid) as i32;
@@ -945,7 +992,8 @@ async fn deliver(t: &Term, sink: &Sink, generation: u64, out: Out) -> bool {
 
 #[cfg(any(unix, windows))]
 async fn read_loop(host: Host, t: Arc<Term>) {
-    let mut buf = vec![0u8; 16 << 10];
+    let mut buf = vec![0u8; PIECE];
+    let mut together = Instant::now();
     loop {
         // Kept output first, to a device that (re)attached.
         let replay = {
@@ -979,19 +1027,21 @@ async fn read_loop(host: Host, t: Arc<Term>) {
         let window = host.limits().window;
         let room = {
             let st = t.st.lock();
-            st.produced - st.acked < window
+            window.saturating_sub(st.produced - st.acked)
         };
-        if !room {
+        if room == 0 {
             tokio::select! {
                 _ = t.wake.notified() => continue,
                 _ = t.closed.cancelled() => break,
             }
         }
+        // The window and one read ahead of the device, no further.
+        let buf = &mut buf[..(room as usize).clamp(READ, PIECE)];
         // Tessera's own words first, then what the program wrote.
         let noted = std::mem::take(&mut t.st.lock().notes);
         let data = if noted.is_empty() {
-            let n = tokio::select! {
-                r = t.pty.read(&mut buf) => match r {
+            let mut n = tokio::select! {
+                r = t.pty.read(buf) => match r {
                     Ok(n) => n,
                     Err(e) => {
                         tracing::debug!("terminal {}: read failed: {e}", t.info.id);
@@ -1004,6 +1054,20 @@ async fn read_loop(host: Host, t: Arc<Term>) {
             if n == 0 {
                 break;
             }
+            // A program hands over a line or a few KB at a time.
+            while n < buf.len() {
+                let more = tokio::select! {
+                    biased;
+                    r = t.pty.read(&mut buf[n..]) => r.unwrap_or(0),
+                    _ = tokio::time::sleep_until(together) => 0,
+                    _ = t.closed.cancelled() => 0,
+                };
+                if more == 0 {
+                    break;
+                }
+                n += more;
+            }
+            together = Instant::now() + host.limits().together;
             buf[..n].to_vec()
         } else {
             noted
@@ -1019,7 +1083,9 @@ async fn read_loop(host: Host, t: Arc<Term>) {
             if st.sink.is_none() {
                 st.acked = st.produced;
             }
-            (seq, st.sink.clone(), st.generation)
+            // Shown again meanwhile: it goes out with what is kept.
+            let sink = st.sink.clone().filter(|_| !st.replay);
+            (seq, sink, st.generation)
         };
         if let Some(sink) = sink {
             let out = Out::Output {
@@ -1265,6 +1331,36 @@ mod tests {
                 .attach("t1", "phone", sink(2).0, None)
                 .unwrap_err()
                 .contains("exited with code 5")
+        );
+    }
+
+    /// A noisy program costs a message for every 32 KB or so, not one for
+    /// every line or few KB it hands over; not a byte is lost or moved.
+    #[tokio::test]
+    async fn a_noisy_program_goes_out_in_few_pieces() {
+        // (However slowly this computer lets it write.)
+        let r = rig(Limits {
+            together: Duration::from_secs(60),
+            ..quick()
+        });
+        let (s, mut rx) = sink(1);
+        let noisy = "stty -onlcr; seq 1 300000; exit 0";
+        r.host
+            .open(opening(&r, "t1", "phone", &["-c", noisy]), s)
+            .unwrap();
+        let (mut all, mut pieces) = (Vec::new(), 0);
+        while let Some(Out::Output { id, seq, data }) = rx.recv().await {
+            assert_eq!(seq, all.len() as u64, "in order, with nothing left out");
+            all.extend_from_slice(&data);
+            pieces += 1;
+            let _ = r.host.ack(&id, "phone", all.len() as u64);
+        }
+        let want: String = (1..=300000).map(|i| format!("{i}\n")).collect();
+        assert!(all == want.as_bytes(), "{} of {}", all.len(), want.len());
+        assert!(
+            pieces <= all.len() / (8 << 10),
+            "{pieces} pieces for {} KB",
+            all.len() >> 10
         );
     }
 

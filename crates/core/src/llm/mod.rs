@@ -15,15 +15,26 @@ pub mod openrouter;
 pub(crate) mod pictures;
 pub mod responses;
 pub mod retry;
+mod schema;
 pub mod sse;
 pub(crate) mod transport;
 pub mod window;
+#[cfg(test)]
+mod wire_tests;
 
+use std::sync::Arc;
+
+pub(crate) use body::words;
+pub use schema::Schema;
 use serde_json::Value;
-use tessera_proto::{AssistantPart, ContentPart, StopReason, ThinkingLevel, Usage};
+use tessera_proto::{
+    AssistantPart, ContentPart, Entry, EntryBody, StopReason, ThinkingLevel, Usage,
+};
 use tokio::sync::mpsc;
 
-#[derive(Debug, Clone)]
+/// A message of a request: one of its own, or an entry of the chat. It only
+/// points at that: a long conversation isn't copied for every step.
+#[derive(Clone)]
 pub enum Msg {
     User(Vec<ContentPart>),
     Assistant(Vec<AssistantPart>),
@@ -33,13 +44,105 @@ pub enum Msg {
         content: Vec<ContentPart>,
         is_error: bool,
     },
+    /// The entry at this place, as it is.
+    Entry(Arc<Vec<Entry>>, usize),
+}
+
+/// What a [`Msg`] says, wherever that stands.
+#[derive(Debug, Clone, Copy)]
+pub enum Said<'a> {
+    User(&'a [ContentPart]),
+    Assistant(&'a [AssistantPart]),
+    ToolResult {
+        call_id: &'a str,
+        name: &'a str,
+        content: &'a [ContentPart],
+        is_error: bool,
+    },
+}
+
+impl std::fmt::Debug for Msg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.said().fmt(f)
+    }
+}
+
+impl Msg {
+    pub fn said(&self) -> Said<'_> {
+        match self {
+            Self::User(content) => Said::User(content),
+            Self::Assistant(content) => Said::Assistant(content),
+            Self::ToolResult {
+                call_id,
+                name,
+                content,
+                is_error,
+            } => Said::ToolResult {
+                call_id,
+                name,
+                content,
+                is_error: *is_error,
+            },
+            Self::Entry(entries, at) => match &entries[*at].body {
+                EntryBody::User { content, .. } => Said::User(content),
+                EntryBody::Assistant { content, .. } => Said::Assistant(content),
+                EntryBody::ToolResult {
+                    call_id,
+                    tool,
+                    content,
+                    is_error,
+                    ..
+                } => Said::ToolResult {
+                    call_id,
+                    name: tool,
+                    content,
+                    is_error: *is_error,
+                },
+                // Neither is a message.
+                EntryBody::Compaction { .. } | EntryBody::Notice { .. } => Said::User(&[]),
+            },
+        }
+    }
+
+    /// For changing it: from here on it is one of the request's own.
+    pub fn own(&mut self) -> &mut Self {
+        if let Self::Entry(..) = self {
+            *self = match self.said() {
+                Said::User(content) => Self::User(content.to_vec()),
+                Said::Assistant(content) => Self::Assistant(content.to_vec()),
+                Said::ToolResult {
+                    call_id,
+                    name,
+                    content,
+                    is_error,
+                } => Self::ToolResult {
+                    call_id: call_id.into(),
+                    name: name.into(),
+                    content: content.to_vec(),
+                    is_error,
+                },
+            };
+        }
+        self
+    }
+
+    /// Leave out its reasoning.
+    pub fn drop_thinking(&mut self) {
+        let thinks = |p: &AssistantPart| matches!(p, AssistantPart::Thinking { .. });
+        if let Said::Assistant(parts) = self.said()
+            && parts.iter().any(thinks)
+        {
+            let rest = parts.iter().filter(|p| !thinks(p));
+            *self = Self::Assistant(rest.cloned().collect());
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ToolSpec {
     pub name: String,
     pub description: String,
-    pub parameters: Value,
+    pub parameters: Schema,
 }
 
 #[derive(Debug, Clone)]

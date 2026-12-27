@@ -43,8 +43,12 @@
 //! Not covered: other ways the account can run code elsewhere, such as an
 //! accessible Docker socket. This is not a container.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+#[cfg(all(test, unix))]
+mod startup_tests;
 
 /// What to hide from a command.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -81,6 +85,53 @@ pub struct Spec {
     pub group: String,
 }
 
+/// Paths by their parts, with what holds at some of them. What a folder's
+/// entries mean is found on the way down, one look for each, instead of
+/// comparing every entry with every path there is.
+struct Tree<'a, T> {
+    here: Option<T>,
+    below: HashMap<Component<'a>, Tree<'a, T>>,
+}
+
+impl<T> Default for Tree<'_, T> {
+    fn default() -> Self {
+        Self {
+            here: None,
+            below: HashMap::new(),
+        }
+    }
+}
+
+impl<'a, T> Tree<'a, T> {
+    fn of(places: impl Iterator<Item = (&'a Path, T)>) -> Self {
+        let mut all = Self::default();
+        for (p, what) in places {
+            let mut at = &mut all;
+            for part in p.components() {
+                at = at.below.entry(part).or_default();
+            }
+            at.here = Some(what);
+        }
+        all
+    }
+
+    fn next(&self, part: Component<'a>) -> Option<&Self> {
+        #[cfg(all(test, unix))]
+        startup_tests::counted();
+        self.below.get(&part)
+    }
+
+    /// What lies at `p` or below it, and what holds there: said by the last
+    /// one on the way down.
+    fn at(&self, p: &'a Path) -> (Option<&Self>, Option<&T>) {
+        p.components()
+            .fold((Some(self), self.here.as_ref()), |(at, holds), part| {
+                let at = at.and_then(|t| t.next(part));
+                (at, at.and_then(|t| t.here.as_ref()).or(holds))
+            })
+    }
+}
+
 /// Startup locations are read-only even before they exist. Their nearest
 /// existing parents stay read-only, with safe existing siblings opened back
 /// up. Nothing creates a new startup name or swaps a symlink into its place.
@@ -96,7 +147,11 @@ pub(crate) fn protect_startup(
         .collect();
     let protected: Vec<_> = startup
         .into_iter()
-        .flat_map(|p| [crate::tools::canonical(&p), p])
+        .flat_map(|p| {
+            let real = crate::tools::canonical(&p);
+            [(real.as_os_str() != p.as_os_str()).then_some(real), Some(p)]
+        })
+        .flatten()
         .collect();
     #[cfg(unix)]
     {
@@ -111,47 +166,49 @@ pub(crate) fn protect_startup(
             return vec![(PathBuf::from("/"), false)];
         }
     }
-    let mut roots: Vec<PathBuf> = protected
+    // (Most of them share a few folders.)
+    let mut parents = HashSet::new();
+    let mut roots: Vec<&Path> = protected
         .iter()
-        .filter_map(|p| {
-            p.parent()?
-                .ancestors()
-                .find(|p| p.is_dir())
-                .map(Path::to_path_buf)
-        })
+        .filter_map(|p| p.parent())
+        .filter(|p| parents.insert(*p))
+        .filter_map(|p| p.ancestors().find(|p| p.is_dir()))
         .collect();
     roots.sort_by_key(|p| p.components().count());
-    roots.dedup();
-    let mut outer = Vec::new();
+    let mut outer: Vec<&Path> = Vec::new();
     for p in roots {
-        if !outer.iter().any(|q: &PathBuf| p.starts_with(q)) {
+        if !outer.iter().any(|q| p.starts_with(q)) {
             outer.push(p);
         }
     }
+    /// `kept`, `rules`: what there is at `p` and below it. `write`: what the
+    /// rule for `p` says.
     fn open(
-        p: &Path,
-        protected: &[PathBuf],
-        rules: &[(PathBuf, bool)],
+        p: PathBuf,
+        kept: Option<&Tree<()>>,
+        rules: Option<&Tree<bool>>,
+        write: bool,
         out: &mut Vec<(PathBuf, bool)>,
         budget: &mut usize,
     ) {
-        if *budget == 0 || protected.iter().any(|k| p.starts_with(k)) {
+        if *budget == 0 || kept.is_some_and(|k| k.here.is_some()) {
             return;
         }
         *budget -= 1;
-        if !protected.iter().any(|k| k.starts_with(p)) {
-            let write = rules
-                .iter()
-                .filter(|(q, _)| p.starts_with(q))
-                .max_by_key(|(q, _)| q.components().count())
-                .is_none_or(|(_, w)| *w);
+        let Some(kept) = kept else {
             if write {
-                out.push((p.to_path_buf(), true));
+                out.push((p, true));
             }
-        } else if let Ok(entries) = std::fs::read_dir(p) {
+            return;
+        };
+        if let Ok(entries) = std::fs::read_dir(&p) {
             for e in entries.flatten() {
                 if e.file_type().is_ok_and(|t| !t.is_symlink()) {
-                    open(&e.path(), protected, rules, out, budget);
+                    let name = e.file_name();
+                    let part = Component::Normal(&name);
+                    let rules = rules.and_then(|r| r.next(part));
+                    let write = rules.and_then(|r| r.here).unwrap_or(write);
+                    open(e.path(), kept.next(part), rules, write, out, budget);
                 }
                 if *budget == 0 {
                     break;
@@ -159,16 +216,23 @@ pub(crate) fn protect_startup(
             }
         }
     }
-    let mut out: Vec<_> = outer.iter().map(|p| (p.clone(), false)).collect();
+    let kept = Tree::of(protected.iter().map(|p| (p.as_path(), ())));
+    let rules = Tree::of(folders.iter().map(|(p, w)| (p.as_path(), *w)));
+    let mut out: Vec<_> = outer.iter().map(|p| (p.to_path_buf(), false)).collect();
     let mut budget = 512;
-    for root in &outer {
-        open(root, &protected, &folders, &mut out, &mut budget);
+    for root in outer {
+        if let (kept, None) = kept.at(root) {
+            let (rules, write) = rules.at(root);
+            let write = write.is_none_or(|w| *w);
+            open(root.into(), kept, rules, write, &mut out, &mut budget);
+        }
     }
-    out.extend(folders.into_iter().filter(|(p, w)| {
-        !*w || !protected
+    out.extend(
+        folders
             .iter()
-            .any(|k| p.starts_with(k) || k.starts_with(p))
-    }));
+            .filter(|(p, w)| !*w || matches!(kept.at(p), (None, None)))
+            .cloned(),
+    );
     out
 }
 
@@ -765,10 +829,10 @@ mod imp {
 
     struct Folder {
         path: CString,
-        write: bool,
         /// A single file (read-only) rather than a directory.
         file: bool,
-        ro_flags: libc::c_ulong,
+        /// Read-only, with these flags; `None`: files in it may be changed.
+        ro_flags: Option<libc::c_ulong>,
     }
 
     /// The mounts every sandboxed process sees, prepared up front.
@@ -808,6 +872,8 @@ mod imp {
     }
 
     fn remount_flags(path: &Path) -> libc::c_ulong {
+        #[cfg(test)]
+        startup_tests::counted();
         let mut flags = (libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY) as libc::c_ulong;
         let Ok(c) = cstr(path) else { return flags };
         let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -837,14 +903,18 @@ mod imp {
     /// directory something is mounted on can't be moved or removed, so each
     /// of these is mounted on itself. Shortest first.
     pub(super) fn pins(targets: &[PathBuf]) -> Vec<PathBuf> {
-        let writable =
-            |d: &Path| cstr(d).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0);
-        let mut out: Vec<PathBuf> = Vec::new();
+        let writable = |d: &Path| {
+            #[cfg(test)]
+            startup_tests::counted();
+            cstr(d).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0)
+        };
+        let (mut out, mut seen) = (Vec::new(), HashSet::new());
         for t in targets {
             let mut at = t.parent();
-            while let Some(dir) = at {
+            // (Above one that was seen, all of them were.)
+            while let Some(dir) = at.filter(|dir| seen.insert(*dir)) {
                 let Some(parent) = dir.parent() else { break };
-                if writable(parent) && !out.iter().any(|o| o == dir) {
+                if writable(parent) {
                     out.push(dir.to_path_buf());
                 }
                 at = Some(parent);
@@ -931,29 +1001,35 @@ mod imp {
             // Folder rules: only directories (and read-only single files)
             // outside the hidden ones, and only writable ones that sit
             // inside a read-only one.
-            let mut rules: Vec<(PathBuf, bool)> = spec
+            let mut rules: Vec<(PathBuf, bool, bool)> = spec
                 .folders
                 .iter()
                 .filter(|(p, w)| !(*w && spec.programs.iter().any(|k| p.starts_with(k))))
                 .cloned()
                 .chain(spec.programs.iter().map(|p| (p.clone(), false)))
-                .filter(|(p, _)| p.is_dir() || p.is_file())
-                .map(|(p, w)| (p.canonicalize().unwrap_or(p), w))
-                .filter(|(p, _)| !hidden.iter().any(|h| p.starts_with(h)))
+                .filter_map(|(p, w)| {
+                    let kind = std::fs::metadata(&p).ok()?.file_type();
+                    let real = crate::platform::canonicalize(&p).unwrap_or(p);
+                    (kind.is_dir() || kind.is_file()).then_some((real, w, kind.is_file()))
+                })
+                .filter(|(p, ..)| !hidden.iter().any(|h| p.starts_with(h)))
                 .collect();
-            rules.sort_by_key(|(p, _)| p.components().count());
+            rules.sort_by_cached_key(|(p, ..)| {
+                #[cfg(test)]
+                crate::platform::counted::note_here("how deep a rule is");
+                p.components().count()
+            });
             let mut folders = Vec::new();
             let mut targets = hidden.clone();
-            for (i, (p, write)) in rules.iter().enumerate() {
-                let inside_ro = rules[..i].iter().any(|(q, w)| !*w && p.starts_with(q));
+            for (i, (p, write, file)) in rules.iter().enumerate() {
+                let inside_ro = (rules[..i].iter()).any(|(q, w, _)| !*w && p.starts_with(q));
                 if *write && !inside_ro {
                     continue;
                 }
                 folders.push(Folder {
                     path: cstr(p)?,
-                    write: *write,
-                    file: !p.is_dir(),
-                    ro_flags: remount_flags(p),
+                    file: *file,
+                    ro_flags: (!*write).then(|| remount_flags(p)),
                 });
                 targets.push(p.clone());
             }
@@ -1042,8 +1118,8 @@ mod imp {
                     bind_fd(fds[i], &f.path)?;
                     libc::close(fds[i]);
                     i += 1;
-                    if !f.write {
-                        read_only(&f.path, f.ro_flags)?;
+                    if let Some(flags) = f.ro_flags {
+                        read_only(&f.path, flags)?;
                     }
                 }
                 for l in &self.held {

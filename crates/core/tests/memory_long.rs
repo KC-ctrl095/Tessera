@@ -1,9 +1,10 @@
-//! What long work holds in memory. A program of its own: it counts what the
-//! whole process has allocated, and its tests run one after the other.
+//! What long work holds in memory, and how often it asks for some. A program
+//! of its own: it counts what the whole process has allocated, and its tests
+//! run one after the other.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use axum::response::IntoResponse;
@@ -16,6 +17,10 @@ use tessera_proto::*;
 
 static HELD: AtomicIsize = AtomicIsize::new(0);
 static PEAK: AtomicIsize = AtomicIsize::new(0);
+/// How often anything was allocated.
+static TIMES: AtomicUsize = AtomicUsize::new(0);
+/// How many bytes were.
+static BYTES: AtomicUsize = AtomicUsize::new(0);
 
 struct Counting;
 
@@ -28,6 +33,8 @@ fn count(change: isize) {
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        TIMES.fetch_add(1, Relaxed);
+        BYTES.fetch_add(layout.size(), Relaxed);
         count(layout.size() as isize);
         unsafe { System.alloc(layout) }
     }
@@ -113,6 +120,8 @@ for line in sys.stdin:
 struct Model {
     answers: Mutex<Vec<Value>>,
     asked: Mutex<Vec<usize>>,
+    /// It thinks about its answer for as long as this is set.
+    thinks: std::sync::atomic::AtomicBool,
 }
 
 async fn answer(
@@ -125,6 +134,9 @@ async fn answer(
         length += piece.unwrap().len();
     }
     model.asked.lock().push(length);
+    while model.thinks.load(Relaxed) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let (delta, end) = match model.answers.lock().pop() {
         Some(call) => (json!({"tool_calls": [call]}), "tool_calls"),
         None => (json!({"content": "done"}), "stop"),
@@ -249,6 +261,48 @@ id = "opus"
             details: None,
         };
         store.append(&self.id, result).unwrap();
+    }
+
+    /// A file rewritten: a line for the model, all of the change for the apps
+    /// (`tools/files.rs` keeps up to 200,000 characters of it).
+    fn rewritten(&self, n: usize, length: usize) {
+        let call = json!({"kind": "assistant", "content": [{"type": "tool_call", "id": format!("call-{n}"), "name": "write", "arguments": {"path": format!("file-{n}")}}],
+            "model": {"provider": "mock", "model": "m"}, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, "stop": "tool_use"});
+        let store = self.engine.store();
+        store
+            .append(&self.id, serde_json::from_value(call).unwrap())
+            .unwrap();
+        let line = format!("-line of file {n}, as it was\n+line of file {n}, as it is\n");
+        let result = EntryBody::ToolResult {
+            call_id: format!("call-{n}"),
+            tool: "write".into(),
+            content: vec![ContentPart::text(format!("Overwrote file-{n}."))],
+            is_error: false,
+            artifact: None,
+            details: Some(
+                json!({"path": format!("file-{n}"), "diff": line.repeat(length / line.len())}),
+            ),
+        };
+        store.append(&self.id, result).unwrap();
+    }
+
+    /// Asks the model and lets it think: what is held then, what the report
+    /// says of it, and what is held when it has answered.
+    async fn while_it_thinks(&self) -> (isize, Value, isize) {
+        self.model.thinks.store(true, Relaxed);
+        self.say("Go on with it").await;
+        for _ in 0..500 {
+            if !self.model.asked.lock().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let waiting = settled().await;
+        let report = self.request(json!({"method": "memory_report"})).await;
+        self.model.thinks.store(false, Relaxed);
+        self.over().await;
+        assert_eq!(self.model.asked.lock().len(), 1);
+        (waiting, report, settled().await)
     }
 
     /// Words that no two of the steps share.
@@ -396,6 +450,47 @@ async fn a_command_at_work_holds_nothing_of_the_request_it_came_from() {
     assert!(at_work - after < 2 * MB, "{at_work} {after} {asked:?}");
 }
 
+/// While its model answers, a chat holds what it sent. What else there is of
+/// it stays in the database: what a change did to a file is for the apps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_whose_model_answers_holds_what_it_sent() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let chat = Chat::with("mock/m").await;
+    // More than any history cache takes in. On a computer sold with 1 GB,
+    // which has a little less, that is every chat.
+    for n in 0..200 {
+        chat.rewritten(n, 160 << 10);
+    }
+    let (waiting, report, after) = chat.while_it_thinks().await;
+    let asked = chat.model.asked.lock().clone();
+    println!(
+        "{} KB held for a request of {asked:?} bytes, the report says {}",
+        (waiting - after) >> 10,
+        report["requests"]
+    );
+    assert!(waiting - after < 4 * MB, "{waiting} {after} {asked:?}");
+}
+
+/// `tessera doctor` names what requests under way keep, so that what is left
+/// over is what nobody named. It must be theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_the_report_says_requests_keep_is_there() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let chat = Chat::with("mock/m").await;
+    for n in 0..80 {
+        chat.step(n, Chat::words(n, 100 << 10));
+    }
+    let (waiting, report, after) = chat.while_it_thinks().await;
+    let there = waiting - after;
+    let told = report["requests"]["bytes"].as_i64().unwrap() as isize;
+    println!(
+        "requests keep {} KB, the report says {} KB",
+        there >> 10,
+        told >> 10
+    );
+    assert!((there - told).abs() < 5 * MB, "{there} {told}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_request_with_pictures_takes_the_memory_of_a_few() {
     let _one = ONE_AT_A_TIME.lock().await;
@@ -427,6 +522,69 @@ async fn a_request_with_pictures_takes_the_memory_of_a_few() {
     let asked = chat.model.asked.lock().clone();
     assert!(asked.len() == 1 && asked[0] > 12 << 20, "{asked:?}");
     assert!(peak < asked[0] as isize / 2, "{peak} for {asked:?}");
+}
+
+/// Every step sends the whole conversation. What is long over is written out
+/// for it, and little more: it is not copied, and no tree of values made of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_step_of_a_long_chat_asks_for_memory_about_as_often_as_one_of_a_short() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    const STEPS: usize = 20;
+    let mut short = 0;
+    for past in [10, 1010] {
+        let chat = Chat::with("mock/m").await;
+        std::fs::write(chat.work.join("notes"), "eggs and flour\n").unwrap();
+        for n in 0..past {
+            chat.step(n, Chat::words(n, 2 << 10));
+        }
+        // The first turn reads the chat from the disk.
+        chat.say("Have a look").await;
+        chat.over().await;
+        let read = |n| {
+            let of = json!({"path": "notes", "offset": 1, "limit": n + 1}).to_string();
+            json!({"index": 0, "id": format!("call-late-{n}"), "type": "function",
+                "function": {"name": "read", "arguments": of}})
+        };
+        chat.model.answers.lock().extend((0..STEPS).map(read));
+        settled().await;
+        let before = TIMES.load(Relaxed);
+        chat.say("Go on with it").await;
+        chat.over().await;
+        let each = (TIMES.load(Relaxed) - before) / STEPS;
+        assert_eq!(chat.model.asked.lock().len(), 2 + STEPS);
+        if past == 10 {
+            short = each;
+            continue;
+        }
+        let more = each.saturating_sub(short) as f64 / 1000.0;
+        println!("{short} times a step in a short chat, {each} in a long one");
+        assert!(more < 8.0, "{more} for each step of the past");
+    }
+}
+
+/// Of an output that was taken out of the context, a request says how long it
+/// was and how it began. That is read where it stands, at every step.
+#[tokio::test]
+async fn an_output_taken_out_of_the_context_is_not_copied_to_say_so() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let chat = Chat::with("mock/m").await;
+    for n in 0..40 {
+        chat.step(n, Chat::words(n, 100 << 10));
+    }
+    let entries = chat.engine.store().entries(&chat.id, 0).unwrap();
+    let internal = tessera_core::store::SessionInternal {
+        pruned_until: u64::MAX,
+        ..Default::default()
+    };
+    let asked = |entries: &[Entry]| {
+        let before = BYTES.load(Relaxed);
+        let view = tessera_core::context::build_view(entries, &internal, None);
+        assert_eq!(view.messages.len(), entries.len());
+        BYTES.load(Relaxed) - before
+    };
+    // (This way of asking copies the entries themselves once.)
+    let (view, outputs) = (asked(&entries), 40 * (100 << 10));
+    assert!(view < outputs * 5 / 4, "{view} for {outputs}");
 }
 
 /// Skills, memory entries and rule files are looked through whenever a chat

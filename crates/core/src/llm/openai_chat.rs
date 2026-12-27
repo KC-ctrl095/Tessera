@@ -1,14 +1,18 @@
 //! OpenAI Chat Completions wire format — llama.cpp, Ollama, LM Studio, vLLM,
 //! OpenRouter, Groq, DeepSeek, Gemini's compatibility endpoint, and more.
 
+use std::borrow::Cow;
+
+use serde::ser::{Serialize, SerializeSeq, Serializer};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tessera_proto::{AssistantPart, ContentPart, StopReason, ThinkingLevel, Usage};
 use tokio_util::sync::CancellationToken;
 
-use super::body::image_data_url;
+use super::body::{image_data_url, words};
 use super::sse::SseReader;
 use super::{
-    Assembler, ErrorKind, EventTx, LlmError, LlmRequest, LlmResponse, Msg, ThinkTagSplitter,
+    Assembler, ErrorKind, EventTx, LlmError, LlmRequest, LlmResponse, Msg, Said, ThinkTagSplitter,
 };
 
 pub struct Endpoint<'a> {
@@ -80,46 +84,43 @@ pub fn sampling_fields(
     out
 }
 
-/// Add what `w` asks to a request body built by [`build_body`].
-pub fn apply_wire(body: &mut Value, w: &Wire) {
-    for (k, v) in &w.sampling {
-        body[*k] = v.clone();
-    }
-    if w.single_calls && body.get("parallel_tool_calls").is_some() {
-        body["parallel_tool_calls"] = Value::Bool(false);
-    }
-    if w.mistral_ids
-        && let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut)
-    {
-        for m in messages {
-            if let Some(Value::String(id)) = m.get_mut("tool_call_id") {
-                *id = crate::profiles::mistral_id(id);
-            }
-            for call in m
-                .get_mut("tool_calls")
-                .and_then(Value::as_array_mut)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(Value::String(id)) = call.get_mut("id") {
-                    *id = crate::profiles::mistral_id(id);
-                }
-            }
+/// The request as it goes out.
+pub(super) fn request_json(ep: &Endpoint<'_>, req: &LlmRequest) -> Vec<u8> {
+    let mut body = json!({
+        "model": req.model,
+        "stream": true,
+        "stream_options": {"include_usage": true},
+    });
+    if !req.tools.is_empty() {
+        body["parallel_tool_calls"] = Value::Bool(!ep.wire.single_calls);
+        if req.no_tool_calls {
+            body["tool_choice"] = json!("none");
         }
     }
-}
-
-pub(crate) fn request_body(ep: &Endpoint<'_>, req: &LlmRequest) -> Value {
-    let mut body = build_body(req, ep.style, ep.vision, ep.replay);
-    apply_wire(&mut body, ep.wire);
+    if let Some(max) = req.max_output {
+        body["max_tokens"] = json!(max);
+    }
+    apply_thinking(&mut body, req.thinking, ep.style);
+    for (k, v) in &ep.wire.sampling {
+        body[*k] = v.clone();
+    }
+    let mut marked = false;
     if super::openrouter::is_openrouter(ep.base_url) {
-        super::openrouter::add_caching(&mut body, &req.model, &req.cache_key);
+        marked = super::openrouter::add_caching(&mut body, &req.model, &req.cache_key);
     } else if ep.base_url.trim_end_matches('/') == "https://api.openai.com/v1" {
         // Route this chat to its cached prefix, as on the Responses API.
         // Compatible servers may reject fields they do not implement.
         body["prompt_cache_key"] = json!(req.cache_key);
     }
-    body
+    let messages = Messages { ep, req, marked };
+    let tools = (!req.tools.is_empty()).then(|| Vec::from_iter(req.tools.iter().map(Tool::from)));
+    super::body::json(&body, ("messages", messages), tools)
+}
+
+/// [`request_json`], to look into.
+#[cfg(test)]
+pub(crate) fn request_body(ep: &Endpoint<'_>, req: &LlmRequest) -> Value {
+    serde_json::from_slice(&request_json(ep, req)).unwrap()
 }
 
 pub async fn stream(
@@ -128,9 +129,9 @@ pub async fn stream(
     tx: &EventTx,
     cancel: &CancellationToken,
 ) -> Result<LlmResponse, LlmError> {
-    let body = request_body(ep, req);
+    let json = request_json(ep, req);
     let url = format!("{}/chat/completions", ep.base_url.trim_end_matches('/'));
-    let mut rb = super::body::post(ep.http.post(&url), body, &req.messages);
+    let mut rb = super::body::post(ep.http.post(&url), json, &req.messages);
     for (k, v) in ep.headers {
         rb = rb.header(k, v);
     }
@@ -343,124 +344,233 @@ pub(super) fn parse_usage(u: &Value) -> Usage {
     }
 }
 
-pub fn build_body(
-    req: &LlmRequest,
-    style: crate::thinking::ChatStyle,
-    vision: bool,
-    replay: crate::config::ReasoningReplay,
-) -> Value {
-    let mut messages = vec![json!({"role": "system", "content": req.system})];
-    // Replaying all reasoning keeps the prompt append-only, so llama.cpp's KV
-    // cache and provider prompt caches keep hitting (chat templates that drop
-    // old reasoning do so themselves). `turn` limits it to the current tool loop.
-    let last_user = req
-        .messages
-        .iter()
-        .rposition(|m| matches!(m, Msg::User(_)))
-        .unwrap_or(0);
-    let mut pending_images: Vec<Value> = Vec::new();
+/// A message as it is sent.
+#[derive(serde::Serialize)]
+struct Sent<'a> {
+    content: Option<Content<'a>>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    reasoning_content: Cow<'a, str>,
+    role: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tool_calls: Vec<Call<'a>>,
+}
 
-    for (i, msg) in req.messages.iter().enumerate() {
-        if !matches!(msg, Msg::ToolResult { .. }) && !pending_images.is_empty() {
-            let mut content =
-                vec![json!({"type": "text", "text": "Images returned by the tool calls above:"})];
-            content.append(&mut pending_images);
-            messages.push(json!({"role": "user", "content": content}));
-        }
-        match msg {
-            Msg::User(parts) => {
-                messages.push(json!({"role": "user", "content": user_content(parts, vision)}))
-            }
-            Msg::Assistant(parts) => {
-                let mut text = String::new();
-                let mut thinking = String::new();
-                let mut calls = Vec::new();
-                for p in parts {
-                    match p {
-                        AssistantPart::Text { text: t } => text.push_str(t),
-                        AssistantPart::Thinking { text: t, .. } => thinking.push_str(t),
-                        AssistantPart::ToolCall {
-                            id,
-                            name,
-                            arguments,
-                        } => calls.push(json!({
-                            "id": id, "type": "function",
-                            "function": {"name": name, "arguments": tool_args_string(arguments)}
-                        })),
-                    }
-                }
-                let mut m = json!({"role": "assistant"});
-                m["content"] = if text.is_empty() && !calls.is_empty() {
-                    Value::Null
-                } else {
-                    Value::String(text)
-                };
-                if !calls.is_empty() {
-                    m["tool_calls"] = Value::Array(calls);
-                }
-                let replay_this = match replay {
-                    crate::config::ReasoningReplay::All => true,
-                    crate::config::ReasoningReplay::Turn => i > last_user,
-                    crate::config::ReasoningReplay::None => false,
-                };
-                if replay_this && !thinking.is_empty() {
-                    m["reasoning_content"] = Value::String(thinking);
-                }
-                messages.push(m);
-            }
-            Msg::ToolResult {
-                call_id,
-                content,
-                is_error,
-                ..
-            } => {
-                let mut text = tessera_proto::plain_text(content);
-                if *is_error && !text.starts_with("Error") {
-                    text = format!("Error: {text}");
-                }
-                if text.is_empty() {
-                    text = "(no output)".into();
-                }
-                for p in content {
-                    if let ContentPart::Image { mime, data } = p
-                        && vision
-                    {
-                        pending_images.push(json!({"type": "image_url", "image_url": {"url": image_data_url(mime, data)}}));
-                    }
-                }
-                messages.push(json!({"role": "tool", "tool_call_id": call_id, "content": text}));
-            }
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Content<'a> {
+    Text(Cow<'a, str>),
+    Parts(Vec<Part<'a>>),
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Part<'a> {
+    Text {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<Value>,
+        text: &'a str,
+        r#type: &'static str,
+    },
+    Image {
+        image_url: Url,
+        r#type: &'static str,
+    },
+}
+
+#[derive(serde::Serialize)]
+struct Url {
+    url: String,
+}
+
+#[derive(serde::Serialize)]
+struct Call<'a> {
+    function: Function<'a>,
+    id: Cow<'a, str>,
+    r#type: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct Function<'a> {
+    arguments: String,
+    name: &'a str,
+}
+
+#[derive(serde::Serialize)]
+struct Tool<'a> {
+    function: Described<'a>,
+    r#type: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct Described<'a> {
+    description: &'a str,
+    name: &'a str,
+    parameters: &'a RawValue,
+}
+
+impl<'a> From<&'a super::ToolSpec> for Tool<'a> {
+    fn from(t: &'a super::ToolSpec) -> Self {
+        Self {
+            function: Described {
+                description: &t.description,
+                name: &t.name,
+                parameters: t.parameters.text(),
+            },
+            r#type: "function",
         }
     }
-    if !pending_images.is_empty() {
-        let mut content =
-            vec![json!({"type": "text", "text": "Images returned by the tool calls above:"})];
-        content.append(&mut pending_images);
-        messages.push(json!({"role": "user", "content": content}));
+}
+
+impl<'a> Sent<'a> {
+    fn new(role: &'static str, content: Content<'a>) -> Self {
+        Self {
+            content: Some(content),
+            reasoning_content: "".into(),
+            role,
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+        }
+    }
+}
+
+impl<'a> Part<'a> {
+    fn text(text: &'a str) -> Self {
+        Self::Text {
+            cache_control: None,
+            text,
+            r#type: "text",
+        }
     }
 
-    let mut body = json!({
-        "model": req.model,
-        "messages": messages,
-        "stream": true,
-        "stream_options": {"include_usage": true},
-    });
-    if !req.tools.is_empty() {
-        body["tools"] = req
-            .tools
+    fn image(mime: &str, data: &tessera_proto::Picture) -> Self {
+        Self::Image {
+            image_url: Url {
+                url: image_data_url(mime, data),
+            },
+            r#type: "image_url",
+        }
+    }
+}
+
+/// The conversation as it is sent.
+struct Messages<'a> {
+    ep: &'a Endpoint<'a>,
+    req: &'a LlmRequest,
+    /// The system prompt carries a mark for the provider's cache.
+    marked: bool,
+}
+
+impl Serialize for Messages<'_> {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        let (ep, req) = (self.ep, self.req);
+        let mut out = out.serialize_seq(None)?;
+        let system = if self.marked && !req.system.is_empty() {
+            Content::Parts(vec![Part::Text {
+                cache_control: Some(json!({"type": "ephemeral"})),
+                text: &req.system,
+                r#type: "text",
+            }])
+        } else {
+            Content::Text(req.system.as_str().into())
+        };
+        out.serialize_element(&Sent::new("system", system))?;
+        let id = |id| match ep.wire.mistral_ids {
+            true => crate::profiles::mistral_id(id).into(),
+            false => Cow::Borrowed(id),
+        };
+        // Replaying all reasoning keeps the prompt append-only, so llama.cpp's KV
+        // cache and provider prompt caches keep hitting (chat templates that drop
+        // old reasoning do so themselves). `turn` limits it to the current tool loop.
+        let last_user = req
+            .messages
             .iter()
-            .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}))
-            .collect();
-        body["parallel_tool_calls"] = Value::Bool(true);
-        if req.no_tool_calls {
-            body["tool_choice"] = json!("none");
+            .rposition(|m| matches!(m.said(), Said::User(_)))
+            .unwrap_or(0);
+        let mut pending_images: Vec<Part> = Vec::new();
+        let returned = |images: &mut Vec<Part<'static>>| {
+            let mut content = vec![Part::text("Images returned by the tool calls above:")];
+            content.append(images);
+            Sent::new("user", Content::Parts(content))
+        };
+
+        for (i, msg) in req.messages.iter().map(Msg::said).enumerate() {
+            if !matches!(msg, Said::ToolResult { .. }) && !pending_images.is_empty() {
+                out.serialize_element(&returned(&mut pending_images))?;
+            }
+            match msg {
+                Said::User(parts) => {
+                    out.serialize_element(&Sent::new("user", user_content(parts, ep.vision)))?;
+                }
+                Said::Assistant(parts) => {
+                    let mut text = Cow::Borrowed("");
+                    let mut thinking = Cow::Borrowed("");
+                    let mut calls = Vec::new();
+                    for p in parts {
+                        match p {
+                            AssistantPart::Text { text: t } => text += t.as_str(),
+                            AssistantPart::Thinking { text: t, .. } => thinking += t.as_str(),
+                            AssistantPart::ToolCall {
+                                id: of,
+                                name,
+                                arguments,
+                            } => calls.push(Call {
+                                function: Function {
+                                    arguments: tool_args_string(arguments),
+                                    name,
+                                },
+                                id: id(of),
+                                r#type: "function",
+                            }),
+                        }
+                    }
+                    let replay_this = match ep.replay {
+                        crate::config::ReasoningReplay::All => true,
+                        crate::config::ReasoningReplay::Turn => i > last_user,
+                        crate::config::ReasoningReplay::None => false,
+                    };
+                    out.serialize_element(&Sent {
+                        content: (!text.is_empty() || calls.is_empty())
+                            .then_some(Content::Text(text)),
+                        reasoning_content: if replay_this { thinking } else { "".into() },
+                        role: "assistant",
+                        tool_call_id: None,
+                        tool_calls: calls,
+                    })?;
+                }
+                Said::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                    ..
+                } => {
+                    let mut text = words(content);
+                    if is_error && !text.starts_with("Error") {
+                        text = format!("Error: {text}").into();
+                    }
+                    if text.is_empty() {
+                        text = "(no output)".into();
+                    }
+                    for p in content {
+                        if let ContentPart::Image { mime, data } = p
+                            && ep.vision
+                        {
+                            pending_images.push(Part::image(mime, data));
+                        }
+                    }
+                    out.serialize_element(&Sent {
+                        tool_call_id: Some(id(call_id)),
+                        ..Sent::new("tool", Content::Text(text))
+                    })?;
+                }
+            }
         }
+        if !pending_images.is_empty() {
+            out.serialize_element(&returned(&mut pending_images))?;
+        }
+        out.end()
     }
-    if let Some(max) = req.max_output {
-        body["max_tokens"] = json!(max);
-    }
-    apply_thinking(&mut body, req.thinking, style);
-    body
 }
 
 /// Reasoning settings in the dialect the endpoint understands.
@@ -501,20 +611,18 @@ fn apply_thinking(body: &mut Value, level: ThinkingLevel, style: crate::thinking
     }
 }
 
-fn user_content(parts: &[ContentPart], vision: bool) -> Value {
+fn user_content(parts: &[ContentPart], vision: bool) -> Content<'_> {
     if parts.iter().all(|p| matches!(p, ContentPart::Text { .. })) {
-        return Value::String(tessera_proto::plain_text(parts));
+        return Content::Text(words(parts));
     }
-    Value::Array(
-        parts
-            .iter()
-            .map(|p| match p {
-                ContentPart::Text { text } => json!({"type": "text", "text": text}),
-                ContentPart::Image { mime, data } if vision => json!({"type": "image_url", "image_url": {"url": image_data_url(mime, data)}}),
-                ContentPart::Image { .. } => json!({"type": "text", "text": "[image omitted: this model does not accept images]"}),
-            })
-            .collect(),
-    )
+    let parts = parts.iter().map(|p| match p {
+        ContentPart::Text { text } => Part::text(text),
+        ContentPart::Image { mime, data } if vision => Part::image(mime, data),
+        ContentPart::Image { .. } => {
+            Part::text("[image omitted: this model does not accept images]")
+        }
+    });
+    Content::Parts(parts.collect())
 }
 
 /// A call's arguments as sent back in the history. Broken ones go back as
@@ -816,6 +924,34 @@ mod tests {
     use super::*;
     use crate::llm::ToolSpec;
 
+    fn wired(
+        req: &LlmRequest,
+        style: crate::thinking::ChatStyle,
+        vision: bool,
+        replay: crate::config::ReasoningReplay,
+        wire: &Wire,
+    ) -> Value {
+        let ep = Endpoint {
+            http: &reqwest::Client::new(),
+            base_url: "",
+            headers: &[],
+            style,
+            vision,
+            replay,
+            wire,
+        };
+        request_body(&ep, req)
+    }
+
+    fn build_body(
+        req: &LlmRequest,
+        style: crate::thinking::ChatStyle,
+        vision: bool,
+        replay: crate::config::ReasoningReplay,
+    ) -> Value {
+        wired(req, style, vision, replay, &Wire::default())
+    }
+
     #[test]
     fn body_shapes() {
         let req = LlmRequest {
@@ -850,7 +986,7 @@ mod tests {
             tools: vec![ToolSpec {
                 name: "read".into(),
                 description: "d".into(),
-                parameters: json!({"type": "object"}),
+                parameters: json!({"type": "object"}).into(),
             }],
             thinking: ThinkingLevel::High,
             max_output: None,
@@ -1031,7 +1167,7 @@ mod tests {
             tools: vec![ToolSpec {
                 name: "read".into(),
                 description: "d".into(),
-                parameters: json!({"type": "object"}),
+                parameters: json!({"type": "object"}).into(),
             }],
             thinking: ThinkingLevel::Auto,
             max_output: None,
@@ -1043,18 +1179,24 @@ mod tests {
         let style = crate::thinking::ChatStyle::None;
         let replay = crate::config::ReasoningReplay::All;
         let plain = build_body(&req, style, false, replay);
-        let mut body = plain.clone();
-        apply_wire(&mut body, &Wire::default());
-        assert_eq!(body, plain, "nothing added by default");
-        assert_eq!(body["parallel_tool_calls"], true);
-        apply_wire(
-            &mut body,
-            &Wire {
-                sampling: sampling_fields(&s, Dialect::Llama),
-                single_calls: true,
-                mistral_ids: true,
-            },
-        );
+        let fields: Vec<&String> = plain.as_object().unwrap().keys().collect();
+        let own = [
+            "messages",
+            "model",
+            "parallel_tool_calls",
+            "stream",
+            "stream_options",
+            "tools",
+        ];
+        assert_eq!(fields, own, "nothing added by default");
+        assert_eq!(plain["parallel_tool_calls"], true);
+        assert_eq!(plain["messages"][3]["tool_call_id"], "call_0_1a2b");
+        let wire = Wire {
+            sampling: sampling_fields(&s, Dialect::Llama),
+            single_calls: true,
+            mistral_ids: true,
+        };
+        let body = wired(&req, style, false, replay, &wire);
         assert_eq!(body["temperature"], 0.7);
         assert_eq!(body["top_k"], 20);
         assert_eq!(body["repeat_penalty"], 1.05);
@@ -1066,14 +1208,11 @@ mod tests {
         // No tools: no `parallel_tool_calls` to turn off.
         let mut bare = req.clone();
         bare.tools.clear();
-        let mut body = build_body(&bare, style, false, replay);
-        apply_wire(
-            &mut body,
-            &Wire {
-                single_calls: true,
-                ..Default::default()
-            },
-        );
+        let wire = Wire {
+            single_calls: true,
+            ..Default::default()
+        };
+        let body = wired(&bare, style, false, replay, &wire);
         assert!(body.get("parallel_tool_calls").is_none());
     }
 
@@ -1088,7 +1227,7 @@ mod tests {
             tools: vec![ToolSpec {
                 name: "read".into(),
                 description: "d".into(),
-                parameters: json!({"type": "object"}),
+                parameters: json!({"type": "object"}).into(),
             }],
             thinking: ThinkingLevel::Auto,
             max_output: None,

@@ -181,14 +181,16 @@ impl Inner {
         self.commands_changed(&rt, ended);
     }
 
-    /// How the command of a step ended is kept with the step. None: there is
-    /// no such step yet, its result is still on its way. False: it isn't one
-    /// that goes on, or says it already.
+    /// How the command of a step ended is kept with the step. None: its result
+    /// is still on its way. False: it isn't one that goes on, says it already,
+    /// or this chat has no such step and never gets one, since a reply is kept
+    /// before what it calls can end. (A helper inside Claude Code runs its
+    /// commands in the name of this chat, but its steps stand in its own.)
     fn keep_end(&self, session: &str, end: &CommandEnd) -> Option<bool> {
-        let its = |e: &&Entry| matches!(&e.body, EntryBody::ToolResult { call_id, .. } if *call_id == end.call);
-        let entries = self.store.history(session).unwrap_or_default();
-        let entry = entries.iter().rfind(its)?.clone();
-        let Some(mut entry) = with_end(entry, end) else {
+        let Some(result) = self.store.result_of(session, &end.call).ok()? else {
+            return Some(false);
+        };
+        let Some(mut entry) = with_end(result?, end) else {
             return Some(false);
         };
         self.redact_entry(&mut entry.body);

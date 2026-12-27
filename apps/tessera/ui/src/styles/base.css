@@ -590,11 +590,6 @@ kbd {
   }
 }
 
-/* Freshly streamed words fade in (the block being written only; see lib/mdstream.ts). */
-.fresh {
-  animation: fresh-text var(--t) var(--ease) backwards;
-}
-
 /* The pair mark arrives as one. */
 .settle-tiles {
   display: inline-grid;

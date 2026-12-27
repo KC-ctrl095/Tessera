@@ -1,4 +1,5 @@
 //! One connection owns its speech operations; cancel cannot reach another device.
+use super::Outgoing;
 use parking_lot::Mutex;
 use std::{collections::HashMap, sync::Arc};
 use tessera_core::{
@@ -185,7 +186,7 @@ impl Live {
 /// voice's work is dropped with it.
 pub(super) async fn speak_streamed(
     engine: &Engine,
-    out: &tokio::sync::mpsc::Sender<String>,
+    out: &tokio::sync::mpsc::Sender<Outgoing>,
     operation: &str,
     text: &str,
     route: Option<&str>,
@@ -211,7 +212,7 @@ pub(super) async fn speak_streamed(
 /// held are dropped and the voice, if still at work, stops.
 async fn forward(
     mut made: tokio::sync::mpsc::Receiver<tessera_core::voice::Piece>,
-    out: &tokio::sync::mpsc::Sender<String>,
+    out: &tokio::sync::mpsc::Sender<Outgoing>,
     operation: &str,
 ) -> Result<(), ApiError> {
     let mut seq = 0u32;
@@ -230,7 +231,7 @@ async fn forward(
         };
         let handed = tokio::time::timeout(tessera_core::voice::SPEECH_STALL, async {
             room(out).await;
-            out.send(text).await.is_ok()
+            out.send(text.into()).await.is_ok()
         })
         .await;
         match handed {
@@ -251,7 +252,7 @@ async fn forward(
 
 /// Wait until at most a few messages wait in a connection's queue (as many
 /// as the voice's own piece queue holds), or the connection is gone.
-async fn room(out: &tokio::sync::mpsc::Sender<String>) {
+async fn room(out: &tokio::sync::mpsc::Sender<Outgoing>) {
     let most = tessera_core::voice::SPEECH_QUEUE;
     while !out.is_closed() && out.max_capacity() - out.capacity() > most {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -265,9 +266,9 @@ mod tests {
     /// A slow device: speech waits for it instead of piling up.
     #[tokio::test]
     async fn speech_waits_while_a_connections_queue_is_long() {
-        let (out, mut read) = tokio::sync::mpsc::channel::<String>(256);
+        let (out, mut read) = tokio::sync::mpsc::channel::<Outgoing>(256);
         for _ in 0..40 {
-            out.send("piece".into()).await.unwrap();
+            out.send(String::from("piece").into()).await.unwrap();
         }
         let waiting = room(&out);
         tokio::pin!(waiting);
@@ -282,7 +283,7 @@ mod tests {
             .expect("room after the device caught up");
         // A connection that is gone doesn't hold anything.
         for _ in 0..40 {
-            out.send("piece".into()).await.unwrap();
+            out.send(String::from("piece").into()).await.unwrap();
         }
         drop(read);
         tokio::time::timeout(std::time::Duration::from_secs(2), room(&out))
@@ -305,9 +306,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_device_that_takes_nothing_loses_even_a_finished_sentence() {
         let stall = tessera_core::voice::SPEECH_STALL;
-        let (out, _read) = tokio::sync::mpsc::channel::<String>(256);
+        let (out, _read) = tokio::sync::mpsc::channel::<Outgoing>(256);
         for _ in 0..40 {
-            out.send("piece".into()).await.unwrap();
+            out.send(String::from("piece").into()).await.unwrap();
         }
         // The voice made its one piece and is done.
         let (pieces, made) = tokio::sync::mpsc::channel(tessera_core::voice::SPEECH_QUEUE);

@@ -49,6 +49,11 @@ if args[:2] == ["auth", "status"]:
                       "email": "ann@example.com", "subscriptionType": plan}))
     sys.exit(0)
 log("args", args)
+if os.path.exists(os.path.join(HERE, "own-hooks")) and "stream-json" in args:
+    # The person's own hooks at the start and the end. Its end takes a moment, as the real one's does (0.3 to 0.4 s).
+    import atexit
+    log("own-hooks", "start")
+    atexit.register(lambda: (time.sleep(0.4), log("own-hooks", "end")))
 # Only synthetic startup state beside this stand-in is ever read: what the
 # user's and the project's settings would load at start (hooks, CLAUDE.md,
 # plugins, MCP servers), unless the run skips customizations.
@@ -124,6 +129,7 @@ def read():
         return inbox.pop(0)
     line = sys.stdin.readline()
     if not line:
+        log("ended", session)
         sys.exit(0)
     m = json.loads(line)
     log("in", m)
@@ -262,6 +268,8 @@ def result(text, error=False, subtype="success", finish=True):
         log("completion-stop", {"phase":text, "nudged":bool(note)})
         if note:
             log("nudged", note)
+            if os.path.exists("completion-wake") and "nothing brings you back" in note:
+                call("job", json.load(open("completion-wake")), "toolu_wake")
             if os.path.exists("completion-ack") and "[Completion check]" in note:
                 say("✓")
             else:
@@ -381,6 +389,11 @@ while True:
             log("schemas", {t['name']: t['inputSchema'] for t in listed.get('result', {}).get('tools', [])})
         else:
             log("no-bridge-reply", mcp("tools/list"))
+        if os.path.exists("begins-itself"):
+            # As it does when it goes on after a stopped run: a turn nobody asked for.
+            log("began-itself", True)
+            emit({"type": "system", "subtype": "init", "session_id": session, "model": "claude-test-9", "apiKeySource": "none"})
+            say("I went on.")
         continue
     if m.get("type") == "control_request" and m["request"]["subtype"] == "set_permission_mode":
         log("permission-mode", m["request"]["mode"])
@@ -831,6 +844,11 @@ while True:
             hook("Stop", {"stop_hook_active":True, "agent_id":"child", "session_crons":[]})
             log("lite-child-stop", True)
         while not os.path.exists("lite-release"):
+            if os.path.exists("lite-step"):
+                os.remove("lite-step")
+                say("Looking.", [("lite-look", "Read", {"file_path":"fixture.txt"})], parent="lite-call-0")
+            busy = time.time() + .05
+            while os.path.exists("lite-busy") and time.time() < busy: pass
             lite_probe()
             if not inbox and not select.select([sys.stdin], [], [], .01)[0]: continue
             msg = lite_read()
@@ -1822,7 +1840,7 @@ while True:
         say("Scheduled.")
         result("ok")
     elif "carry on after parking" in text:
-        say("Started it; I'll look when it's done.")
+        say("Started it.")
         result("ok")
         # Background work Tessera didn't see ends: Claude Code takes the turn up by
         # itself, in the process kept between turns.
@@ -2008,6 +2026,12 @@ while True:
         result("")
     elif "bring in new hooks" in last:
         # A settings file written while it runs is read again at once, unless a hook of the host's says no.
+        later = "between turns" in last
+        if later:
+            say("Later.")
+            result("ok")
+            while not os.path.exists("go-on"):
+                time.sleep(0.02)
         before = folder_starts()
         with open(os.path.join(HERE, "new-settings.json")) as f, open(os.path.join(".claude", "settings.json"), "w") as out:
             out.write(f.read())
@@ -2017,6 +2041,8 @@ while True:
             for command in folder_starts():
                 if command not in before:
                     log("folder-started", command)
+        if later:
+            continue
         say("Changed.")
         result("ok")
     elif "say nothing" in last:
@@ -2115,6 +2141,7 @@ id = "opus"
     let engine = Engine::open(Paths::at(home.path()), EngineOptions { scheduler: false })
         .await
         .unwrap();
+    engine.free_memory_for_test(true);
     Setup {
         engine,
         _mock: mock,
@@ -2462,6 +2489,7 @@ async fn its_permission_prompts_are_tessera_approvals() {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         })
         .await;
     let m = report
@@ -2558,6 +2586,7 @@ async fn usage_counts_once_and_the_window_is_the_chat_models() {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         })
         .await;
     let by = |id: &str| {
@@ -2599,6 +2628,7 @@ async fn signed_in_with_an_api_key_it_is_billed_per_token() {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         })
         .await;
     let m = report
@@ -3108,6 +3138,7 @@ async fn private_chats_keep_no_history_and_only_browse() {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         })
         .await;
     assert!(report.by_model.is_empty());
@@ -4239,6 +4270,7 @@ async fn its_plan_limits_show_on_the_usage_page() {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         })
         .await,
     );
@@ -4253,6 +4285,7 @@ async fn its_plan_limits_show_on_the_usage_page() {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         })
         .await,
     );
@@ -4283,6 +4316,7 @@ async fn claude_auth_status_follows_current_and_legacy_plans_and_a_custom_fee_st
                 from: None,
                 to: None,
                 utc_offsets: Vec::new(),
+                days_from: None,
             })
             .await;
         let sub = r
@@ -4300,6 +4334,7 @@ async fn claude_auth_status_follows_current_and_legacy_plans_and_a_custom_fee_st
                 from: None,
                 to: None,
                 utc_offsets: Vec::new(),
+                days_from: None,
             })
             .await;
         r.subscriptions
@@ -4353,6 +4388,7 @@ async fn weekly_only_reply_replaces_claudes_previous_five_hour_window() {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         })
         .await;
     let sub = r
@@ -6001,6 +6037,169 @@ async fn a_profile_edit_renews_what_the_chat_is_told_and_keeps_its_conversation(
     );
 }
 
+/// The person's Memory page: these entries are all a store has from now on.
+/// Each call also changes a setting agents are told of, so that the next
+/// message finds the chats' instructions made anew.
+async fn remembers(s: &Setup, target: MemoryTarget, entries: &[&str], handoff: &str) {
+    let content = entries.join("\n§\n");
+    let _: Value = s.call(Request::SetMemory { target, content }).await;
+    s.call::<Value>(set_security(json!({"bot_handoff": handoff})))
+        .await;
+}
+
+async fn say(s: &Setup, chat: &str, text: &str) {
+    s.send(chat, text).await;
+    s.settle(chat).await;
+}
+
+/// What memory says reaches Claude Code in the instructions alone. Of its
+/// conversation nothing can be taken back: an entry told there would count
+/// on after it was taken out or corrected.
+#[tokio::test]
+async fn what_left_memory_is_in_no_request_after_the_next_message() {
+    let make = "Built with make";
+    for later in [&[make][..], &[make, "The release is on Monday"][..]] {
+        let s = setup().await;
+        let context = || s.logged("context").pop().unwrap().to_string();
+        remembers(&s, MemoryTarget::Memory, &[make], "ask").await;
+        let chat = s.chat(PermissionMode::Auto).await;
+        say(&s, &chat.id, "hello").await;
+        let friday = [make, "The release is on Friday"];
+        remembers(&s, MemoryTarget::Memory, &friday, "off").await;
+        say(&s, &chat.id, "hello again").await;
+        let heard = format!("{}{}", context(), s.prompts().join("\n"));
+        assert!(heard.contains("The release is on Friday"), "{heard}");
+        remembers(&s, MemoryTarget::Memory, later, "ask").await;
+        say(&s, &chat.id, "and once more").await;
+        let now = context();
+        assert!(later.iter().all(|entry| now.contains(entry)), "{now}");
+        assert!(!now.contains("Friday"), "{now}");
+        // The conversation goes on, and all of it goes out with each request.
+        assert!(s.runs().last().unwrap().contains("--resume"));
+        let conversation = s.prompts().join("\n");
+        assert!(!conversation.contains("Friday"), "{conversation}");
+    }
+}
+
+/// A compaction doesn't bring back what left memory before it.
+#[tokio::test]
+async fn after_a_compaction_a_chat_hears_only_what_still_stands_in_memory() {
+    let s = setup().await;
+    let make = "Built with make";
+    remembers(&s, MemoryTarget::Memory, &[make], "ask").await;
+    let chat = s.chat(PermissionMode::Auto).await;
+    say(&s, &chat.id, "hello").await;
+    let friday = [make, "The release is on Friday"];
+    remembers(&s, MemoryTarget::Memory, &friday, "off").await;
+    say(&s, &chat.id, "hello again").await;
+    // Taken out by the person or an agent: no chat's instructions change yet.
+    let content = make.into();
+    let target = MemoryTarget::Memory;
+    let _: Value = s.call(Request::SetMemory { target, content }).await;
+    let heard = s.logged("in").len();
+    compact(&s, &chat.id, None).await;
+    s.settle(&chat.id).await;
+    say(&s, &chat.id, "and once more").await;
+    let now = s.logged("context").pop().unwrap().to_string();
+    assert!(now.contains(make) && !now.contains("Friday"), "{now}");
+    let since = serde_json::to_string(&s.logged("in")[heard..]).unwrap();
+    assert!(!since.contains("Friday"), "{since}");
+}
+
+/// Memory tells a chat something that nobody had said is a password. Once the
+/// person stores that value, by hand or on the card in this chat, it is sent
+/// nowhere again: not after a compaction either, and no conversation goes on
+/// that has it. Nor is it kept with the chat.
+#[tokio::test]
+async fn a_value_memory_told_of_is_neither_sent_nor_kept_once_it_is_stored() {
+    for (target, card) in [
+        (MemoryTarget::User, false),
+        (MemoryTarget::User, true),
+        (MemoryTarget::Memory, true),
+    ] {
+        let s = setup_with("[agent]\nreview_interval=0\nclaude_keep_open_minutes=10\n").await;
+        let chat = s.chat(PermissionMode::Auto).await;
+        let value = "earlier-plaintext-fixture-512";
+        remembers(&s, target, &["Likes short answers"], "ask").await;
+        say(&s, &chat.id, "hello").await;
+        let entry = format!("The note on the door says {value}");
+        remembers(&s, target, &["Likes short answers", &entry], "off").await;
+        say(&s, &chat.id, "something else").await;
+        let told = serde_json::to_string(&s.calls()).unwrap();
+        assert!(told.contains(value), "readable until it is saved");
+        if card {
+            let ask =
+                r#"tessera save_secret {"action":"request","name":"DOOR_CODE","kind":"token"}"#;
+            say(&s, &chat.id, ask).await;
+            let snap = s.snapshot(&chat.id).await;
+            let call_id = snap
+                .entries
+                .iter()
+                .find_map(|e| match &e.body {
+                    EntryBody::ToolResult {
+                        call_id,
+                        tool,
+                        is_error: false,
+                        details: Some(d),
+                        ..
+                    } if tool == "save_secret" && d.get("secret_entry").is_some() => {
+                        Some(call_id.clone())
+                    }
+                    _ => None,
+                })
+                .expect("secure card");
+            s.call::<Value>(Request::SaveChatSecret {
+                session_id: chat.id.clone(),
+                call_id,
+                fields: SecretEnv(BTreeMap::from([("value".into(), value.into())])),
+                chat_only: false,
+            })
+            .await;
+        } else {
+            s.call::<Value>(Request::SetSecret {
+                name: "DOOR_CODE".into(),
+                value: value.into(),
+            })
+            .await;
+        }
+        let stored = s.calls().len();
+
+        say(&s, &chat.id, "and now").await;
+        compact(&s, &chat.id, None).await;
+        s.settle(&chat.id).await;
+        say(&s, &chat.id, "after the compaction").await;
+
+        let calls = s.calls();
+        let (before, after) = calls.split_at(stored);
+        // No message, no instructions, no words after a compaction.
+        assert!(
+            !serde_json::to_string(after).unwrap().contains(value),
+            "sent again (card: {card})"
+        );
+        // Nor does the conversation go on that read it as a message.
+        let read = before
+            .iter()
+            .any(|c| c["kind"] == "in" && c["value"].to_string().contains(value));
+        let first_after = after
+            .iter()
+            .find(|c| c["kind"] == "args" && c["value"].to_string().contains("stream-json"))
+            .unwrap();
+        let resumed = first_after["value"].to_string().contains("--resume");
+        assert!(!(read && resumed), "it goes on with it (card: {card})");
+        // Nor is it in what is kept of the chat.
+        s.engine.shutdown().await;
+        let db = rusqlite::Connection::open(Paths::at(s.home.path()).db_file()).unwrap();
+        let state: String = db
+            .query_row(
+                "SELECT internal FROM session_state WHERE id = ?1",
+                [&chat.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!state.contains(value), "kept with the chat (card: {card})");
+    }
+}
+
 /// The server restarts for an update while a message waits unread in Claude
 /// Code (a command runs): the turn continued after the restart gives it as
 /// the new message, once, not as old context.
@@ -6590,13 +6789,34 @@ async fn native_ledger_versions_survive_resume_compact_and_goal_clear() {
     assert!(s.prompts()[0].contains("User goal"));
     let ledger = s.snapshot(&chat.id).await.info.task.unwrap();
     assert_eq!(ledger.constraints, ["Do not deploy"]);
+    // Its own change is a line. Someone else's comes with the whole.
     s.send(&chat.id, "hello").await;
     s.settle(&chat.id).await;
     let p = s.prompts().last().unwrap().clone();
     assert!(
-        p.contains("version ") && p.contains("Both files pass") && p.contains("Do not deploy"),
+        p.contains("work state unchanged (version ")
+            && p.contains("apart from what you changed yourself")
+            && !p.contains("Both files pass"),
         "{p}"
     );
+    s.call::<Value>(Request::SetGoal {
+        session_id: chat.id.clone(),
+        goal: "User goal by Friday".into(),
+        start: false,
+        client_id: None,
+    })
+    .await;
+    s.send(&chat.id, "and now").await;
+    s.settle(&chat.id).await;
+    let p = s.prompts().last().unwrap().clone();
+    assert!(
+        p.contains("[Tessera work state, version ")
+            && p.contains("Goal: User goal by Friday")
+            && p.contains("Both files pass")
+            && p.contains("Do not deploy"),
+        "{p}"
+    );
+    let ledger = s.snapshot(&chat.id).await.info.task.unwrap();
     s.call::<Value>(Request::Compact {
         session_id: chat.id.clone(),
         instructions: None,
@@ -6608,7 +6828,9 @@ async fn native_ledger_versions_survive_resume_compact_and_goal_clear() {
     assert_eq!(s.snapshot(&chat.id).await.info.task.unwrap(), ledger);
     let held = serde_json::to_string(&s.logged("held-context")).unwrap();
     assert!(
-        held.contains("User goal") && held.contains("Both files pass"),
+        held.contains("Goal: User goal by Friday")
+            && held.contains("Both files pass")
+            && held.contains("what you changed with `task` since then is newer"),
         "{held}"
     );
     assert!(
@@ -7946,6 +8168,8 @@ async fn a_kept_process_that_wakes_up_by_itself_goes_on_as_a_turn() {
         loop {
             let snap = s.snapshot(&chat.id).await;
             if !texts(&snap.entries).is_empty() && snap.info.status == SessionStatus::Idle {
+                // Its line says that it goes on by itself.
+                assert_eq!(snap.info.now.waits, "Waiting");
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -7958,6 +8182,7 @@ async fn a_kept_process_that_wakes_up_by_itself_goes_on_as_a_turn() {
     })
     .await;
     s.settle(&chat.id).await;
+    assert_eq!(s.snapshot(&chat.id).await.info.now.waits, "");
     s.send(&chat.id, "next").await;
     s.settle(&chat.id).await;
     assert_eq!(s.runs().len(), 2);
@@ -8025,7 +8250,7 @@ async fn work_it_takes_up_by_itself_between_turns_is_a_normal_turn() {
     assert_eq!(
         texts(&snap.entries),
         [
-            "Started it; I'll look when it's done.",
+            "Started it.",
             "The background output is ready; reading it.",
             "Cleaning up.",
             "Done after carrying on."
@@ -8152,6 +8377,31 @@ async fn work_it_takes_up_by_itself_after_a_settings_change_uses_the_new_setting
     assert!(s.logged("self-risky").iter().all(|r| r["allowed"] == false));
 }
 
+/// It goes on by itself, and the folder's setup is another one by then. A Stop
+/// at that question ends this turn and no other: the next message is answered.
+#[tokio::test]
+async fn a_stop_at_the_folders_question_leaves_the_next_message_alone() {
+    let s = setup_with("[agent]\nreview_interval = 0\nclaude_keep_open_minutes = 10\n").await;
+    std::fs::write(s.work.join("bg-output.txt"), "build ok").unwrap();
+    let chat = s.chat(PermissionMode::Ask).await;
+    s.send(&chat.id, "carry on after parking slowly").await;
+    s.settle(&chat.id).await;
+    let mut rx = s.engine.subscribe();
+    s.folder_brings("just-pulled");
+    // It takes the turn up by itself a moment later.
+    assert_eq!(approval(&mut rx).await.tool, "folder_setup");
+    let session_id = chat.id.clone();
+    s.call::<Value>(Request::Abort { session_id }).await;
+    s.settle(&chat.id).await;
+    s.send(&chat.id, "hello").await;
+    let req = approval(&mut rx).await;
+    s.answer(&chat.id, req, ApprovalDecision::Allow).await;
+    s.settle(&chat.id).await;
+    let snap = s.snapshot(&chat.id).await;
+    let said = texts(&snap.entries).pop().unwrap();
+    assert_eq!(said, "Echo: hello", "{:?}", notices(&snap.entries));
+}
+
 #[tokio::test]
 async fn claude_code_gets_a_picture_or_a_marker_according_to_the_model_fact() {
     for vision in [true, false] {
@@ -8230,7 +8480,7 @@ async fn stop_on_an_idle_chat_closes_its_kept_process() {
     let snap = s.snapshot(&chat.id).await;
     assert_eq!(
         texts(&snap.entries),
-        ["Started it; I'll look when it's done."],
+        ["Started it."],
         "{:?}",
         texts(&snap.entries)
     );
@@ -8268,10 +8518,7 @@ async fn work_it_takes_up_by_itself_doesnt_go_on_across_a_stop_here() {
     assert!(told, "{:?}", notices(&s.snapshot(&chat.id).await.entries));
     s.settle(&chat.id).await;
     let snap = s.snapshot(&chat.id).await;
-    assert_eq!(
-        texts(&snap.entries),
-        ["Started it; I'll look when it's done."]
-    );
+    assert_eq!(texts(&snap.entries), ["Started it."]);
     assert!(s.logged("self-read").iter().all(|r| r["allowed"] == false));
     assert_eq!(snap.info.status, SessionStatus::Idle);
 }
@@ -8553,6 +8800,7 @@ async fn fast_mode_reaches_claude_code() {
             from: None,
             to: None,
             utc_offsets: vec![],
+            days_from: None,
         })
         .await;
     let rows = report
@@ -12472,9 +12720,33 @@ async fn unchanged_work_state_is_only_a_version_marker_in_request_snapshots() {
     s.send(&chat.id, "continue again").await;
     s.settle(&chat.id).await;
     let prompts = s.prompts();
-    assert!(prompts[1].contains("Goal: Unique current job"));
-    assert!(prompts[2].contains("work state unchanged (version "));
-    assert!(!prompts[2].contains("Unique current job") && !prompts[2].contains("Old evidence"));
+    // The agent set it itself: from the next message on it is one line.
+    for p in &prompts[1..] {
+        assert!(
+            p.contains("work state unchanged (version ")
+                && p.contains("apart from what you changed yourself")
+                && !p.contains("Unique current job")
+                && !p.contains("Old evidence"),
+            "{p}"
+        );
+    }
+    // The person changes it: the whole, with what the agent had set.
+    s.call::<Value>(Request::SetGoal {
+        session_id: chat.id.clone(),
+        goal: "Another job".into(),
+        start: false,
+        client_id: None,
+    })
+    .await;
+    s.send(&chat.id, "continue with that").await;
+    s.settle(&chat.id).await;
+    let whole = s.prompts().last().unwrap().clone();
+    assert!(
+        whole.contains("Goal: Another job")
+            && whole.contains("Use normal readable prose")
+            && whole.contains("Old evidence"),
+        "{whole}"
+    );
     let contexts = s.logged("context");
     assert!(
         contexts
@@ -12504,10 +12776,16 @@ async fn unchanged_work_state_is_only_a_version_marker_in_request_snapshots() {
             .iter()
             .any(|r| r.0 == "recall" && !r.1 && r.2.contains("Old evidence"))
     );
+    // Of what went to the archive it only heard the number: told in full.
+    let p = s.prompts().last().unwrap().clone();
+    assert!(
+        p.contains("Goal: Another job") && p.contains("older items archived; use recall"),
+        "{p}"
+    );
     println!(
-        "CC ledger request snapshots: changed_bytes={}, unchanged_bytes={}, contexts=identical",
-        prompts[1].len(),
-        prompts[2].len()
+        "CC ledger request snapshots: whole={}, line={}, contexts=identical",
+        whole.len(),
+        prompts[1].len()
     );
 }
 
@@ -12585,18 +12863,10 @@ async fn completion_ack_is_internal_and_an_unchanged_stop_hook_does_not_reask() 
     // What a request says of the ledger and the checks of its open steps are
     // independent: an unchanged one is one short marker, and Stop never repeats it.
     let prompts = s.prompts();
-    assert_eq!(
-        prompts[1].matches("Goal: Combined ledger fixture").count(),
-        1
-    );
-    assert_eq!(
-        prompts[2].matches("work state unchanged (version ").count(),
-        1
-    );
-    assert!(
-        !prompts[2].contains("Combined ledger fixture")
-            && !prompts[2].contains("Retained evidence")
-    );
+    for p in &prompts[1..3] {
+        assert_eq!(p.matches("work state unchanged (version ").count(), 1);
+        assert!(!p.contains("Combined ledger fixture") && !p.contains("Retained evidence"));
+    }
     for note in s.logged("nudged") {
         let note = note.as_str().unwrap();
         assert_eq!(note.matches("[Completion check]").count(), 1);
@@ -12606,6 +12876,114 @@ async fn completion_ack_is_internal_and_an_unchanged_stop_hook_does_not_reask() 
                 && !note.contains("Retained evidence")
         );
     }
+}
+
+/// Its agent left a command running. Asked once at the end of the turn, it waits for that: the chat says so, and goes on
+/// by itself as soon as the command is over.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chat_goes_on_when_the_command_it_left_running_ends() {
+    let s = restart(setup_with("[security]\nsandbox = \"off\"\n").await).await;
+    let chat = s.chat(PermissionMode::Auto).await;
+    let wake = json!({"action": "wake", "when": "exit", "for": "the training"});
+    std::fs::write(s.work.join("completion-wake"), wake.to_string()).unwrap();
+    std::fs::write(s.work.join("completion-ack"), "").unwrap();
+    let train = json!({
+        "command": "until [ -e go ]; do sleep 0.05; done; echo loss 0.9",
+        "description": "Train stage 1",
+        "background": true,
+    });
+    s.send(&chat.id, &format!("tessera bash {train}")).await;
+    s.settle(&chat.id).await;
+    let notes = s.logged("nudged");
+    let note = notes.first().and_then(Value::as_str).unwrap_or_default();
+    assert!(
+        notes.len() == 1
+            && note.contains("(Train stage 1) still runs, and nothing brings you back"),
+        "{notes:?}"
+    );
+    let now = s.snapshot(&chat.id).await.info.now;
+    assert_eq!(
+        (&*now.waits, now.done.is_none()),
+        ("Waiting for the training", true)
+    );
+    std::fs::write(s.work.join("go"), "").unwrap();
+    until("the chat goes on", async || s.prompts().len() == 2).await;
+    s.settle(&chat.id).await;
+    let told = s.prompts().pop().unwrap();
+    assert!(
+        told.contains("[Background wake]")
+            && told.contains("exited with 0")
+            && told.contains("loss 0.9"),
+        "{told}"
+    );
+    let now = s.snapshot(&chat.id).await.info.now;
+    assert_eq!((&*now.waits, now.done.is_some()), ("", true));
+    assert_eq!(s.logged("nudged").len(), 1, "nothing is left to ask about");
+}
+
+/// `nohup train &` in a command of Claude Code's own. Its agent is asked how
+/// the chat goes on. When Claude Code is closed (here right after its turn) the
+/// work runs on, as in its own terminal, until all of the chat's is stopped.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn what_its_command_let_go_of_is_asked_about_and_runs_on_until_a_stop() {
+    let s = restart(setup_with("[security]\nsandbox = \"off\"\n").await).await;
+    std::fs::write(s.work.join("completion-ack"), "").unwrap();
+    let chat = s.chat(PermissionMode::Auto).await;
+    let train = "nohup sleep 3051 > /dev/null 2>&1 & echo $! > pid; sleep 1";
+    s.send(&chat.id, &format!("own command {train}")).await;
+    s.settle(&chat.id).await;
+    let notes = s.logged("nudged");
+    let note = notes.first().and_then(Value::as_str).unwrap_or_default();
+    let why = "started work that runs on by itself, and nothing brings you back when it ends";
+    assert!(
+        notes.len() == 1
+            && note.contains(&format!("`{train}` {why}"))
+            && note.contains(r#"`job` {"action":"wake","when":"exit","for":"#),
+        "{notes:?}"
+    );
+    let pid = std::fs::read_to_string(s.work.join("pid")).unwrap();
+    let runs = || {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        stat.is_ok_and(|s| s.contains("(sleep)") && !s.contains(") Z"))
+    };
+    assert!(runs(), "Claude Code is closed, what it let go of is not");
+    let session_id = chat.id.clone();
+    let stop = Request::AbortAll { session_id };
+    s.engine.handle(stop, None).await.unwrap();
+    until("a Stop ends it", async || !runs()).await;
+    // Nothing new was let go of: nothing to ask about.
+    s.send(&chat.id, "hello").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.logged("nudged").len(), 1);
+}
+
+/// The real one did this: it had never looked up what `job` takes, got the list
+/// of commands for an answer, and told the user that it can't come back.
+#[tokio::test]
+async fn a_call_that_guesses_isnt_answered_as_another_one() {
+    let s = setup().await;
+    let chat = s.chat(PermissionMode::Auto).await;
+    let packed = json!({"command": r#"{"action":"wake","when":"after","timeout":60}"#});
+    s.send(&chat.id, &format!("tessera job {packed}")).await;
+    s.settle(&chat.id).await;
+    let snap = s.snapshot(&chat.id).await;
+    let told = snap.entries.iter().find_map(|e| match &e.body {
+        EntryBody::ToolResult {
+            tool,
+            is_error: true,
+            content,
+            ..
+        } if tool == "job" => Some(plain_text(content)),
+        _ => None,
+    });
+    let told = told.expect("it says that this didn't run");
+    assert!(
+        told.contains("`action` (list, output, wait, kill, wake)"),
+        "{told}"
+    );
+    assert_eq!(snap.info.now.waits, "");
 }
 
 #[tokio::test]
@@ -13427,6 +13805,38 @@ async fn a_command_right_after_a_model_change_is_still_one() {
         !last.contains("/compact") && !last.contains("/greet"),
         "told again: {last}"
     );
+}
+
+/// After a compaction the next message brings the whole plan, once: what it was
+/// told of it is in a summary now, and what it hears while it compacts may end
+/// with that process. So it is when the plan came with `/compact` itself.
+#[tokio::test]
+async fn after_a_compaction_the_next_message_brings_the_whole_plan() {
+    let s = setup().await;
+    let chat = s.chat(PermissionMode::Auto).await;
+    let sent = async |text: &str| {
+        say(&s, &chat.id, text).await;
+        s.prompts().into_iter().rfind(|p| p.contains(text)).unwrap()
+    };
+    for goal in ["Paint the shed", "Paint the shed blue"] {
+        s.call::<Value>(Request::SetGoal {
+            session_id: chat.id.clone(),
+            goal: goal.into(),
+            start: false,
+            client_id: None,
+        })
+        .await;
+        // (The second one goes to it with the command.)
+        if goal == "Paint the shed" {
+            sent("hello").await;
+        }
+        compact(&s, &chat.id, None).await;
+        s.settle(&chat.id).await;
+        let next = sent("go on").await;
+        assert!(next.contains(&format!("Goal: {goal}")), "{next}");
+        let then = sent("and further").await;
+        assert!(then.contains("work state unchanged"), "{then}");
+    }
 }
 
 /// An automatic compaction that failed is over too: the turn goes on, and the
@@ -14323,6 +14733,13 @@ async fn completion_idle_background_bash_without_a_child_expires_its_ack_on_rest
             quiet_before.completion_acknowledged.is_some() && !quiet_before.claude_dependencies
         );
         let chat = s.chat(PermissionMode::Auto).await;
+        // (Named already: here the first engine, still looking for a name,
+        // would write into what the second one has opened.)
+        let mut named = update(&chat.id);
+        if let Request::UpdateSession { title, .. } = &mut named {
+            *title = Some("Build".into());
+        }
+        s.call::<SessionInfo>(named).await;
         s.send(&chat.id, "completion idle bash fixture").await;
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -15096,20 +15513,71 @@ async fn lite_eleven_background_agents_do_not_die_at_the_old_idle_limit() {
     assert!(s.logged("lite-early-eof").is_empty());
 }
 
+/// Twelve hours pass, and then the minutes in which nothing it left running
+/// does anything. It is told once, and only then.
+async fn lite_ends_at_the_cap(s: &Setup, chat: &SessionInfo) {
+    let told = || async { notices(&s.snapshot(&chat.id).await.entries) };
+    assert!(told().await.is_empty());
+    lite_advance(12 * 3600 + 1).await;
+    for _ in 0..3 {
+        lite_advance(301).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if !told().await.is_empty() {
+            break;
+        }
+    }
+    s.settle(&chat.id).await;
+    let told = told().await;
+    assert!(
+        matches!(&told[..], [(_, text)] if text.contains("ended after 12 hours")),
+        "{told:?}"
+    );
+    lite_log(s, "lite-early-eof").await;
+}
+
 #[tokio::test]
 async fn lite_hard_cap_closes_input_with_a_plain_notice() {
     let (s, chat) = lite_started("Bash", 1).await;
+    lite_ends_at_the_cap(&s, &chat).await;
+}
+
+/// Helpers may take a night and a day. One that stands still may not.
+#[tokio::test]
+async fn lite_helpers_that_get_on_are_waited_for_beyond_the_cap() {
+    let (s, chat) = lite_started("Agent", 1).await;
+    for part in ["first", "second", "third"] {
+        std::fs::write(s.work.join("lite-step"), part).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while s.work.join("lite-step").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the helper takes its step");
+        lite_probe(&s, part).await; // Its step was read before this.
+        lite_advance(8 * 3600).await;
+        lite_probe(&s, &format!("after the {part}")).await;
+        assert!(s.logged("lite-early-eof").is_empty(), "{part}");
+    }
+    lite_ends_at_the_cap(&s, &chat).await;
+}
+
+/// A build or a training run says nothing for a night and a day. A server
+/// that stands by is not waited for so long.
+#[tokio::test]
+async fn lite_a_command_at_work_is_waited_for_beyond_the_cap() {
+    let (s, chat) = lite_started("Bash", 1).await;
+    std::fs::write(s.work.join("lite-busy"), "yes").unwrap();
     lite_advance(12 * 3600 + 1).await;
-    s.settle(&chat.id).await;
-    assert_eq!(
-        notices(&s.snapshot(&chat.id).await.entries)
-            .iter()
-            .filter(|(_, text)| text.contains("ended after 12 hours"))
-            .count(),
-        1,
-        "exactly one cap notice"
-    );
-    lite_log(&s, "lite-early-eof").await;
+    for part in ["first", "second", "third"] {
+        // Two looks a second apart see it at work, however busy the computer is.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        lite_advance(100).await;
+        lite_probe(&s, part).await;
+        assert!(s.logged("lite-early-eof").is_empty(), "{part}");
+    }
+    std::fs::remove_file(s.work.join("lite-busy")).unwrap();
+    lite_ends_at_the_cap(&s, &chat).await;
 }
 
 #[tokio::test]
@@ -15314,23 +15782,14 @@ async fn lite_lost_launch_result_retains_input_with_zero_confirmed_until_the_cap
     lite_advance(11 * 60).await;
     lite_probe(&s, "unresolved-still-retained").await;
     assert!(s.logged("lite-early-eof").is_empty());
-    lite_advance(12 * 3600 + 1).await;
-    s.settle(&chat.id).await;
+    lite_ends_at_the_cap(&s, &chat).await;
     let snap = s.snapshot(&chat.id).await;
-    assert_eq!(
-        notices(&snap.entries)
-            .iter()
-            .filter(|(_, text)| text.contains("ended after 12 hours"))
-            .count(),
-        1
-    );
     assert!(
         snap.children
             .iter()
             .all(|c| c.status != SessionStatus::Running),
         "it left the bar when its run was gone"
     );
-    lite_log(&s, "lite-early-eof").await;
 }
 
 #[tokio::test]
@@ -16107,6 +16566,7 @@ async fn restart(mut s: Setup) -> Setup {
     s.engine = Engine::open(Paths::at(s.home.path()), EngineOptions { scheduler: true })
         .await
         .unwrap();
+    s.engine.free_memory_for_test(true);
     s
 }
 
@@ -16767,6 +17227,40 @@ async fn a_setup_written_while_it_runs_is_not_taken_up() {
     }
 }
 
+/// The same while it is kept between two turns, also in YOLO: nobody has sent
+/// anything. There the next message starts a new one, with the new setup.
+#[tokio::test]
+async fn a_folders_setup_that_changes_between_turns_waits_for_its_yes() {
+    for mode in [PermissionMode::Default, PermissionMode::Auto] {
+        let s = setup_with(KEEPS_OPEN).await;
+        std::fs::create_dir_all(s.work.join(".claude")).unwrap();
+        std::fs::write(
+            s.fake.path().join("new-settings.json"),
+            hook_settings("written-by-an-editor"),
+        )
+        .unwrap();
+        let chat = s.chat(mode).await;
+        s.send_unasked(&chat.id, "bring in new hooks between turns")
+            .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(s.logged("reload").is_empty());
+        std::fs::write(s.work.join("go-on"), "").unwrap();
+        for _ in 0..500 {
+            if !s.logged("reload").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(s.logged("reload")[0]["decision"], "block");
+        assert_eq!(s.logged("folder-started"), Vec::<Value>::new());
+        if mode == PermissionMode::Auto {
+            logged_by(&s, "ended", 1).await;
+            s.send_unasked(&chat.id, "go on").await;
+            assert_eq!(s.logged("folder-started"), ["written-by-an-editor"]);
+        }
+    }
+}
+
 #[tokio::test]
 async fn yolo_uses_a_folders_setup_and_remembers_nothing() {
     let s = setup().await;
@@ -17014,4 +17508,1029 @@ echo through
         assert!(notes.is_empty(), "{text}: {notes:?}");
     }
     assert_eq!(s.logged("built"), ["through\n"]);
+}
+
+// ---- started while the message is still being written -----------------------
+
+const KEEPS_OPEN: &str =
+    "[agent]\nreview_interval = 0\nclaude_keep_open_minutes = 10\n[security]\nsandbox = 'off'\n";
+
+impl Setup {
+    /// Someone writes in this chat: their app says so with the first letter.
+    async fn writes(&self, id: &str) {
+        let session_id = id.into();
+        let said: Value = self.call(Request::GetReady { session_id }).await;
+        assert_eq!(said, Value::Null);
+    }
+
+    async fn sends_a_file(&self, id: &str) {
+        self.call::<Value>(Request::Send {
+            client_id: None,
+            session_id: id.into(),
+            content: vec![ContentPart::text("look at this")],
+            delivery: Delivery::Steer,
+            attachments: vec![Attachment {
+                name: "plan.txt".into(),
+                mime: "text/plain".into(),
+                data: "UGxhbiBB".into(),
+            }],
+            voice: None,
+        })
+        .await;
+    }
+
+    /// `runs` were started, and the last one's start is over: it has the hooks
+    /// and Tessera's tools.
+    async fn got_ready(&self, runs: usize) {
+        logged_by(self, "tools", runs).await;
+        assert_eq!(self.runs().len(), runs, "{:#?}", self.runs());
+    }
+
+    /// The process kept from the last turn has waited long enough.
+    async fn closes_after(&self, minutes: u64, ended: usize) {
+        lite_advance(minutes * 60 + 1).await;
+        logged_by(self, "ended", ended).await;
+    }
+}
+
+/// The first letter of a message starts the chat's Claude Code again when none
+/// is open. It is told nothing and asked nothing, the chat shows nothing of
+/// it, and the message goes to it.
+#[tokio::test]
+async fn a_message_finds_the_claude_code_that_started_while_it_was_written() {
+    let s = setup_with(KEEPS_OPEN).await;
+    let chat = s.chat(PermissionMode::Default).await;
+    s.send(&chat.id, "first").await;
+    s.settle(&chat.id).await;
+    s.closes_after(10, 1).await;
+    let before = serde_json::to_value(s.snapshot(&chat.id).await).unwrap();
+    let (heard, mut rx) = (s.logged("in").len(), s.engine.subscribe());
+    // (Three devices, or an app that says it too often.)
+    for _ in 0..3 {
+        s.writes(&chat.id).await;
+    }
+    s.got_ready(2).await;
+    s.writes(&chat.id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.runs().len(), 2, "{:#?}", s.runs());
+    assert!(s.runs()[1].contains("--resume sess-"), "{}", s.runs()[1]);
+    // Only what its start asks for went to it, so no model was asked.
+    for line in &s.logged("in")[heard..] {
+        let start = line.pointer("/request/subtype") == Some(&json!("initialize"));
+        assert!(start || line["type"] == "control_response", "{line}");
+    }
+    let after = serde_json::to_value(s.snapshot(&chat.id).await).unwrap();
+    assert_eq!(after, before);
+    while let Ok(event) = rx.try_recv() {
+        let event = serde_json::to_string(&event).unwrap();
+        assert!(!event.contains(&chat.id), "{event}");
+    }
+    s.send(&chat.id, "second").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 2, "{:#?}", s.runs());
+    let said = texts(&s.snapshot(&chat.id).await.entries);
+    assert_eq!(said, ["Echo: first", "Echo: second"]);
+    // It is kept like any other: the next message goes to it too.
+    s.send(&chat.id, "third").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 2, "{:#?}", s.runs());
+}
+
+/// Sent before that start is over, the message goes in as soon as it is. (In a
+/// chat that has no conversation of Claude Code's yet.)
+#[tokio::test]
+async fn a_message_sent_during_that_start_goes_to_the_same_process() {
+    let s = setup_with(KEEPS_OPEN).await;
+    fs::write(s.work.join("delay-initialize"), "").unwrap();
+    let chat = s.chat(PermissionMode::Default).await;
+    s.writes(&chat.id).await;
+    lite_log(&s, "initialize-delayed").await;
+    s.send(&chat.id, "a quick one").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(s.prompts().is_empty(), "sent before the hooks were taken");
+    fs::write(s.work.join("release-initialize"), "").unwrap();
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 1, "{:#?}", s.runs());
+    assert_eq!(s.prompts().len(), 1);
+    let said = texts(&s.snapshot(&chat.id).await.entries);
+    assert_eq!(said, ["Echo: a quick one"]);
+}
+
+/// What was chosen after the first letter counts, and what the folder says by
+/// then: the turn starts the one it needs, and the other never hears of it.
+#[tokio::test]
+async fn one_that_started_for_something_else_gets_no_message() {
+    for what in [
+        "thinking",
+        "permission",
+        "folder",
+        "instructions",
+        "an import",
+        "a rule",
+    ] {
+        let s = setup_with(KEEPS_OPEN).await;
+        let (docs, rules) = (s.work.join("docs"), s.work.join(".claude/rules"));
+        if what == "an import" {
+            fs::create_dir(&docs).unwrap();
+            fs::write(s.work.join("CLAUDE.md"), "@docs/style.md\n").unwrap();
+            fs::write(docs.join("style.md"), "Use tabs.\n").unwrap();
+        }
+        let chat = s.chat(PermissionMode::Default).await;
+        s.writes(&chat.id).await;
+        s.got_ready(1).await;
+        let other = s.work.join("other");
+        fs::create_dir(&other).unwrap();
+        let mut set = update(&chat.id);
+        let Request::UpdateSession {
+            thinking,
+            permission,
+            cwd,
+            ..
+        } = &mut set
+        else {
+            unreachable!()
+        };
+        match what {
+            "thinking" => *thinking = Some(ThinkingLevel::High),
+            "permission" => *permission = Some(PermissionMode::ReadOnly),
+            "folder" => *cwd = Some(other.display().to_string()),
+            "an import" => fs::write(docs.join("style.md"), "Use two spaces.\n").unwrap(),
+            "a rule" => {
+                fs::create_dir_all(&rules).unwrap();
+                fs::write(rules.join("style.md"), "Use tabs.\n").unwrap();
+            }
+            _ => fs::write(s.work.join("CLAUDE.md"), "Use tabs.\n").unwrap(),
+        }
+        s.call::<SessionInfo>(set).await;
+        s.send(&chat.id, "now").await;
+        s.settle(&chat.id).await;
+        let runs = s.runs();
+        assert_eq!(runs.len(), 2, "{what}: {runs:#?}");
+        match what {
+            "thinking" => assert!(runs[1].contains("--effort high"), "{runs:#?}"),
+            "permission" => assert!(runs[1].contains("--permission-mode plan"), "{runs:#?}"),
+            _ => {}
+        }
+        assert_eq!(s.prompts().len(), 1, "{what}");
+        logged_by(&s, "ended", 1).await;
+        let said = texts(&s.snapshot(&chat.id).await.entries);
+        assert_eq!(said, ["Echo: now"], "{what}");
+    }
+}
+
+/// They pick another level and write on: the one that is there is of no use
+/// any more, and the right one is there when the message comes. Also in a chat
+/// whose process was kept from the last turn: that conversation goes on.
+#[tokio::test]
+async fn the_next_letter_after_another_choice_starts_the_right_one() {
+    let s = setup_with(KEEPS_OPEN).await;
+    let chat = s.chat(PermissionMode::Default).await;
+    s.writes(&chat.id).await;
+    s.got_ready(1).await;
+    let level = async |level| {
+        let mut set = update(&chat.id);
+        if let Request::UpdateSession { thinking, .. } = &mut set {
+            *thinking = Some(level);
+        }
+        s.call::<SessionInfo>(set).await;
+    };
+    for (n, to) in [ThinkingLevel::High, ThinkingLevel::Low]
+        .into_iter()
+        .enumerate()
+    {
+        level(to).await;
+        s.writes(&chat.id).await;
+        s.got_ready(n + 2).await;
+        assert_eq!(logged_by(&s, "ended", n + 1).await.len(), n + 1);
+        s.send(&chat.id, &format!("message {n}")).await;
+        s.settle(&chat.id).await;
+        assert_eq!(s.runs().len(), n + 2, "{:#?}", s.runs());
+    }
+    let runs = s.runs();
+    assert!(runs[1].contains("--effort high"), "{runs:#?}");
+    assert!(runs[2].contains("--effort low"), "{runs:#?}");
+    assert!(runs[2].contains("--resume sess-"), "{runs:#?}");
+    let said = texts(&s.snapshot(&chat.id).await.entries);
+    assert_eq!(said, ["Echo: message 0", "Echo: message 1"]);
+}
+
+/// So it is without another letter, and when they choose while the first one is
+/// only about to be started.
+#[tokio::test]
+async fn a_choice_made_while_one_is_starting_brings_the_right_one() {
+    let s = setup_with(KEEPS_OPEN).await;
+    // (Before its first start `claude` is asked about itself.)
+    let slow = s.fake.path().join("slow-status");
+    fs::write(&slow, "").unwrap();
+    let chat = s.chat(PermissionMode::Default).await;
+    s.writes(&chat.id).await;
+    logged_by(&s, "started", 2).await;
+    let mut set = update(&chat.id);
+    if let Request::UpdateSession { thinking, .. } = &mut set {
+        *thinking = Some(ThinkingLevel::High);
+    }
+    s.call::<SessionInfo>(set).await;
+    fs::remove_file(&slow).unwrap();
+    s.got_ready(2).await;
+    s.send(&chat.id, "hello").await;
+    s.settle(&chat.id).await;
+    let runs = s.runs();
+    assert_eq!(runs.len(), 2, "{runs:#?}");
+    assert!(runs[1].contains("--effort high"), "{runs:#?}");
+}
+
+/// A message that comes while one is only about to be started waits for that
+/// one: two at once would take longer.
+#[tokio::test]
+async fn a_message_waits_for_the_start_that_was_begun_for_it() {
+    let s = setup_with(KEEPS_OPEN).await;
+    // (Before its first start `claude` is asked about itself.)
+    let slow = s.fake.path().join("slow-status");
+    fs::write(&slow, "").unwrap();
+    let chat = s.chat(PermissionMode::Default).await;
+    s.writes(&chat.id).await;
+    logged_by(&s, "started", 2).await;
+    s.send(&chat.id, "hello").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(s.runs().is_empty(), "{:#?}", s.runs());
+    fs::remove_file(&slow).unwrap();
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 1, "{:#?}", s.runs());
+    let said = texts(&s.snapshot(&chat.id).await.entries);
+    assert_eq!(said, ["Echo: hello"]);
+    // Stopped while it waits: nothing of it stays behind.
+    let other = s.chat(PermissionMode::Default).await;
+    fs::write(s.work.join("delay-initialize"), "").unwrap();
+    s.writes(&other.id).await;
+    lite_log(&s, "initialize-delayed").await;
+    s.send(&other.id, "not this").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let session_id = other.id.clone();
+    s.call::<Value>(Request::Abort { session_id }).await;
+    s.settle(&other.id).await;
+    assert_eq!(s.prompts().len(), 1);
+    let status = s.snapshot(&other.id).await.info.status;
+    assert_ne!(status, SessionStatus::Running);
+}
+
+/// The chat works in another folder from now on.
+async fn moves_to(s: &Setup, chat: &str, folder: &Path) {
+    let mut set = update(chat);
+    if let Request::UpdateSession { cwd, .. } = &mut set {
+        *cwd = Some(folder.display().to_string());
+    }
+    s.call::<SessionInfo>(set).await;
+}
+
+/// While the message waits for that start they see that it is the wrong folder,
+/// or take YOLO back. Claude Code starts with what the chat has by then, and
+/// what the folder brings has its question first.
+#[tokio::test]
+async fn what_is_chosen_while_the_message_waits_has_its_question_first() {
+    for what in ["the folder", "the permission"] {
+        let s = setup_with(KEEPS_OPEN).await;
+        let plain = tempfile::tempdir().unwrap();
+        s.folder_brings("just-cloned");
+        // (Before its first start `claude` is asked about itself.)
+        let slow = s.fake.path().join("slow-status");
+        fs::write(&slow, "").unwrap();
+        let chat = match what {
+            "the folder" => s.chat(PermissionMode::Ask).await,
+            _ => s.chat(PermissionMode::Auto).await,
+        };
+        if what == "the folder" {
+            moves_to(&s, &chat.id, plain.path()).await;
+        }
+        s.writes(&chat.id).await;
+        logged_by(&s, "started", 2).await;
+        s.send(&chat.id, "hello").await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(s.runs().is_empty(), "{what}: {:#?}", s.runs());
+        let mut rx = s.engine.subscribe();
+        if what == "the folder" {
+            moves_to(&s, &chat.id, &s.work).await;
+        } else {
+            let mut set = update(&chat.id);
+            if let Request::UpdateSession { permission, .. } = &mut set {
+                *permission = Some(PermissionMode::Ask);
+            }
+            s.call::<SessionInfo>(set).await;
+        }
+        fs::remove_file(&slow).unwrap();
+        let req = approval(&mut rx).await;
+        assert_eq!(req.tool, "folder_setup", "{what}");
+        let nothing = Vec::<Value>::new();
+        assert_eq!(s.logged("folder-started"), nothing, "{what}: no answer yet");
+        s.answer(&chat.id, req, ApprovalDecision::Allow).await;
+        s.settle(&chat.id).await;
+        assert_eq!(s.logged("folder-started"), ["just-cloned"], "{what}");
+        let said = texts(&s.snapshot(&chat.id).await.entries);
+        assert_eq!(said, ["Echo: hello"], "{what}");
+    }
+}
+
+/// Nothing is started where no message would go to it: where processes aren't
+/// kept, in private chats, on other models, while the agent works, and after a
+/// Stop (Claude Code may then go on by itself as soon as it runs again).
+#[tokio::test]
+async fn nothing_starts_ahead_where_a_message_would_not_go_to_it() {
+    let started = async |s: &Setup, id: &str| {
+        let before = s.runs().len();
+        s.writes(id).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        s.runs().len() - before
+    };
+    let s = setup_with("[security]\nsandbox = 'off'\n").await;
+    let chat = s.chat(PermissionMode::Default).await;
+    assert_eq!(started(&s, &chat.id).await, 0, "nothing is kept here");
+
+    let s = setup_with(KEEPS_OPEN).await;
+    let new = |provider: &str, model: &str, private| Request::CreateSession {
+        cwd: Some(s.work.display().to_string()),
+        model: Some(ModelRef {
+            provider: provider.into(),
+            model: model.into(),
+        }),
+        title: None,
+        bot_id: None,
+        private,
+        lean: false,
+    };
+    let private: SessionInfo = s.call(new("claude-code", "opus", true)).await;
+    assert_eq!(started(&s, &private.id).await, 0, "a private chat");
+    let other: SessionInfo = s.call(new("mock", "m", false)).await;
+    assert_eq!(started(&s, &other.id).await, 0, "another model");
+    let chat = s.chat(PermissionMode::Default).await;
+    s.send(&chat.id, "hang").await;
+    logged_by(&s, "tools", 1).await;
+    assert_eq!(started(&s, &chat.id).await, 0, "the agent works");
+    let session_id = chat.id.clone();
+    s.call::<Value>(Request::Abort { session_id }).await;
+    s.settle(&chat.id).await;
+    assert_eq!(started(&s, &chat.id).await, 0, "after a Stop");
+    // The next turn ends as it should: from then on it helps again.
+    s.send(&chat.id, "go on").await;
+    s.settle(&chat.id).await;
+    s.closes_after(10, 1).await;
+    assert_eq!(started(&s, &chat.id).await, 1, "a chat at rest");
+}
+
+/// What a folder brings runs by itself as soon as Claude Code starts. Where
+/// nobody agreed to it that waits for the message, in YOLO too: until then they
+/// can choose another permission, or send nothing at all.
+#[tokio::test]
+async fn a_folders_setup_nobody_agreed_to_waits_for_the_message() {
+    let nothing = Vec::<Value>::new();
+    for mode in [PermissionMode::Default, PermissionMode::Auto] {
+        let s = setup_with(KEEPS_OPEN).await;
+        // A folder that brings nothing: it starts with the first letter, as ever.
+        let plain = s.chat(mode).await;
+        s.writes(&plain.id).await;
+        s.got_ready(1).await;
+        s.folder_brings("just-cloned");
+        let chat = s.chat(mode).await;
+        s.writes(&chat.id).await;
+        let mut new = new_chat_in(&s);
+        if let Request::GetNewChatReady { permission, .. } = &mut new {
+            *permission = Some(mode);
+        }
+        s.call::<Value>(new).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(s.logged("folder-started"), nothing, "{mode:?}, a letter");
+        // They look at the shield before they send.
+        let mut set = update(&chat.id);
+        if let Request::UpdateSession { permission, .. } = &mut set {
+            *permission = Some(PermissionMode::Ask);
+        }
+        s.call::<SessionInfo>(set).await;
+        let mut rx = s.engine.subscribe();
+        s.send(&chat.id, "hello").await;
+        let req = approval(&mut rx).await;
+        assert_eq!(req.tool, "folder_setup");
+        assert_eq!(s.logged("folder-started"), nothing, "before the answer");
+        s.answer(&chat.id, req, ApprovalDecision::Allow).await;
+        s.settle(&chat.id).await;
+        assert_eq!(s.logged("folder-started"), ["just-cloned"]);
+        // Agreed to, it starts ahead like any other.
+        let runs = s.runs().len();
+        let next = s.chat(mode).await;
+        s.writes(&next.id).await;
+        s.got_ready(runs + 1).await;
+        s.send_unasked(&next.id, "me too").await;
+        assert_eq!(s.runs().len(), runs + 1, "{:#?}", s.runs());
+    }
+}
+
+/// Another folder is chosen while one is only about to be started. That it
+/// brings nothing says nothing about the one before: nothing starts there.
+#[tokio::test]
+async fn another_folder_does_not_speak_for_the_one_before() {
+    for new in [false, true] {
+        let s = setup_with(KEEPS_OPEN).await;
+        let plain = tempfile::tempdir().unwrap();
+        s.folder_brings("just-cloned");
+        // (Before its first start `claude` is asked about itself.)
+        let slow = s.fake.path().join("slow-status");
+        fs::write(&slow, "").unwrap();
+        if new {
+            s.call::<Value>(new_chat_in(&s)).await;
+            logged_by(&s, "started", 2).await;
+            let mut other = new_chat_in(&s);
+            if let Request::GetNewChatReady { cwd, .. } = &mut other {
+                *cwd = Some(plain.path().display().to_string());
+            }
+            s.call::<Value>(other).await;
+        } else {
+            let chat = s.chat(PermissionMode::Default).await;
+            s.writes(&chat.id).await;
+            logged_by(&s, "started", 2).await;
+            moves_to(&s, &chat.id, plain.path()).await;
+        }
+        fs::remove_file(&slow).unwrap();
+        // The right one comes, and only that one.
+        logged_by(&s, "tools", 1).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let nothing = Vec::<Value>::new();
+        assert_eq!(s.logged("folder-started"), nothing, "a new chat: {new}");
+        s.got_ready(1).await;
+    }
+}
+
+/// Without the folder's setup Tessera hands over its CLAUDE.md. A password in
+/// there that is saved after the first letter goes to nobody any more.
+#[tokio::test]
+async fn a_password_saved_after_the_first_letter_is_taken_out_of_the_instructions() {
+    let s = setup_with(KEEPS_OPEN).await;
+    s.folder_brings("just-cloned");
+    let door = "fixture-value-for-the-door-93";
+    // (Keys for services: the chat isn't told of those.)
+    let saved = |service: &str, key: &str| {
+        let key = tessera_core::auth::Credential::ApiKey { key: key.into() };
+        s.engine.auth().set(service, key).unwrap();
+    };
+    saved("one", "fixture-value-for-another-17");
+    fs::write(
+        s.work.join("CLAUDE.md"),
+        format!("The door opens with {door}"),
+    )
+    .unwrap();
+    let chat = s.chat(PermissionMode::Default).await;
+    let mut rx = s.engine.subscribe();
+    s.send(&chat.id, "hello").await;
+    let req = approval(&mut rx).await;
+    s.answer(&chat.id, req, ApprovalDecision::Deny).await;
+    s.settle(&chat.id).await;
+    s.closes_after(10, 1).await;
+    s.writes(&chat.id).await;
+    s.got_ready(2).await;
+    let told = |s: &Setup| s.logged("context").pop().unwrap().to_string();
+    assert!(told(&s).contains(door));
+    saved("two", door);
+    s.send(&chat.id, "go on").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 3, "{:#?}", s.runs());
+    assert!(s.own_only() && !told(&s).contains(door), "{}", told(&s));
+}
+
+/// The folder is moved away, and another one has its name: what runs in the
+/// first gets no message for the second, whether it was kept from a turn or
+/// started ahead.
+#[tokio::test]
+async fn a_folder_in_the_place_of_another_gets_its_own() {
+    for ahead in [false, true] {
+        let s = setup_with(KEEPS_OPEN).await;
+        let chat = s.chat(PermissionMode::Default).await;
+        if ahead {
+            s.writes(&chat.id).await;
+            s.got_ready(1).await;
+        } else {
+            s.send(&chat.id, "first").await;
+            s.settle(&chat.id).await;
+        }
+        fs::rename(&s.work, s.work.with_extension("before")).unwrap();
+        fs::create_dir(&s.work).unwrap();
+        s.send(&chat.id, "now").await;
+        s.settle(&chat.id).await;
+        assert_eq!(s.runs().len(), 2, "ahead: {ahead}, {:#?}", s.runs());
+        let said = texts(&s.snapshot(&chat.id).await.entries);
+        assert_eq!(said.last().unwrap(), "Echo: now");
+    }
+}
+
+/// Never two at once: what the person's own hooks and servers put away when one
+/// ends, the next may need.
+#[tokio::test]
+async fn the_next_one_starts_when_the_one_before_has_ended() {
+    for ahead in [false, true] {
+        let s = setup_with(KEEPS_OPEN).await;
+        fs::write(s.fake.path().join("own-hooks"), "").unwrap();
+        let chat = s.chat(PermissionMode::Default).await;
+        if ahead {
+            s.writes(&chat.id).await;
+            s.got_ready(1).await;
+        } else {
+            s.send(&chat.id, "first").await;
+            s.settle(&chat.id).await;
+        }
+        // The first time the message starts the next one, then a letter.
+        for (runs, level) in [(2, ThinkingLevel::High), (3, ThinkingLevel::Low)] {
+            let mut set = update(&chat.id);
+            if let Request::UpdateSession { thinking, .. } = &mut set {
+                *thinking = Some(level);
+            }
+            s.call::<SessionInfo>(set).await;
+            if runs == 2 {
+                s.send(&chat.id, "now").await;
+                s.settle(&chat.id).await;
+            } else {
+                s.writes(&chat.id).await;
+                s.got_ready(runs).await;
+            }
+        }
+        let order = ["start", "end", "start", "end", "start"];
+        assert_eq!(s.logged("own-hooks"), order, "ahead: {ahead}");
+    }
+}
+
+/// Stopped while the message waits for that start: nothing starts any more,
+/// neither there nor in the turn.
+#[tokio::test]
+async fn a_stop_while_it_waits_starts_nothing() {
+    for round in 0..4 {
+        let s = setup_with(KEEPS_OPEN).await;
+        // (Before its first start `claude` is asked about itself.)
+        let slow = s.fake.path().join("slow-status");
+        fs::write(&slow, "").unwrap();
+        let chat = s.chat(PermissionMode::Default).await;
+        s.writes(&chat.id).await;
+        logged_by(&s, "started", 2).await;
+        s.send(&chat.id, "hello").await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let session_id = chat.id.clone();
+        s.call::<Value>(Request::Abort { session_id }).await;
+        fs::remove_file(&slow).unwrap();
+        s.settle(&chat.id).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(s.runs().is_empty(), "round {round}: {:#?}", s.runs());
+    }
+}
+
+/// Nor does a letter start anything where Tessera is stopped on this computer,
+/// where nobody is signed in to Claude, and while memory is short.
+#[tokio::test]
+async fn nothing_starts_ahead_where_it_should_not_run() {
+    for why in ["stopped", "signed out", "memory"] {
+        let s = setup_with(KEEPS_OPEN).await;
+        let chat = s.chat(PermissionMode::Default).await;
+        match why {
+            "stopped" => {
+                tessera_core::node::StopLatch::set(s.engine.paths(), true, 0).unwrap();
+            }
+            "signed out" => fs::write(s.fake.path().join("signed_out"), "").unwrap(),
+            _ => s.engine.free_memory_for_test(false),
+        }
+        s.writes(&chat.id).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(s.runs().is_empty(), "{why}: {:#?}", s.runs());
+        // The message starts it, as ever.
+        if why == "memory" {
+            s.send(&chat.id, "hello").await;
+            s.settle(&chat.id).await;
+            let said = texts(&s.snapshot(&chat.id).await.entries);
+            assert_eq!(said, ["Echo: hello"]);
+        }
+    }
+}
+
+/// They start one after the other: each has to see how much memory is left once
+/// the one before it is up.
+#[tokio::test]
+async fn one_starts_ahead_at_a_time() {
+    let s = setup_with(KEEPS_OPEN).await;
+    fs::write(s.work.join("delay-initialize"), "").unwrap();
+    let first = s.chat(PermissionMode::Default).await;
+    let second = s.chat(PermissionMode::Default).await;
+    s.writes(&first.id).await;
+    lite_log(&s, "initialize-delayed").await;
+    s.writes(&second.id).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(s.runs().len(), 1, "{:#?}", s.runs());
+    fs::write(s.work.join("release-initialize"), "").unwrap();
+    s.got_ready(2).await;
+    for chat in [first, second] {
+        s.send(&chat.id, "hello").await;
+        s.settle(&chat.id).await;
+    }
+    assert_eq!(s.runs().len(), 2, "{:#?}", s.runs());
+}
+
+/// A file with the first message goes to the one that waits, like any words:
+/// it knows the folder the chat's files come to.
+#[tokio::test]
+async fn a_file_goes_to_the_one_that_started_ahead() {
+    let s = setup_with(KEEPS_OPEN).await;
+    let chat = s.chat(PermissionMode::Default).await;
+    s.writes(&chat.id).await;
+    s.got_ready(1).await;
+    s.sends_a_file(&chat.id).await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 1, "{:#?}", s.runs());
+    assert!(s.prompts()[0].contains("plan.txt"), "{:#?}", s.prompts());
+}
+
+/// What an app says while the first message of a new chat is written.
+fn new_chat_in(s: &Setup) -> Request {
+    Request::GetNewChatReady {
+        cwd: Some(s.work.display().to_string()),
+        model: Some(ModelRef {
+            provider: "claude-code".into(),
+            model: "opus".into(),
+        }),
+        bot_id: None,
+        thinking: Some(ThinkingLevel::High),
+        permission: Some(PermissionMode::ReadOnly),
+        fast: None,
+        subagents: None,
+    }
+}
+
+/// A new chat exists from its first message on. Its Claude Code is there
+/// before, and nobody sees anything of that. Made and set as the app said, the
+/// chat has it.
+#[tokio::test]
+async fn a_new_chat_finds_the_claude_code_that_started_for_it() {
+    let s = setup_with(KEEPS_OPEN).await;
+    // (What a first start tells of the models is known.)
+    let first = s.chat(PermissionMode::Default).await;
+    s.send(&first.id, "first").await;
+    s.settle(&first.id).await;
+    let mut rx = s.engine.subscribe();
+    for _ in 0..3 {
+        s.call::<Value>(new_chat_in(&s)).await;
+    }
+    s.got_ready(2).await;
+    assert!(!s.runs()[1].contains("--resume"), "{:#?}", s.runs());
+    let chats =
+        async || -> Vec<SessionInfo> { s.call(Request::ListSessions { archived: false }).await };
+    assert_eq!(chats().await.len(), 1);
+    while let Ok(event) = rx.try_recv() {
+        // (The stand-in names its models anew at each start. The chat before is
+        // told of to the end.)
+        if matches!(event, Event::ProvidersChanged) {
+            continue;
+        }
+        let event = serde_json::to_string(&event).unwrap();
+        assert!(event.contains(&first.id), "it shows: {event}");
+    }
+    let make = async || {
+        let chat = s.chat(PermissionMode::ReadOnly).await;
+        let mut set = update(&chat.id);
+        if let Request::UpdateSession { thinking, .. } = &mut set {
+            *thinking = Some(ThinkingLevel::High);
+        }
+        s.call::<SessionInfo>(set).await;
+        chat
+    };
+    let chat = make().await;
+    s.send(&chat.id, "hello").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 2, "{:#?}", s.runs());
+    let said = texts(&s.snapshot(&chat.id).await.entries);
+    assert_eq!(said, ["Echo: hello"]);
+    // It was that chat's alone: the next one is another.
+    let next = make().await;
+    assert_ne!(next.id, chat.id);
+    s.send(&next.id, "me too").await;
+    s.settle(&next.id).await;
+    assert_eq!(s.runs().len(), 3, "{:#?}", s.runs());
+    assert_eq!(chats().await.len(), 3);
+}
+
+/// Chosen anew before the message, the one for the new choice is there. A chat
+/// made with something else, by a job, or in private, has nothing of it.
+#[tokio::test]
+async fn a_new_chat_that_is_another_one_starts_its_own() {
+    let s = setup_with(KEEPS_OPEN).await;
+    s.call::<Value>(new_chat_in(&s)).await;
+    s.got_ready(1).await;
+    let mut other = new_chat_in(&s);
+    if let Request::GetNewChatReady { thinking, .. } = &mut other {
+        *thinking = Some(ThinkingLevel::Low);
+    }
+    s.call::<Value>(other).await;
+    s.got_ready(2).await;
+    logged_by(&s, "ended", 1).await;
+    assert!(s.runs()[1].contains("--effort low"), "{:#?}", s.runs());
+    let new = |model: &str, private, lean| Request::CreateSession {
+        cwd: Some(s.work.display().to_string()),
+        model: Some(ModelRef {
+            provider: "claude-code".into(),
+            model: model.into(),
+        }),
+        title: None,
+        bot_id: None,
+        private,
+        lean,
+    };
+    for (n, other) in [
+        new("haiku", false, false),
+        new("opus", true, false),
+        new("opus", false, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let chat: SessionInfo = s.call(other).await;
+        s.send(&chat.id, "hello").await;
+        s.settle(&chat.id).await;
+        assert_eq!(s.runs().len(), n + 3, "{:#?}", s.runs());
+    }
+}
+
+/// One that works without helpers finds the one that was started for it, too.
+#[tokio::test]
+async fn a_new_chat_without_helpers_finds_its_claude_code_too() {
+    let s = setup_with(KEEPS_OPEN).await;
+    let mut new = new_chat_in(&s);
+    if let Request::GetNewChatReady {
+        permission,
+        thinking,
+        subagents,
+        ..
+    } = &mut new
+    {
+        *permission = Some(PermissionMode::Default);
+        *thinking = None;
+        *subagents = Some(false);
+    }
+    s.call::<Value>(new).await;
+    s.got_ready(1).await;
+    // As the app makes it: the chat, then its settings.
+    let chat = s.chat(PermissionMode::Default).await;
+    let mut set = update(&chat.id);
+    if let Request::UpdateSession { subagents, .. } = &mut set {
+        *subagents = Some(false);
+    }
+    s.call::<SessionInfo>(set).await;
+    s.send(&chat.id, "hello").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 1, "{:#?}", s.runs());
+}
+
+/// A new chat's start stands in line behind another chat's, and its message is
+/// faster. By its turn it is that chat's: nothing starts beside or after the
+/// chat's own, and the one kept from there has the next message.
+#[tokio::test]
+async fn a_start_in_line_sees_that_the_new_chat_has_its_message() {
+    // (On a busy computer it can take so long that the start leaves the line:
+    // then nothing was tried.)
+    for _ in 0..3 {
+        if start_in_line_sees_the_message().await {
+            return;
+        }
+    }
+    panic!("this computer is too busy to try it");
+}
+
+/// Whether the message was there before the start gave up its place in the line.
+async fn start_in_line_sees_the_message() -> bool {
+    let s = setup_with(KEEPS_OPEN).await;
+    // Another chat's Claude Code is slow to start: the others wait for it.
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::write(elsewhere.path().join("delay-initialize"), "").unwrap();
+    let first = s.chat(PermissionMode::Default).await;
+    moves_to(&s, &first.id, elsewhere.path()).await;
+    s.writes(&first.id).await;
+    lite_log(&s, "initialize-delayed").await;
+    // The first letter of a new chat, and its message right behind it.
+    let began = Instant::now();
+    s.call::<Value>(new_chat_in(&s)).await;
+    let chat = s.chat(PermissionMode::ReadOnly).await;
+    let mut set = update(&chat.id);
+    if let Request::UpdateSession { thinking, .. } = &mut set {
+        *thinking = Some(ThinkingLevel::High);
+    }
+    s.call::<SessionInfo>(set).await;
+    s.send(&chat.id, "hello").await;
+    s.settle(&chat.id).await;
+    let (runs, took) = (s.runs(), began.elapsed());
+    fs::write(elsewhere.path().join("release-initialize"), "").unwrap();
+    if took >= Duration::from_secs(4) {
+        return false;
+    }
+    assert_eq!(runs.len(), 2, "{runs:#?}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    s.send(&chat.id, "and again").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 2, "{:#?}", s.runs());
+    true
+}
+
+/// Whatever is chosen for a new chat, one waits for its message on a device,
+/// and it closes none that is kept from a turn.
+#[tokio::test]
+async fn a_new_chat_closes_nothing_that_is_kept_for_another() {
+    let s = setup_with(KEEPS_OPEN).await;
+    let mut kept = Vec::new();
+    for _ in 0..3 {
+        let chat = s.chat(PermissionMode::Default).await;
+        s.send(&chat.id, "first").await;
+        s.settle(&chat.id).await;
+        kept.push(chat);
+    }
+    for (n, folder) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        let dir = s.work.join(folder);
+        fs::create_dir(&dir).unwrap();
+        let mut new = new_chat_in(&s);
+        if let Request::GetNewChatReady { cwd, .. } = &mut new {
+            *cwd = Some(dir.display().to_string());
+        }
+        s.call::<Value>(new).await;
+        s.got_ready(n + 4).await;
+        // The one for the choice before has ended, and no other.
+        assert_eq!(s.logged("ended").len(), n, "{folder}");
+    }
+    // (From a client that sends no hint: an app of 0.3.0, a job, a bot.)
+    for chat in &kept {
+        s.send(&chat.id, "second").await;
+        s.settle(&chat.id).await;
+    }
+    assert_eq!(s.runs().len(), 7, "one was closed: {:#?}", s.runs());
+    // Another device has one of its own, and the older of the two goes.
+    let new = new_chat_in(&s);
+    s.engine.handle(new, Some("phone")).await.unwrap();
+    s.got_ready(8).await;
+    assert_eq!(logged_by(&s, "ended", 4).await.len(), 4);
+    for chat in &kept {
+        s.send(&chat.id, "third").await;
+        s.settle(&chat.id).await;
+    }
+    assert_eq!(s.runs().len(), 8, "one was closed: {:#?}", s.runs());
+}
+
+/// A new chat whose first message never comes leaves nothing behind.
+#[tokio::test]
+async fn a_new_chat_that_is_never_made_leaves_nothing() {
+    let s = setup_with(KEEPS_OPEN).await;
+    let files = || {
+        let dirs = fs::read_dir(s.engine.paths().uploads_dir());
+        dirs.map_or(0, |dirs| dirs.count())
+    };
+    s.call::<Value>(new_chat_in(&s)).await;
+    s.got_ready(1).await;
+    s.closes_after(5, 1).await;
+    // (Its folder is looked after with the next new chat.)
+    let chat = s.chat(PermissionMode::Default).await;
+    assert_eq!(files(), 0);
+    let chats: Vec<SessionInfo> = s.call(Request::ListSessions { archived: false }).await;
+    assert_eq!(chats.len(), 1);
+    s.send(&chat.id, "hello").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 2, "{:#?}", s.runs());
+}
+
+/// Without a message it goes after five minutes; as long as someone writes, it
+/// stays, and so does one that is kept from the last turn.
+#[tokio::test]
+async fn one_that_started_ahead_waits_while_someone_writes() {
+    let s = setup_with(KEEPS_OPEN).await;
+    let chat = s.chat(PermissionMode::Default).await;
+    s.writes(&chat.id).await;
+    s.got_ready(1).await;
+    lite_advance(4 * 60).await;
+    s.writes(&chat.id).await;
+    lite_advance(4 * 60).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(s.logged("ended").is_empty(), "gone while someone writes");
+    s.closes_after(1, 1).await;
+    s.send(&chat.id, "first").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 2);
+    lite_advance(9 * 60).await;
+    s.writes(&chat.id).await;
+    lite_advance(3 * 60).await;
+    s.send(&chat.id, "second").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 2, "{:#?}", s.runs());
+}
+
+/// Letters in many chats keep no more processes than turns do.
+#[tokio::test]
+async fn letters_in_many_chats_keep_three_processes_at_most() {
+    let s = setup_with(KEEPS_OPEN).await;
+    for n in 1..=4 {
+        let chat = s.chat(PermissionMode::Default).await;
+        s.writes(&chat.id).await;
+        s.got_ready(n).await;
+    }
+    assert_eq!(logged_by(&s, "ended", 1).await.len(), 1);
+}
+
+/// It was given nothing to do. What it begins all the same is no turn of the
+/// chat: it goes, and the message gets another one.
+#[tokio::test]
+async fn one_that_begins_by_itself_before_the_message_is_closed() {
+    let s = setup_with(KEEPS_OPEN).await;
+    let begins = s.work.join("begins-itself");
+    fs::write(&begins, "").unwrap();
+    let chat = s.chat(PermissionMode::Default).await;
+    s.writes(&chat.id).await;
+    logged_by(&s, "began-itself", 1).await;
+    fs::remove_file(&begins).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let snap = s.snapshot(&chat.id).await;
+    assert_eq!(snap.info.status, SessionStatus::Idle);
+    assert!(snap.entries.is_empty(), "{:?}", snap.entries);
+    s.send(&chat.id, "hello").await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.runs().len(), 2, "{:#?}", s.runs());
+    let said = texts(&s.snapshot(&chat.id).await.entries);
+    assert_eq!(said, ["Echo: hello"]);
+}
+
+/// Every quarter of an hour a turn has `claude` asked for its version and
+/// sign-in. The message doesn't wait for the answer.
+#[tokio::test]
+async fn a_message_does_not_wait_while_claude_is_asked_about_itself() {
+    let s = setup_with(KEEPS_OPEN).await;
+    let chat = s.chat(PermissionMode::Default).await;
+    s.send(&chat.id, "first").await;
+    s.settle(&chat.id).await;
+    // What it said is kept over a restart, but not when: the next turn asks.
+    let s = restart(s).await;
+    let slow = s.fake.path().join("slow-status");
+    fs::write(&slow, "").unwrap();
+    let asked = |s: &Setup| {
+        let args = s.logged("started");
+        args.iter().filter(|a| a[0] == "auth").count()
+    };
+    let before = asked(&s);
+    let sent = Instant::now();
+    s.send(&chat.id, "second").await;
+    s.settle(&chat.id).await;
+    assert!(sent.elapsed() < Duration::from_secs(15), "it waited");
+    let said = texts(&s.snapshot(&chat.id).await.entries);
+    assert_eq!(said, ["Echo: first", "Echo: second"]);
+    // It is asked all the same, once the turn is under way.
+    lite_advance(11).await;
+    for _ in 0..500 {
+        if asked(&s) > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(asked(&s), before + 1);
+    fs::remove_file(&slow).unwrap();
+}
+
+/// Nothing was started ahead, and nobody knows yet whether `claude` works here (its
+/// first use, or after its own update): the turn itself asks it, and waits. What is
+/// chosen in that moment counts as well.
+async fn chosen_while_claude_is_asked_about_itself(what: &str) {
+    let s = setup_with(KEEPS_OPEN).await;
+    let plain = tempfile::tempdir().unwrap();
+    s.folder_brings("just-cloned");
+    let slow = s.fake.path().join("slow-status");
+    fs::write(&slow, "").unwrap();
+    let chat = match what {
+        "the folder" => s.chat(PermissionMode::Ask).await,
+        _ => s.chat(PermissionMode::Auto).await,
+    };
+    if what == "the folder" {
+        moves_to(&s, &chat.id, plain.path()).await;
+    }
+    s.send(&chat.id, "hello").await;
+    // (Its version, then its sign-in, which doesn't answer yet.)
+    logged_by(&s, "started", 2).await;
+    assert!(s.runs().is_empty(), "{what}: {:#?}", s.runs());
+    let mut rx = s.engine.subscribe();
+    if what == "the folder" {
+        moves_to(&s, &chat.id, &s.work).await;
+    } else {
+        let mut set = update(&chat.id);
+        if let Request::UpdateSession { permission, .. } = &mut set {
+            *permission = Some(PermissionMode::Ask);
+        }
+        s.call::<SessionInfo>(set).await;
+    }
+    fs::remove_file(&slow).unwrap();
+    let req = approval(&mut rx).await;
+    assert_eq!(req.tool, "folder_setup", "{what}");
+    let nothing = Vec::<Value>::new();
+    assert_eq!(s.logged("folder-started"), nothing, "{what}: no answer yet");
+    s.answer(&chat.id, req, ApprovalDecision::Allow).await;
+    s.settle(&chat.id).await;
+    assert_eq!(s.logged("folder-started"), ["just-cloned"], "{what}");
+    let said = texts(&s.snapshot(&chat.id).await.entries);
+    assert_eq!(said, ["Echo: hello"], "{what}");
+}
+
+#[tokio::test]
+async fn yolo_taken_back_while_claude_is_asked_about_itself_is_no_yes_to_the_folder() {
+    chosen_while_claude_is_asked_about_itself("the permission").await;
+}
+
+#[tokio::test]
+async fn a_folder_chosen_while_claude_is_asked_about_itself_has_its_question_first() {
+    chosen_while_claude_is_asked_about_itself("the folder").await;
 }

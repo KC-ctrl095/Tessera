@@ -147,6 +147,15 @@ run(async () => {
   const summary = await wait(() => item(p, digest.id));
   check(summary?.who === 'Daily summary' && /^\d+ updates?: .*Nightly check/.test(summary.says), 'the summary is an entry like the others, and says from whom', summary);
   check((await probe.rpc('mock_digest')).result === null, 'an empty summary sends nothing');
+  // The same news again: the last one counts, for when and for where. In an open list no row moves under the finger.
+  const rows = () => p.eval(`[...document.querySelectorAll('.notification-inbox [data-notification]')].map((e) => Number(e.dataset.notification))`);
+  const stood = await rows();
+  await probe.rpc('mock_inbox', { add: { kind: 'message', title: 'Monitor report', body: 'Nothing changed', source: 'bot', source_key: 'bot_monitor', from: 'Monitor' } });
+  const thrice = await wait(async () => { const e = await item(p, levelFirst.id); return e?.text.includes('×3') && e; });
+  check(thrice && stood.indexOf(levelFirst.id) > 1 && (await rows()).join() === stood.join(), 'the same news again while the list is open counts in its place', { thrice, stood, now: await rows() });
+  await close(p);
+  await openInbox(p);
+  check((await rows())[0] === levelFirst.id, '…and stands on top when the list is opened again', { was: levelFirst.id, now: await rows() });
   await close(p);
   for (const n of (await probe.rpc('list_notification_inbox')).result) await probe.rpc('cancel_notification', { id: n.id });
 

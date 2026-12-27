@@ -787,7 +787,10 @@ impl Tool for Task {
             if args.is_empty() {
                 match maintain_ledger(&mut l, ctx.host.store(), &ctx.session_id) {
                     Ok(true) => {
-                        if let Err(e) = ctx.host.set_ledger(&ctx.session_id, l.clone()) {
+                        if let Err(e) =
+                            ctx.host
+                                .set_ledger(&ctx.session_id, &ctx.call_id, l.clone())
+                        {
                             return ToolOutput::error(format!("Could not save ledger: {e}"));
                         }
                     }
@@ -814,7 +817,10 @@ impl Tool for Task {
                     "Could not archive ledger; it was not changed: {e}"
                 ));
             }
-            if let Err(e) = ctx.host.set_ledger(&ctx.session_id, l.clone()) {
+            if let Err(e) = ctx
+                .host
+                .set_ledger(&ctx.session_id, &ctx.call_id, l.clone())
+            {
                 return ToolOutput::error(format!("Could not save the ledger: {e}"));
             }
             // A short confirmation: the call itself says what changed, and
@@ -2568,6 +2574,19 @@ impl Tool for Schedule {
     }
     fn concurrent(&self, _args: &Value) -> bool {
         false
+    }
+    /// What it is about, as its card says it: "0 18 * * * · Frost check".
+    /// (The apps put the time in words, `ui/src/components/chat/TileOptions.tsx`.)
+    fn summary(&self, args: &Value) -> String {
+        let said = |key| opt_str(args, key).filter(|s| !s.trim().is_empty());
+        let what = ["name", "message", "prompt"].into_iter().find_map(said);
+        let words = match (said("action").unwrap_or_default(), said("schedule")) {
+            ("create", Some(at)) => format!("{at} · {}", what.unwrap_or_default()),
+            // One that is there has its own name: the agent's could be another's.
+            (action @ ("update" | "delete"), _) => format!("{action} a schedule"),
+            (action, _) => action.into(),
+        };
+        crate::util::one_line(&words, 120)
     }
     /// A job runs later with nobody watching, so changing one is the user's
     /// call. Ending its own schedule from a run only means fewer runs.

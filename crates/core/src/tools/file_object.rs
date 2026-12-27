@@ -21,6 +21,8 @@ impl Opened {
     fn open_as(path: &Path, held: bool) -> io::Result<Self> {
         let path = crate::platform::canonicalize(path)?;
         let file = open_plain(&path, path.is_dir(), held)?;
+        #[cfg(test)]
+        crate::platform::counted::note("opened", &path);
         let opened = Self { file, path };
         opened.check_path()?;
         let meta = opened.file.metadata()?;
@@ -30,6 +32,24 @@ impl Opened {
             ));
         }
         Ok(opened)
+    }
+
+    /// The file at `path` in this opened folder, without going down to it
+    /// from `/` again. Only one that is there itself: a link, or a folder that
+    /// was moved since, is `None`, and `open` finds out what it leads to.
+    #[cfg(target_os = "linux")]
+    pub fn beside(&self, path: PathBuf) -> Option<Self> {
+        let file = at(
+            &self.file,
+            path.file_name()?,
+            libc::O_RDONLY | libc::O_NONBLOCK,
+            0,
+        )
+        .ok()?;
+        #[cfg(test)]
+        crate::platform::counted::note("opened", &path);
+        let opened = Self { file, path };
+        opened.check_path().ok().map(|()| opened)
     }
 
     /// Server-owned blob ids may select only an opened object in their store.
@@ -88,14 +108,53 @@ impl Opened {
                 "Not a regular file within the size limit.",
             ));
         }
-        let mut bytes = Vec::new();
-        (&self.file)
-            .take(max.saturating_add(1))
-            .read_to_end(&mut bytes)?;
+        let bytes = self.read_whole(&meta, max, false)?;
         self.check_path()?;
         if bytes.len() as u64 > max {
             return Err(io::Error::other("The file exceeded the size limit."));
         }
+        Ok(bytes)
+    }
+
+    /// From where the file stands to its end, or one byte more than `max`.
+    /// There is room for all of it from the start: it is read at once, not in
+    /// pieces of 32, 64, 128 bytes. `only_text`: of a larger file that turns
+    /// out not to be text only the beginning, where that shows.
+    pub fn read_whole(
+        &self,
+        meta: &std::fs::Metadata,
+        max: u64,
+        only_text: bool,
+    ) -> io::Result<Vec<u8>> {
+        // (Files the system makes up, in `/proc`, say 0.)
+        let size = meta.len().min(max) as usize;
+        let mut bytes = vec![0; if size > 0 { size + 1 } else { 0 }];
+        let mut end = 0;
+        let mut stop = if only_text && size > 1 << 16 {
+            NOT_TEXT_WITHIN
+        } else {
+            bytes.len()
+        };
+        while end < bytes.len() {
+            match (&self.file).read(&mut bytes[end..stop]) {
+                Ok(0) => {
+                    bytes.truncate(end);
+                    return Ok(bytes);
+                }
+                Ok(n) => end += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+            if end == stop {
+                if stop < bytes.len() && !is_text(&bytes[..end]) {
+                    bytes.truncate(end);
+                    return Ok(bytes);
+                }
+                stop = bytes.len();
+            }
+        }
+        let most = max.saturating_add(1) - end as u64;
+        (&self.file).take(most).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 
@@ -115,15 +174,27 @@ impl Opened {
     }
 
     pub async fn bytes(&self) -> io::Result<Vec<u8>> {
-        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        use std::io::{Seek, SeekFrom};
         self.check_path()?;
-        let mut file = tokio::fs::File::from_std(self.file.try_clone()?);
-        file.seek(std::io::SeekFrom::Start(0)).await?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).await?;
+        let mut file = self.file.try_clone()?;
+        // All of it in one go elsewhere: a disk can be slow.
+        let bytes = tokio::task::spawn_blocking(move || {
+            file.seek(SeekFrom::Start(0))?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok::<_, io::Error>(bytes)
+        });
+        let bytes = bytes.await.map_err(io::Error::other)??;
         self.check_path()?;
         Ok(bytes)
     }
+}
+
+/// What isn't text has a zero among its first bytes.
+const NOT_TEXT_WITHIN: usize = 8192;
+
+pub(super) fn is_text(bytes: &[u8]) -> bool {
+    !bytes[..bytes.len().min(NOT_TEXT_WITHIN)].contains(&0)
 }
 
 /// Persisted authority for a directory, not a pathname that may later point
@@ -246,6 +317,18 @@ const FOLDER_CHANGED: &str = "The command's working folder is not the folder tha
 const OUTSIDE_ROOT: &str = "The helper command folder must remain inside its bound working folder; select another helper cwd explicitly.";
 
 impl ProcessDirectory {
+    /// Which folder it is, whatever its name leads to later.
+    pub fn identity(&self) -> Option<(u64, u64)> {
+        #[cfg(any(unix, windows))]
+        {
+            directory_identity(&self.opened.file).ok()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            None
+        }
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
         #[cfg(unix)]
         {
@@ -879,6 +962,83 @@ impl Destination {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    /// How often this thread has read something, where the kernel says it.
+    fn reads() -> Option<u64> {
+        let io = std::fs::read_to_string("/proc/thread-self/io").ok()?;
+        let line = io.lines().find_map(|l| l.strip_prefix("syscr: "))?;
+        line.parse().ok()
+    }
+
+    #[test]
+    fn a_file_is_read_in_one_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::tools::canonical(dir.path()).join("file");
+        for size in [0, 1, 31, 32, 33, 5_000, 8_192, 1 << 20] {
+            let text: Vec<u8> = (0..size).map(|n| (n % 251) as u8).collect();
+            std::fs::write(&path, &text).unwrap();
+            let file = Opened::open(&path).unwrap();
+            let (Some(before), Some(after)) = (reads(), reads()) else {
+                return;
+            };
+            assert_eq!(file.read_bounded(1 << 20).unwrap(), text);
+            // (Asking takes some itself.)
+            let asked = after - before;
+            let n = reads().unwrap() - after - asked;
+            assert!(n <= 2, "{n} times for {size} bytes");
+            let whole = |max| {
+                let mut file = &file.file;
+                std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0)).unwrap();
+                file_whole(&path, file, max)
+            };
+            assert_eq!(whole(u64::MAX), text);
+            assert_eq!(whole(100), text[..size.min(101)]);
+            if size > 0 {
+                assert!(file.read_bounded(size as u64 - 1).is_err());
+            }
+        }
+        // One that grows while it is read, and one that doesn't say its size.
+        std::fs::write(&path, "one").unwrap();
+        let file = Opened::open(&path).unwrap();
+        let meta = file.file.metadata().unwrap();
+        std::fs::write(&path, "one two three").unwrap();
+        assert_eq!(file.read_whole(&meta, 7, false).unwrap(), b"one two ");
+        let status = Opened::open(Path::new("/proc/version")).unwrap();
+        let meta = status.file.metadata().unwrap();
+        let text = std::fs::read("/proc/version").unwrap();
+        assert_eq!(status.read_whole(&meta, 1 << 20, true).unwrap(), text);
+    }
+
+    fn file_whole(path: &Path, file: &std::fs::File, max: u64) -> Vec<u8> {
+        let (file, meta) = (file.try_clone().unwrap(), file.metadata().unwrap());
+        let path = path.to_path_buf();
+        Opened { file, path }.read_whole(&meta, max, false).unwrap()
+    }
+
+    /// A picture of some megabytes was read to its end to see that it is one.
+    #[test]
+    fn of_what_is_not_text_only_the_beginning_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::tools::canonical(dir.path()).join("file");
+        for size in [0usize, 1, 8_191, 8_192, 8_193, 65_536, 65_537, 1 << 20] {
+            for zero in [None, Some(0), Some(8_191), Some(8_192), size.checked_sub(1)] {
+                let mut text = vec![b'x'; size];
+                if let Some(byte) = zero.and_then(|at| text.get_mut(at)) {
+                    *byte = 0;
+                }
+                std::fs::write(&path, &text).unwrap();
+                let file = Opened::open(&path).unwrap();
+                let meta = file.file.metadata().unwrap();
+                let read = file.read_whole(&meta, 1 << 23, true).unwrap();
+                assert_eq!(is_text(&read), is_text(&text), "{size} {zero:?}");
+                if is_text(&text) || size <= 65_536 {
+                    assert!(read == text, "{size} {zero:?}");
+                } else {
+                    assert!(read == text[..8_192], "{size} {zero:?}");
+                }
+            }
+        }
+    }
 
     #[tokio::test]
     async fn pinned_process_entry_does_not_follow_a_name_changed_after_command_preparation() {

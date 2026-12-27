@@ -142,6 +142,7 @@ async fn usage(engine: &Engine) -> UsageReport {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         },
     )
     .await
@@ -647,7 +648,7 @@ id = "gpt-6.2-astra"
         .await
         .expect("the fixture response finished");
         if i == 0 {
-            let before = engine.0.usage_report(None, None, &[]).unwrap();
+            let before = engine.0.usage_report(None, None, &[], "").unwrap();
             assert_eq!(
                 (before.total.requests, before.total.api_cost_usd),
                 (1, None)

@@ -16,105 +16,130 @@ use tessera_proto::SecretKind;
 use super::{Approve, Tool, ToolCtx, ToolKind, ToolOutput, opt_str};
 use crate::config::SecretSaving;
 
+type Words = &'static [&'static str];
+
 /// Credential formats recognisable on sight: pattern, variable name, what it
-/// is, the hosts it is for. More specific prefixes come first.
-const KNOWN: &[(&str, &str, &str, &[&str])] = &[
+/// is, the hosts it is for, and what a match has in it (one of these at
+/// least). More specific prefixes come first.
+const KNOWN: &[(&str, &str, &str, Words, Words)] = &[
     (
         r"sk-ant-[A-Za-z0-9_-]{20,}",
         "ANTHROPIC_API_KEY",
         "Anthropic API key",
         &["api.anthropic.com"],
+        &["sk-ant-"],
     ),
     (
         r"sk-or-[A-Za-z0-9_-]{20,}",
         "OPENROUTER_API_KEY",
         "OpenRouter API key",
         &["openrouter.ai"],
+        &["sk-or-"],
     ),
     (
         r"sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}",
         "OPENAI_API_KEY",
         "OpenAI API key",
         &["api.openai.com"],
+        &["sk-proj-", "sk-svcacct-", "sk-admin-"],
     ),
     (
         r"[sr]k_(?:live|test)_[A-Za-z0-9]{20,}",
         "STRIPE_SECRET_KEY",
         "Stripe secret key",
         &["api.stripe.com"],
+        &["k_live_", "k_test_"],
     ),
-    (r"sk-[A-Za-z0-9_-]{20,}", "API_KEY", "API key", &[]),
+    (
+        r"sk-[A-Za-z0-9_-]{20,}",
+        "API_KEY",
+        "API key",
+        &[],
+        &["sk-"],
+    ),
     (
         r"github_pat_[A-Za-z0-9_]{40,}|gh[pousr]_[A-Za-z0-9]{30,}",
         "GITHUB_TOKEN",
         "GitHub token",
         &["github.com", "api.github.com"],
+        &["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"],
     ),
     (
         r"glpat-[A-Za-z0-9_-]{20,}",
         "GITLAB_TOKEN",
         "GitLab token",
         &["gitlab.com"],
+        &["glpat-"],
     ),
     (
         r"xox[abprs]-[A-Za-z0-9-]{10,}",
         "SLACK_TOKEN",
         "Slack token",
         &["slack.com"],
+        &["xox"],
     ),
     (
         r"AIza[0-9A-Za-z_-]{35}",
         "GOOGLE_API_KEY",
         "Google API key",
         &[],
+        &["AIza"],
     ),
     (
         r"hf_[A-Za-z0-9]{30,}",
         "HF_TOKEN",
         "Hugging Face token",
         &["huggingface.co"],
+        &["hf_"],
     ),
     (
         r"gsk_[A-Za-z0-9]{30,}",
         "GROQ_API_KEY",
         "Groq API key",
         &["api.groq.com"],
+        &["gsk_"],
     ),
     (
         r"r8_[A-Za-z0-9]{30,}",
         "REPLICATE_API_TOKEN",
         "Replicate token",
         &["api.replicate.com"],
+        &["r8_"],
     ),
     (
         r"xai-[A-Za-z0-9]{40,}",
         "XAI_API_KEY",
         "xAI API key",
         &["api.x.ai"],
+        &["xai-"],
     ),
     (
         r"pplx-[A-Za-z0-9]{40,}",
         "PERPLEXITY_API_KEY",
         "Perplexity API key",
         &["api.perplexity.ai"],
+        &["pplx-"],
     ),
     (
         r"npm_[A-Za-z0-9]{36}",
         "NPM_TOKEN",
         "npm token",
         &["registry.npmjs.org"],
+        &["npm_"],
     ),
     (
         r"[0-9]{8,10}:AA[A-Za-z0-9_-]{33}",
         "TELEGRAM_BOT_TOKEN",
         "Telegram bot token",
         &["api.telegram.org"],
+        &[":AA"],
     ),
     (
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
         "PRIVATE_KEY",
         "private key",
         &[],
+        &["-----BEGIN "],
     ),
 ];
 
@@ -124,14 +149,17 @@ const DEVICE_TOKEN: &str = r"tsr_[A-Za-z0-9_-]{30,}";
 /// A Claude subscription's sign-in: removed, never collected in the vault.
 const CLAUDE_TOKEN: &str = r"sk-ant-(?:oat|sid)[A-Za-z0-9_-]+";
 
-fn known() -> &'static [Regex] {
-    static R: OnceLock<Vec<Regex>> = OnceLock::new();
-    R.get_or_init(|| {
-        KNOWN
-            .iter()
-            .map(|(re, ..)| Regex::new(&bounded(re)).expect("secret pattern"))
-            .collect()
-    })
+/// The `i`th pattern of [`KNOWN`], made when a text first has a sign of it:
+/// making them all takes longer than everything else a short message needs.
+fn known(i: usize) -> &'static Regex {
+    static R: [OnceLock<Regex>; KNOWN.len()] = [const { OnceLock::new() }; KNOWN.len()];
+    made(&R[i], || bounded(KNOWN[i].0))
+}
+
+fn made(at: &'static OnceLock<Regex>, pattern: impl FnOnce() -> String) -> &'static Regex {
+    #[cfg(test)]
+    tests::ASKED.with(|n| n.set(n.get() + 1));
+    at.get_or_init(|| Regex::new(&pattern()).expect("secret pattern"))
 }
 
 fn bounded(re: &str) -> String {
@@ -154,6 +182,17 @@ pub(crate) fn token_pattern() -> String {
     format!(r"\b(?:{})\b", alts.join("|"))
 }
 
+/// What each of those has in it, and each signed login (`eyJ`): a text without
+/// any of these has none.
+pub(crate) fn token_signs() -> String {
+    let kinds = KNOWN.iter().filter(|(re, ..)| !re.starts_with("-----"));
+    let mut signs: Vec<&str> = kinds.flat_map(|kind| kind.4).copied().collect();
+    signs.extend(["tsr_", "AKIA", "ASIA", "eyJ"]);
+    // The shortest first: one that begins with it isn't looked for as well.
+    signs.sort_by_key(|sign| sign.len());
+    signs.join("|")
+}
+
 /// A credential found in a message.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
@@ -168,30 +207,30 @@ pub struct Found {
 /// Credentials in `text` in a recognisable format, in order, not
 /// overlapping. Documentation placeholders (`…EXAMPLE`, `xxxx…`) are left.
 pub fn find_known(text: &str) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::new();
     static DEVICE: OnceLock<Regex> = OnceLock::new();
-    let device = DEVICE.get_or_init(|| Regex::new(&bounded(DEVICE_TOKEN)).unwrap());
-    let mut out: Vec<Found> = device
-        .find_iter(text)
-        .map(|m| Found {
-            start: m.start(),
-            end: m.end(),
-            name: None,
-            label: "Tessera device token",
-            hosts: &[],
-        })
-        .collect();
-    // Claude subscription credentials are removed, never collected in the vault.
     static CLAUDE: OnceLock<Regex> = OnceLock::new();
-    let claude = CLAUDE.get_or_init(|| Regex::new(&bounded(CLAUDE_TOKEN)).unwrap());
-    out.extend(claude.find_iter(text).map(|m| Found {
-        start: m.start(),
-        end: m.end(),
-        name: None,
-        label: "Claude sign-in token",
-        hosts: &[],
-    }));
-    for (re, (_, name, label, hosts)) in known().iter().zip(KNOWN) {
-        for m in re.find_iter(text) {
+    // Claude subscription credentials are removed, never collected in the vault.
+    for (sign, at, pattern, label) in [
+        ("tsr_", &DEVICE, DEVICE_TOKEN, "Tessera device token"),
+        ("sk-ant-", &CLAUDE, CLAUDE_TOKEN, "Claude sign-in token"),
+    ] {
+        if text.contains(sign) {
+            let re = made(at, || bounded(pattern));
+            out.extend(re.find_iter(text).map(|m| Found {
+                start: m.start(),
+                end: m.end(),
+                name: None,
+                label,
+                hosts: &[],
+            }));
+        }
+    }
+    for (i, (_, name, label, hosts, signs)) in KNOWN.iter().enumerate() {
+        if !signs.iter().any(|sign| text.contains(sign)) {
+            continue;
+        }
+        for m in known(i).find_iter(text) {
             let v = m.as_str();
             let placeholder = [
                 "EXAMPLE", "example", "xxxxxxxx", "XXXXXXXX", "00000000", "...",
@@ -248,25 +287,45 @@ const CODES: [&str; 4] = [
     r"(?i)\b([0-9]{4,8})\b[ \t]+is[ \t]+(?:your|the)\b[^\n0-9]{0,30}?\b(?:code|passcode|pin|otp)\b",
 ];
 
+/// Whether a text has what each match of the pattern in the same place has.
+/// (These words have no letter that a pattern without case takes another
+/// sign for, as it takes "ſ" for "s".)
+const CODE_SIGNS: [fn(&str) -> bool; 4] = [
+    |text| text.contains("otpauth://totp/"),
+    |text| {
+        let low = text.to_ascii_lowercase();
+        ["2fa", "factor", "mfa", "authenticator", "otp"]
+            .iter()
+            .any(|word| low.contains(word))
+    },
+    digits,
+    digits,
+];
+
+/// Four digits, wherever they are: the least a one-time code has.
+fn digits(text: &str) -> bool {
+    text.bytes().filter(u8::is_ascii_digit).nth(3).is_some()
+}
+
 /// Two-factor secrets in `text`, in order, not overlapping: setup keys
 /// anywhere they are unmistakable (`otpauth://` links) or named as such, and
 /// one-time codes only where the words around them say so (a bare number
 /// is just a number).
 pub fn find_codes(text: &str) -> Vec<FoundCode> {
-    static RE: OnceLock<[Regex; 4]> = OnceLock::new();
-    let [link, key, before, after] = RE.get_or_init(|| CODES.map(|re| Regex::new(re).unwrap()));
+    static RE: [OnceLock<Regex>; 4] = [const { OnceLock::new() }; 4];
+    let re = |i: usize| CODE_SIGNS[i](text).then(|| made(&RE[i], || CODES[i].into()));
     let mut out: Vec<FoundCode> = Vec::new();
     let mut add = |start: usize, end: usize, code: Code| {
         if !out.iter().any(|f| start < f.end && f.start < end) {
             out.push(FoundCode { start, end, code });
         }
     };
-    for m in link.find_iter(text) {
+    for m in re(0).iter().flat_map(|link| link.find_iter(text)) {
         if let Some(code) = otpauth(m.as_str()) {
             add(m.start(), m.end(), code);
         }
     }
-    for c in key.captures_iter(text) {
+    for c in re(1).iter().flat_map(|key| key.captures_iter(text)) {
         let g = c.get(1).expect("the key");
         let seed: String = g
             .as_str()
@@ -292,7 +351,8 @@ pub fn find_codes(text: &str) -> Vec<FoundCode> {
             );
         }
     }
-    for re in [before, after] {
+    // The words before the code, or after it.
+    for re in [re(2), re(3)].into_iter().flatten() {
         for c in re.captures_iter(text) {
             let g = c.get(1).expect("the code");
             let digits: String = g.as_str().chars().filter(char::is_ascii_digit).collect();
@@ -829,6 +889,43 @@ impl Tool for SaveSecret {
 mod tests {
     use super::*;
     use crate::auth::{SecretPlace, SecretUse};
+    use crate::tools::samples::matching;
+
+    thread_local! {
+        /// How often a pattern was needed.
+        pub(super) static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Looking for signs first changes no answer: they are in everything the
+    /// pattern itself would take.
+    #[test]
+    fn no_pattern_takes_what_has_none_of_its_signs() {
+        for (i, (re, .., signs)) in KNOWN.iter().enumerate() {
+            for text in matching(known(i).as_str(), 2000) {
+                assert!(signs.iter().any(|s| text.contains(s)), "{re}: {text:?}");
+            }
+        }
+        for (re, signs) in CODES.iter().zip(CODE_SIGNS) {
+            for text in matching(re, 2000) {
+                assert!(signs(&text), "{re}: {text:?}");
+            }
+        }
+        for (re, sign) in [(DEVICE_TOKEN, "tsr_"), (CLAUDE_TOKEN, "sk-ant-")] {
+            for text in matching(re, 500) {
+                assert!(text.contains(sign), "{re}: {text:?}");
+            }
+        }
+    }
+
+    /// Making a pattern costs more than the rest of a short message's way.
+    #[test]
+    fn a_plain_message_needs_no_pattern() {
+        for text in ["hi", "Why does the task_id in line 120 of auth.rs change?"] {
+            ASKED.set(0);
+            assert!(find_known(text).is_empty() && find_codes(text).is_empty());
+            assert_eq!(ASKED.get(), 0, "{text}");
+        }
+    }
 
     /// The apps mask in a message on its way what the server will take out of
     /// it (`lib/typedSecrets.ts` `findSecrets`): by the same patterns.
@@ -845,7 +942,7 @@ mod tests {
             ("Claude sign-in token", CLAUDE_TOKEN),
         ]
         .into_iter()
-        .chain(KNOWN.iter().map(|(re, _, label, _)| (*label, *re)));
+        .chain(KNOWN.iter().map(|(re, _, label, ..)| (*label, *re)));
         assert_eq!(
             theirs("known"),
             ours.map(|(l, re)| (l.into(), re.into()))

@@ -76,6 +76,9 @@ impl MachineCallError {
 }
 
 const ACTIONS: &[&str] = &["list", "run", "read", "ls", "write", "edit", "screenshot"];
+/// For a command that was cut at the limit set there: it would be cut again.
+pub(super) const OUTLIVE: &str =
+    "Work that takes longer has to outlive its command: `docs scheduling`";
 const BROWSER_GUIDE: &str = "With Web views on, use `browser open` with `on` set to this machine and `show` the tab. The user can choose ‘Show on <computer>’s screen’ in the tile, then ‘Back to the tile’ for agent control. See `docs browser`.";
 
 pub struct Machines;
@@ -1091,6 +1094,10 @@ async fn act_on_machine(
                 )
             });
         }
+    }
+    let cut = command && !result.refused && result.exit_code.is_none();
+    if cut && (text.lines().next_back()).is_some_and(|l| l.contains("[stopped: the time limit")) {
+        text.push_str(&format!("\n{OUTLIVE}."));
     }
     let (text, artifact) = super::fit_output(
         &text,

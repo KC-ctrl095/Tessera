@@ -42,7 +42,8 @@ run(async () => {
     const a = m.move(el, [{opacity:0},{opacity:1}], '--t-slow');
     const time = a?.effect.getTiming();
     a?.cancel();
-    const curve = getComputedStyle(document.documentElement).getPropertyValue('--ease-out').trim();
+    el.style.transitionTimingFunction = 'var(--ease-out)'; // (The built page writes the numbers shorter: compared as the browser reads them.)
+    const curve = getComputedStyle(el).transitionTimingFunction;
     const calls = [];
     m.afterMotion(el,'animation','exit','--t',()=>calls.push('own'));
     el.dispatchEvent(new AnimationEvent('animationend',{animationName:'other'}));

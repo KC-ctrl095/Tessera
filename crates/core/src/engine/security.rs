@@ -15,7 +15,7 @@
 //! ("Don't save"). The model gets only `$NAME` in every case.
 
 use super::*;
-use crate::auth::{AuthStore, SecretPlace, SecretScope, SecretUse, SecretUser};
+use crate::auth::{AuthStore, ONE_TIME_CODE, SecretPlace, SecretScope, SecretUse, SecretUser};
 use crate::config::{SandboxMode, SecretMachines, SecretSaving, SecurityConfig};
 use crate::tools::secrets::{ChatSecret, Code, find_codes, find_known};
 use crate::tools::typed::{Typed, find_typed};
@@ -41,8 +41,6 @@ pub(crate) const KEPT_PREFIX: &str = "Kept for this chat only: ";
 pub(crate) const ASK_PREFIX: &str = "Save to Passwords & keys? ";
 /// What a chat's name shows where a password stood.
 const DOTS: &str = "•••";
-/// Where the last one-time code the user sent in a chat is kept.
-const ONE_TIME_CODE: &str = "ONE_TIME_CODE";
 
 /// A credential from a message, as stored.
 struct Stored {
@@ -525,7 +523,7 @@ impl Inner {
             }
             b.clone()
         };
-        self.bot_secrets_changed(changed);
+        self.bot_changed(changed);
     }
 
     /// A saved password was renamed (`to`) or deleted (`None`): bots' own
@@ -546,11 +544,30 @@ impl Inner {
                 .collect()
         };
         for b in changed {
-            self.bot_secrets_changed(b);
+            self.bot_changed(b);
         }
     }
 
-    fn bot_secrets_changed(&self, bot: Bot) {
+    /// A bot's handle changed: whoever may message it still may, and nobody
+    /// the next bot that takes the old one.
+    pub(super) fn handle_changed_for_bots(&self, from: &str, to: &str) {
+        let changed: Vec<Bot> = {
+            let mut bots = self.bots.write();
+            bots.iter_mut()
+                .filter_map(|b| {
+                    let known = |h: &&mut String| crate::bots::normalize_handle(h) == from;
+                    let named = b.can_message.iter_mut().filter(known);
+                    let n = named.map(|h| *h = to.to_string()).count();
+                    (n > 0).then(|| b.clone())
+                })
+                .collect()
+        };
+        for b in changed {
+            self.bot_changed(b);
+        }
+    }
+
+    fn bot_changed(&self, bot: Bot) {
         let bots = self.bots.read();
         let Some(current) = bots.iter().find(|b| b.id == bot.id) else {
             return;
@@ -702,7 +719,7 @@ impl Inner {
             (cfg.security.clone(), cfg.shared_permission())
         };
         let mut protected: Vec<String> = self
-            .protected_paths()
+            .own_places()
             .roots
             .iter()
             .filter(|r| r.exists())
@@ -796,7 +813,9 @@ impl Inner {
         if mode == SandboxMode::Off {
             return None;
         }
-        let p = self.protected_paths();
+        #[cfg(test)]
+        crate::platform::counted::note("the sandbox", &self.paths.data_dir);
+        let p = self.own_places();
         // Files attached to chats: each chat's commands see only its own
         // ([`Self::session_sandbox`]).
         let uploads = self.paths.uploads_dir();
@@ -847,7 +866,9 @@ impl Inner {
 
     /// The programs Tessera starts by itself outside the sandbox, as this
     /// server is set up now.
-    fn programs_kept(&self) -> crate::programs::Kept {
+    pub(super) fn programs_kept(&self) -> crate::programs::Kept {
+        #[cfg(test)]
+        crate::platform::counted::note("the programs", &self.paths.data_dir);
         let mut kept = crate::programs::Kept::default();
         // Where Anthropic's installer puts Claude Code (also what a sign-in
         // starts), whichever `claude` is used now.
@@ -921,13 +942,13 @@ impl Inner {
     /// `path` is in the attached files of another chat than `session_id`'s.
     pub(super) fn other_chats_upload(&self, session_id: &str, path: &Path) -> bool {
         let uploads = crate::tools::canonical(&self.paths.uploads_dir());
-        let Ok(rel) = crate::tools::canonical(path)
-            .strip_prefix(&uploads)
-            .map(Path::to_path_buf)
-        else {
-            return false;
-        };
-        let Some(first) = rel.components().next() else {
+        self.in_others_upload(session_id, &uploads, &crate::tools::canonical(path))
+    }
+
+    /// The same with both places resolved.
+    pub(super) fn in_others_upload(&self, session_id: &str, uploads: &Path, path: &Path) -> bool {
+        let first = path.strip_prefix(uploads).ok();
+        let Some(first) = first.and_then(|rel| rel.components().next()) else {
             return false;
         };
         let first = first.as_os_str().to_string_lossy();
@@ -2253,7 +2274,7 @@ fn title_of(all: &[tessera_proto::SecretInfo], var: &str) -> Option<String> {
 
 /// `text` with dots for every password, key and code that stands in it as it
 /// was typed, also where the same one stands a second time.
-fn dotted(text: String) -> String {
+pub(super) fn dotted(text: String) -> String {
     let typed = find_typed(&text);
     let mut spots: Vec<(usize, usize)> = typed.iter().map(|f| (f.start, f.end)).collect();
     spots.extend(find_known(&text).iter().map(|f| (f.start, f.end)));
@@ -2416,6 +2437,65 @@ fn redact_body(body: &mut EntryBody, swaps: &[(String, String)], hold: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tessera's own folder on another disk, with a link where it is looked
+    /// for: its real name is off limits like the link, and what may be read
+    /// in it may be read under both.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn its_own_folder_behind_a_link_is_protected_under_both_names() {
+        use crate::tools::{Risk, Tool, ToolCtx};
+        let disk = tempfile::tempdir().unwrap();
+        let real = crate::tools::canonical(disk.path()).join("real");
+        let link = real.with_file_name("link");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (engine, rt) = super::super::test_support::engine_in(&link).await;
+        let ctx = ToolCtx {
+            session_id: rt.st.lock().info.id.clone(),
+            call_id: "fixture-call".into(),
+            seq: 0,
+            cwd: std::env::temp_dir(),
+            cancel: Default::default(),
+            host: Arc::new(super::super::Host(engine.0.clone(), false)),
+            progress: Arc::new(|_| {}),
+            depth: 0,
+            cleared: None,
+            admission: Default::default(),
+        };
+        let refused = |args: Value| {
+            let risk = crate::tools::bash::Bash.assess(&args, &ctx);
+            matches!(risk, Risk::Block { .. })
+        };
+        let dump = "sqlite3 tessera.db .dump";
+        for place in [&link, &real] {
+            let place = place.display().to_string();
+            assert!(refused(json!({"command": dump, "cwd": place})));
+            for command in [
+                format!("sqlite3 {place}/tessera.db .dump"),
+                format!("tar cf all.tar {place}"),
+                format!("cp {place}/auth.json copy"),
+            ] {
+                assert!(refused(json!({"command": command})), "{command}");
+            }
+            let skill = format!("cat {place}/skills/garden/SKILL.md");
+            assert!(!refused(json!({"command": skill})), "{skill}");
+        }
+        assert!(!refused(json!({"command": dump})));
+        // What other chats were sent stays hidden from this one's commands.
+        engine.0.config.write().security.sandbox = SandboxMode::Auto;
+        let (view, _) = engine.0.session_sandbox(&ctx.session_id).unwrap();
+        let sent = crate::tools::canonical(&engine.0.paths.uploads_dir());
+        let all = |kept: &PathBuf| sent.starts_with(crate::tools::canonical(kept));
+        assert!(!view.keep.iter().any(all), "{:?}", view.keep);
+        // Without a link there is nothing to add.
+        let (engine, _home) = {
+            let home = tempfile::tempdir().unwrap();
+            let named = crate::tools::canonical(home.path());
+            (super::super::test_support::engine_in(&named).await.0, home)
+        };
+        assert_eq!(engine.0.protected_paths(), engine.0.own_places());
+    }
 
     #[tokio::test]
     async fn only_arguments_get_the_code_rule() {

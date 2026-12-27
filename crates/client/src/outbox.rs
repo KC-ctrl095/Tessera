@@ -10,7 +10,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 // The same phone-safe defaults on every shell; not user-tunable transport knobs.
-pub(crate) const MAX_REQUESTS: usize = 128;
+pub const MAX_REQUESTS: usize = 128;
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_REQUEST_BYTES: usize = tessera_proto::MAX_SERIALIZED_REQUEST_BYTES;
 

@@ -13,12 +13,14 @@ import { Markdown } from "./Markdown";
 import { BotHandoffSlot, SubagentCardsSlot, handoffOf, isHelperStart } from "./SubagentGate";
 import { useClock } from "../../lib/clock";
 import { prefs } from "../../lib/prefs";
+import { stepOpen } from "../../lib/ui";
 import { isBoardTool, isQuestion } from "../../lib/boards";
 import { ensureMachines, isMachineTool, machineCall } from "../../lib/machines";
 import "../../styles/machines.css";
 import { BoardCallCard, showsBoard } from "../board/BoardCard";
 import { onDemand } from "../../lib/onDemand";
 import { Made, filePart } from "./FileSlot";
+import { imageSrc } from "../../lib/images";
 
 import { PartError } from "../PartError";
 const recallCard = onDemand(() => import("./RecallCard"), "RecallCard");
@@ -88,6 +90,8 @@ export function toolView(s: SessionState, id: string, name: string, args: unknow
   return { id, name, args, result, live, went: on ? "on" : details?.went_on ? "over" : undefined, approval, status };
 }
 
+const sameView = (a: ToolView, b: ToolView) => Object.keys(a).length === Object.keys(b).length && (Object.keys(b) as (keyof ToolView)[]).every((k) => a[k] === b[k]);
+
 const STATUS_LABEL: Record<ToolStatus, string> = {
   preparing: "Preparing",
   pending: "Waiting",
@@ -112,7 +116,7 @@ export function StatusSquare(props: { status: ToolStatus }) {
 /** Says what a step did in a person's words (an opened turn), in the place of its tool's name and arguments. `why`: behind it, why it didn't. */
 export type StepWords = Component<{ view: ToolView; session: SessionState; begun?: boolean; why?: boolean }>;
 
-export function ToolCard(props: { view: ToolView; defaultOpen?: boolean; flat?: boolean; session?: SessionState; ts?: number; words?: StepWords }) {
+export function ToolCard(props: { view: ToolView; flat?: boolean; session?: SessionState; ts?: number; words?: StepWords }) {
   // A whiteboard being put up streams in as its card, not as a tool row. One that failed is a step like
   // any other, but a question stays a question, whatever became of it.
   const asks = isQuestion(props.view.name, props.view.args);
@@ -124,7 +128,7 @@ export function ToolCard(props: { view: ToolView; defaultOpen?: boolean; flat?: 
     return <Made card="NoteCallCard" session={props.session!} callId={props.view.id} args={props.view.args} preparing={props.view.status === "preparing"} />;
   // Keep the ordinary tool controls usable while recall's code and styles load.
   if (props.view.name === "recall") {
-    const [open, setOpen] = createSignal(!!props.defaultOpen);
+    const [open, setOpen] = stepOpen(props.session, () => props.view.id);
     if (!recallCard.error()) void recallCard.load();
     return <>
       <Show when={recallCard.get()} fallback={<GenericToolCard {...props} open={open()} onOpenChange={setOpen} />}>
@@ -143,14 +147,15 @@ export function ToolCard(props: { view: ToolView; defaultOpen?: boolean; flat?: 
   return <GenericToolCard {...props} />;
 }
 
-function GenericToolCard(props: { view: ToolView; defaultOpen?: boolean; flat?: boolean; session?: SessionState; ts?: number; words?: StepWords; open?: boolean; onOpenChange?: (open: boolean) => void }) {
-  const v = () => props.view;
+function GenericToolCard(props: { view: ToolView; flat?: boolean; session?: SessionState; ts?: number; words?: StepWords; open?: boolean; onOpenChange?: (open: boolean) => void }) {
+  // Asked for by every part of the card, dozens of times: put together once, and news only when something in it is another.
+  const v = createMemo(() => props.view, undefined, { equals: sameView });
   const presentation = createMemo(() => toolPresentation(v().name, v().args));
   const meta = createMemo(() => toolMeta(presentation().kind));
   const isAgent = () => isHelperStart(v().name, v().args);
   const [helperSummary, setHelperSummary] = createSignal("");
   const summary = createMemo(() => isAgent() && props.session ? helperSummary() : toolSummary(v().name, v().args));
-  const [localOpen, setLocalOpen] = createSignal(!!props.defaultOpen);
+  const [localOpen, setLocalOpen] = stepOpen(props.session, () => props.view.id);
   const open = () => props.open ?? localOpen();
   const setOpen = (value: boolean) => props.onOpenChange ? props.onOpenChange(value) : setLocalOpen(value);
   const diff = createMemo(() => detailsDiff(v().result?.details));
@@ -168,7 +173,7 @@ function GenericToolCard(props: { view: ToolView; defaultOpen?: boolean; flat?: 
   });
   // What it printed, its stop and its menu: Commands.tsx.
   const hasMenu = () => isShell() || /^(read|write|edit)$/.test(presentation().kind);
-  createEffect(() => { if (hasMenu() || v().live) void commandPart.load(); });
+  createEffect(() => { if (hasMenu() || v().live || open()) void commandPart.load(); });
 
   const durationOf = useContext(DurationContext);
   const now = useClock(() => v().status === "running");
@@ -222,9 +227,8 @@ function GenericToolCard(props: { view: ToolView; defaultOpen?: boolean; flat?: 
 
   const Result = () => (
     <Section title={v().status === "error" ? "Error" : "Output"} copy={rawOutput}>
-      <ResultText text={rawOutput()} error={v().status === "error"} />
-      <Show when={v().result!.artifact}>
-        <div class="tool-note">Output truncated · full output id {v().result!.artifact}</div>
+      <Show when={commandPart.get()} fallback={<pre class="tool-pre">{rawOutput()}</pre>}>
+        {(part) => <Dynamic component={part().ResultText} view={v()} text={rawOutput()} error={v().status === "error"} />}
       </Show>
     </Section>
   );
@@ -308,17 +312,16 @@ function GenericToolCard(props: { view: ToolView; defaultOpen?: boolean; flat?: 
           <Show when={browser() && browserPart.get()}>{(part) => <Dynamic component={part().BrowserShot} view={v()} />}</Show>
           <Show when={v().result?.content.some((c) => c.type === "image")}>
             <div class="tool-images">
-              <For each={v().result!.content.filter((c) => c.type === "image")}>
-                {(img) => img.type === "image" && <img src={`data:${img.mime};base64,${img.data}`} alt="Tool output image" decoding="async" />}
-              </For>
+              <For each={v().result!.content.filter((c) => c.type === "image")}>{(img) => {
+                const src = imageSrc(img);
+                if (src) return <img src={src} alt="Tool output image" decoding="async" />;
+                void filePart.load();
+                // (An empty frame stands there until that is here.)
+                return <Dynamic component={filePart.get()?.ToolPicture ?? ("i" as never)} class="coming" of={img} />;
+              }}</For>
             </div>
           </Show>
-          {/* Exactly what was called and what came back, for who asks. */}
-          <details class="tool-audit">
-            <summary>Details<Icon name="chevronDown" size={13} class="chev" /></summary>
-            <Section title={exit() === undefined ? v().name : `${v().name} · exit ${exit()}`} copy={() => prettyArgs(v().args)}><pre class="tool-pre">{prettyArgs(v().args)}</pre></Section>
-            <Show when={v().went || changed() || v().status === "refused"}><Section title="Raw result"><pre class="tool-pre">{rawOutput()}</pre></Section></Show>
-          </details>
+          <Show when={commandPart.get()}>{(part) => <Dynamic component={part().Audit} view={v()} session={props.session} text={rawOutput()} exit={exit()} raw={changed()} ran={isShell()} />}</Show>
         </div>
       </Show>
     </div>
@@ -331,24 +334,6 @@ function wantedLines({ kind, args }: { kind: string; args: unknown }): string {
   const all = (Array.isArray(o?.replace) ? o.replace : Array.isArray(o?.edits) ? o.edits : [o]) as (Record<string, unknown> | undefined)[];
   const lines = (mark: string, text: unknown) => typeof text === "string" && text ? text.replace(/\n$/, "").split("\n").map((l) => mark + l) : [];
   return all.flatMap((r) => [...lines("-", r?.old ?? r?.old_string), ...lines("+", r?.new ?? r?.new_string)]).join("\n");
-}
-
-export function ResultText(props: { text: string; error: boolean }) {
-  const LIMIT = 6000;
-  const [all, setAll] = createSignal(false);
-  const shown = () => (all() || props.text.length <= LIMIT ? props.text : props.text.slice(0, LIMIT));
-  return (
-    <>
-      <pre class="tool-pre" classList={{ err: props.error }}>
-        {shown() || "(no output)"}
-      </pre>
-      <Show when={!all() && props.text.length > LIMIT}>
-        <button type="button" class="link-btn" onClick={() => setAll(true)}>
-          Show all ({Math.round(props.text.length / 1000)}k characters)
-        </button>
-      </Show>
-    </>
-  );
 }
 
 export function Section(props: { title: string; bad?: string; copy?: () => string; children: JSX.Element }) {
@@ -367,7 +352,7 @@ export function Section(props: { title: string; bad?: string; copy?: () => strin
 
 /** A finished run of steps outside a folded turn (a channel, a turn that is only its steps) as one line. */
 export function StepsGroup(props: { items: StepItem[]; tools: string[]; session: SessionState }) {
-  const [open, setOpen] = createSignal(prefs.work === "open");
+  const [open, setOpen] = stepOpen(props.session, () => `g:${props.items[0].key}`, prefs.work === "open");
   const durationOf = useContext(DurationContext);
   const visible = createMemo(() => props.items.filter((it) => it.k !== "tool" || !quietTool(it.call.name, it.call.arguments, props.session.results[it.call.id])));
   const names = () => visible().filter((it) => it.k === "tool").map((it) => it.call.name);
@@ -428,7 +413,7 @@ export function StepsGroup(props: { items: StepItem[]; tools: string[]; session:
             {(it) => (
               <li class="tl-item" data-key={it.key}>
                 {it.k === "thinking" ? (
-                  <Thought text={it.text} ms={props.session.thinkMs[it.entry.seq]} />
+                  <Thought of={props.session} name={it.key} text={it.text} ms={props.session.thinkMs[it.entry.seq]} />
                 ) : it.k === "narr" ? (
                   <div class="msg-assistant narr">
                     <Markdown text={it.text} />

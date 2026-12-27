@@ -40,7 +40,15 @@ Tauri app                Rust side owns the connection (headers, endpoint
 - **Persistence**: every entry is appended to SQLite before it is broadcast.
   Tool calls are marked started/finished in `tool_runs`, which is how crash
   recovery distinguishes *never ran* from *outcome unknown*.
-- **Events** are broadcast to every subscriber; deltas are not persisted, and
+- **Start** (`engine/settle.rs`, `store/unsettled.rs`): a start looks only at chats
+  that were in the middle of something. `sessions.awake` says which: 1, or 0 for one
+  at rest. It is NULL where an older version wrote last (a trigger sees to that). Those
+  used last, and those that surely were at work, are then settled before the port
+  opens, the others behind it in small steps, and any chat before its first reader
+  gets it. Whatever a start does to a chat needs its condition in `settle::awake`:
+  a debug build checks at every start that the chats at rest have nothing to do.
+- **Events** are broadcast to every subscriber. An app may ask for the words of
+  its open chats only (`follow_chats`). Deltas are not persisted, and
   `get_session { since_seq }` returns missed entries plus the in-progress
   stream so clients resynchronise exactly.
 
@@ -49,13 +57,24 @@ Tauri app                Rust side owns the connection (headers, endpoint
 What the model sees for a session:
 
 ```
-[system prompt — frozen per session, rebuilt only at compaction]
+[system prompt: frozen per session, made anew at compaction or as said below]
 [checkpoint: prefix + task ledger (verbatim, as of the last history edit) + summary + user messages (verbatim) + files changed]   ← only after a compaction
 [entries from first_kept_seq … now]
     tool results older than pruned_until → one-line stubs (recall seq=N)
     oversized results older than demote_before → head+tail (recall seq=N)
     thinking before the latest history edit (or thinking_before) → dropped
+    notes on what is new since the system prompt (prompt_added) → where the chat first read them
 ```
+
+When a chat is loaded again, or a setting or the profile changed, its system
+prompt is made anew and compared with the one it has (`prompt::new_memory`).
+With nothing new but memory entries or another branch in its folder it keeps
+the old one, so the provider finds the whole chat in its cache, and reads the
+news behind what was said so far. An entry changed or taken away, or any other
+difference, brings the new prompt, and the notes go with the old one. A channel
+always gets the new one: its bots don't all read the same memory. So does
+Claude Code: of the conversation it keeps nothing can be taken back, so what
+memory says stands in the instructions Tessera appends and nowhere else.
 
 Every history edit (a trim, a checkpoint) and every system prompt that a
 setting or new credential changed mid-chat sets `thinking_before` to the end:

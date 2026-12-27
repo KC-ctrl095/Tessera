@@ -15,11 +15,12 @@ import { openBeside, place, paneShowingNote, focusPane, setWentTo, workspace, ty
 
 export const NOTE_MAX = 200 << 10;
 
-/** What a note's info is from the full note. (A first heading that says its title once more is no preview: as on the server, `plain_preview`.) */
+/** What a note's info is from the full note. Its preview is the server's (`plain_preview`), which came with this version already;
+ *  until then its text. (A first heading that says its title once more is no preview.) */
 export const infoOf = (n: Note): NoteInfo => ({
   id: n.id,
   title: n.title,
-  preview: n.content.replace(/^\s*#{1,6}[ \t]+(.*)/, (line, words: string) => (words.trim() === n.title ? "" : line)).replace(/\s+/g, " ").trim().slice(0, 140),
+  preview: state.notes[n.id]?.version === n.version ? state.notes[n.id].preview : n.content.replace(/^\s*#{1,6}[ \t]+(.*)/, (line, words: string) => (words.trim() === n.title ? "" : line)).replace(/\s+/g, " ").trim().slice(0, 140),
   version: n.version,
   created_at: n.created_at,
   updated_at: n.updated_at,

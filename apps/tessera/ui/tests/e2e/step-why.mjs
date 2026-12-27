@@ -207,6 +207,27 @@ run(async () => {
     check(may.why === `${who} may not run commands.` && row.status !== 'error' && !/failed/.test(row.words), `${name}: a bot without the tool is told as one that may not, by its name`, [may, row]);
     await shot('bot');
 
+    // Refused while the chat was on Read-only: that stays the reason when it is set to something else.
+    const reading = `ses_reading_${name}`;
+    const set = (permission) => p.eval(`__mod('lib/store.ts').then(m => m.api.updateSession(${q(reading)}, { permission: ${q(permission)} }).then(m.upsertSession)).then(() => 1)`);
+    await mock('/__mock/live-wall', { phase: 'seed', id: reading, title: 'Old plans', ask: 'Clean up the old plans', between: true, elapsed: 9000, turn: [
+      { say: 'I’d delete the folder.', calls: [['bash', { command: 'rm -r old', description: 'Delete the old plans' }, 'Unknown tool `bash`. Available tools: read, grep, glob, job, docs.']] },
+    ] });
+    await mock('/__mock/live-wall', { phase: 'finish', text: 'I can only read here.' });
+    await openChat(p, reading);
+    await set('read_only');
+    const refused = await line();
+    check(/^Worked for \d+s · 1 not done$/.test(refused), `${name}: what never ran is not counted as an action`, refused);
+    await p.click(`${pane} .turn-fold-head`);
+    await p.waitFor(`${step(0)}`);
+    const then = await reason(0);
+    await shot('read-only');
+    await set('default');
+    await sleep(300);
+    const later = await p.eval(`${step(0)}.querySelector('.step-why')?.textContent ?? null`);
+    check(then.why === 'This chat is set to Read-only.' && later === 'This chat was set to Read-only.', `${name}: what Read-only refused keeps that reason when the chat is set to something else`, [then, later]);
+    await shot('read-only-later');
+
     await p.eval(`__mod('lib/actions.ts').then(m => m.newPrivateChat())`);
     await p.waitFor(`document.querySelector('${pane} .private-hero')`);
     await sleep(700);

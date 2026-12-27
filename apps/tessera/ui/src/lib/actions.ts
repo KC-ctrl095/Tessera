@@ -8,13 +8,13 @@ import type { Job } from "../proto/Job";
 import type { SessionInfo } from "../proto/SessionInfo";
 import type { MenuItem } from "../components/primitives";
 import { otherWork, stopWords, subagentParts } from "../components/chat/SubagentGate";
-import { readSecrets } from "./saved";
 import { outbox, startingIn } from "./send";
 import { api, botById, chatInfo, defaultModel, findModel, isBusy, noAi, serverGeneration, startFolder, state, upsertSession, setState } from "./store";
 import { muted } from "./inboxState";
+import { toggleMute } from "./notificationInbox";
 import { clampThinking, thinkingOptions } from "./thinking";
 import { RpcError } from "./transport";
-import { browseDir, confirmDialog, promptDialog, toast, toastError } from "./ui";
+import { browseDir, confirmDialog, toast, toastError } from "./ui";
 import { closePane, focusComposer, hasRoom, isPrivatePane, newChat, type NewChatDraft, openBeside, openPane, paneReplacement, paneShowing, place, setPaneContent, signInGeneration, updateChatDraft, workspace, workspaceServer } from "./workspace";
 
 export interface PaneSettings {
@@ -103,17 +103,19 @@ export async function patchPane(
   }
 }
 
-export async function renameSession(id: string, title?: string) {
-  const next =
-    title ??
-    (await promptDialog({ title: "Rename chat", value: chatInfo(id)?.title ?? "", placeholder: "Chat title", confirmLabel: "Rename", required: true }));
-  if (next == null || !next.trim()) return;
-  try {
-    upsertSession(await api.updateSession(id, { title: next.trim() }));
-  } catch (e) {
-    toastError(e, "Rename failed");
-  }
-}
+/** Done now, or without a network when that is back: until then the chat's line says that it waits. */
+const keep = <T>(id: string, what: string, act: () => Promise<T>) => outbox.get()?.keep(id, what, act) ?? act();
+/** What is pressed for a chat stands in lib/outbox.ts. */
+const press = <A extends unknown[], R>(which: (box: typeof import("./outbox")) => (...a: A) => Promise<R>) => async (...a: A) => {
+  const box = await outbox.load();
+  if (box) return which(box)(...a);
+  toastError(new Error("Not connected"));
+};
+export const renameSession = press((m) => m.renameChat);
+export const setPinned = press((m) => m.pinChat);
+export const setArchived = press((m) => m.archiveChat);
+/** Asks first. True: it is gone. */
+export const deleteSession = press((m) => m.deleteChat);
 
 export async function forkAndOpen(id: string, atSeq?: number) {
   try {
@@ -127,65 +129,13 @@ export async function forkAndOpen(id: string, atSeq?: number) {
   }
 }
 
-export async function setPinned(id: string, pinned: boolean) {
-  try {
-    upsertSession(await api.updateSession(id, { pinned }));
-  } catch (e) {
-    toastError(e);
-  }
-}
-
-export async function setArchived(id: string, archived: boolean, quiet = false) {
-  try {
-    const chat = await api.updateSession(id, { archived });
-    upsertSession(chat);
-    if (!quiet) {
-      toast({
-        level: "info",
-        message: `${archived ? "Archived" : "Restored"} “${chat.title || botById(chat.bot_id)?.name || "Untitled chat"}”`,
-        action: { label: "Undo", run: () => void setArchived(id, !archived, true) },
-      });
-    }
-  } catch (e) {
-    toastError(e);
-  }
-}
-
-/** What was saved out of a chat stays when that goes. (Older servers don't know. A slow one isn't waited for.) */
-async function staysOf(id: string) {
-  const all = await Promise.race([readSecrets().catch(() => []), new Promise<[]>((r) => setTimeout(r, 300, []))]);
-  const [first, ...more] = all.filter((s) => s.from === id && !s.chat);
-  return first ? ` “${first.description || first.name}”${more.length ? ` and ${more.length} more stay` : " stays"} in Passwords & keys.` : "";
-}
-
-export async function deleteSession(id: string): Promise<boolean> {
-  const s = chatInfo(id);
-  const ok = s?.private
-    ? await confirmPrivateDelete()
-    : await confirmDialog({
-        title: "Delete chat?",
-        body: `“${s?.title || "Untitled chat"}” and its history will be permanently deleted.${await staysOf(id)}`,
-        confirmLabel: "Delete",
-        danger: true,
-      });
-  if (!ok) return false;
-  try {
-    await api.deleteSession(id);
-    outbox.get()?.dropAll(id);
-    return true;
-  } catch (e) {
-    toastError(e, "Delete failed");
-    return false;
-  }
-}
-
 /** Something goes on in it: a turn, helpers it waits for, or only a command in the background. */
 export const goesOnIn = (s: SessionInfo) => isBusy(s) || !!s.now?.waits || otherWork(s).length > 0;
 
 /** Its notifications, on every device: off, or on again. */
 export const muteItem = (s: SessionInfo) => {
   const off = muted().includes(s.id);
-  return { label: off ? "Unmute" : "Mute", icon: off ? "bell" as const : "bellOff" as const, onSelect: () => void import("./notificationInbox").then((m) => m.toggleMute(s)) };
+  return { label: off ? "Unmute" : "Mute", icon: off ? "bell" as const : "bellOff" as const, onSelect: () => void toggleMute(s) };
 };
 
 /**
@@ -209,7 +159,7 @@ export const chatMenuItems = (s: SessionInfo, rename: () => void = () => void re
   ];
 };
 
-const confirmPrivateDelete = () =>
+export const confirmPrivateDelete = () =>
   confirmDialog({
     title: "Delete this private chat?",
     body: "Deleting this private chat removes it from Tessera and it can’t be recovered.",
@@ -258,9 +208,11 @@ async function leavePrivate(paneId: string): Promise<boolean> {
   const current = samePane(paneId);
   if (!(await confirmPrivateDelete()) || !current()) return false;
   try {
-    await api.deleteSession(sid);
+    await keep(sid, "Delete", async () => chatInfo(sid) && api.deleteSession(sid));
     outbox.get()?.dropAll(sid);
-    return true;
+    // (Without a network that took its time: whatever the tile shows by now is no part of this.)
+    const now = workspace.panes[paneId]?.content;
+    return !now || (now.type === "chat" && (now.sessionId === sid || !!now.draft?.ended));
   } catch (e) {
     toastError(e, "Delete failed");
     return false;
@@ -285,12 +237,20 @@ export async function compactSession(id: string, instructions?: string) {
   }
 }
 
+/** The turn at work, by when it began: its clock goes on by what a card waited (`waited_ms`), and it is the same turn. */
+const turnOf = (id: string) => { const i = chatInfo(id); return i?.now?.since && i.now.since - (i.waited_ms ?? 0); };
 export async function abortSession(id: string, scope: "chat" | "turn" | "all" = "chat") {
-  const server = serverGeneration();
+  const server = serverGeneration(), turn = turnOf(id);
   // (An older server knows only one stop, for all of it.)
   const request = scope === "chat" || !state.server?.scoped_stop ? "abort" : scope === "all" ? "abort_all" : "abort_turn";
   try {
-    await api.abort(id, request);
+    // (Meant for this turn: it may be over by the time there is a network, and another one at work.)
+    await keep(id, "Stop", async () => {
+      const now = turnOf(id);
+      // (Is it over, then what goes on without it was meant too: its helpers, its commands. Unless it was the turn alone.)
+      if (now === turn || (!now && scope !== "turn" && chatInfo(id))) return api.abort(id, request);
+      if (now) toast({ level: "warning", message: `“${chatInfo(id)!.title || "Untitled chat"}” went on meanwhile and wasn’t stopped`, action: { label: "Stop", run: () => void abortSession(id, scope) } });
+    });
   } catch (e) {
     if (request === "abort_turn" && e instanceof RpcError && e.code === "busy" && e.reason === "stop_all_required") {
       if (server === serverGeneration() && await (await subagentParts.load())?.confirmStopAll(server, id) && server === serverGeneration()) await abortSession(id, "all");

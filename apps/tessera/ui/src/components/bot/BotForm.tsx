@@ -24,7 +24,7 @@ import { openBot } from "../../lib/workspace";
 import { BotAvatar, botKnowledge, botStarters, type BotX, botColor } from "../bots";
 import { BOT_TEMPLATES, type BotTemplate } from "./templates";
 import { BOT_COLORS, PERSONALITY_PRESETS, PRESET_TOOLS, TOOL_NAMES, TOOL_PRESETS } from "./presets";
-import { AvatarPicker, randomAvatar, resolveAvatar } from "../../avatars";
+import { ALL_AVATARS, AvatarPicker, resolveAvatar } from "../../avatars";
 import { Icon, Spinner } from "../icons";
 import { JobEditor, emptyJob } from "../JobEditor";
 import { BotTasks } from "./BotTasks";
@@ -81,12 +81,20 @@ const templateDraft = (d: NonNullable<BotTemplate["duty"]>): Draft => ({
   inherit: true,
 });
 
+/** `want`, or any other picture, that no bot has yet (as long as there is one). */
+function freeAvatar(want?: string): string {
+  const all = ALL_AVATARS.map((a) => `m:${a.id}`), taken = new Set(state.bots.map((x) => resolveAvatar(x.avatar, x.id)));
+  if (want && !taken.has(want)) return want;
+  const free = all.filter((v) => !taken.has(v)), from = free.length ? free : all;
+  return from[Math.floor(Math.random() * from.length)];
+}
+
 function blankBot(): BotX {
   return {
     id: "",
     name: "",
     handle: "",
-    avatar: randomAvatar(),
+    avatar: freeAvatar(),
     color: BOT_COLORS[Math.floor(Math.random() * BOT_COLORS.length)],
     role: "",
     personality: "",
@@ -139,7 +147,7 @@ export function BotForm(props: { id: string | null; template?: string | null; ta
     setPicked(id);
     const t = BOT_TEMPLATES.find((x) => x.id === id);
     const base = blankBot();
-    const next: BotX = { ...base, ...(t?.bot ?? {}), avatar: t?.bot.avatar ?? base.avatar, starters: [...(t?.bot.starters ?? [])], knowledge: [...b.knowledge] };
+    const next: BotX = { ...base, ...(t?.bot ?? {}), avatar: t?.bot.avatar ? freeAvatar(t.bot.avatar) : base.avatar, starters: [...(t?.bot.starters ?? [])], knowledge: [...b.knowledge] };
     setB(reconcile(next));
     setDrafts((l) => l.filter((d) => !d.tpl));
     if (t?.bot.name) {
@@ -147,7 +155,9 @@ export function BotForm(props: { id: string | null; template?: string | null; ta
       setHandleTouched(true);
     } else setHandleTouched(false);
   };
-  const [handleTouched, setHandleTouched] = createSignal(!!existing);
+  /** The name for mentions that came from its name (`sage`, `sage-2`) goes along with a new one, one that somebody chose stays. */
+  const was = { name: initial.name, handle: initial.handle };
+  const [handleTouched, setHandleTouched] = createSignal(!!existing && was.handle.replace(/-[2-9]$/, "") !== normalizeHandle(was.name).replace(/-[2-9]$/, ""));
   if (!existing && props.template) applyTemplate(props.template);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -219,7 +229,7 @@ export function BotForm(props: { id: string | null; template?: string | null; ta
     setB("own_memory", own);
   };
 
-  const handle = () => (handleTouched() ? normalizeHandle(b.handle) : freeHandle(normalizeHandle(b.name), botId()));
+  const handle = () => (handleTouched() ? normalizeHandle(b.handle) : b.name.trim() === was.name ? was.handle : freeHandle(normalizeHandle(b.name), botId()));
   const handleError = () => {
     const h = handle();
     if (!h) return b.name.trim() ? "Letters, digits, - or _" : null;
@@ -422,8 +432,9 @@ export function BotForm(props: { id: string | null; template?: string | null; ta
         <span>@</span>
         <input id="be-handle" aria-label="Name for @mentions" value={handle()} placeholder="nova" spellcheck={false} autocapitalize="off" autocomplete="off"
           onInput={(e) => {
-            setHandleTouched(true);
+            // (In this order: the other way round the field says the old one again before it is read.)
             setB("handle", e.currentTarget.value);
+            setHandleTouched(true);
           }} />
       </div>
     </Field>

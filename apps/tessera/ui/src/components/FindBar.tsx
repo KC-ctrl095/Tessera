@@ -44,22 +44,27 @@ export function FindBar(props: {
   plain?: boolean;
   /** Asked for to put other words in the place of these. */
   replace?: boolean;
+  /** It leads to a hit found elsewhere (the search over all chats) by these words, however they are written there. */
+  words?: string;
   close: () => void;
 }) {
   let field!: HTMLInputElement, bar!: HTMLFormElement, words: HTMLInputElement | undefined;
   // One for as long as the bar is there, however it was handed over.
   const finder = untrack(() => props.finder);
   /** What is marked in the tile is what one looks for. */
-  const marked = () => {
+  const wanted = (): Partial<FindQuery> | undefined => {
+    if (props.words) return { text: props.words, case: false, word: false };
     const at = getSelection(), text = (finder.marked?.() || (at?.anchorNode && props.tile.contains(at.anchorNode) ? at.toString() : "")).trim();
-    return text.length <= 100 && !text.includes("\n") ? text : "";
+    return text && text.length <= 100 && !text.includes("\n") ? { text } : undefined;
   };
-  const first = marked();
-  const [query, setQuery] = createSignal<FindQuery>({ ...last, text: first || last.text });
+  const first = wanted();
+  const [query, setQuery] = createSignal<FindQuery>({ ...last, ...first });
   const other = () => !!props.replace && !!finder.replace;
   const [replacing, setReplacing] = createSignal(untrack(other));
   /** The cursor is where one types next: the words to look for, or once those are clear (`theirs`) the ones for their place. */
   const start = (theirs: boolean) => {
+    // (No keyboard over what the words lead to.)
+    if (props.words && touchUi()) return;
     const at = (theirs && query().text && words) || field;
     at.focus({ preventScroll: true });
     at.select();
@@ -130,10 +135,12 @@ export function FindBar(props: {
     removeEventListener("keydown", inTile, true);
   });
   createEffect(on(() => props.asked, () => {
-    const text = marked();
-    if (text) change({ text });
+    const now = wanted();
+    // (The same words can lead to another place.)
+    if (props.words) looked = "";
+    if (now) change(now);
     if (other()) setReplacing(true);
-    queueMicrotask(() => start(other() && !!text));
+    queueMicrotask(() => start(other() && !!now));
   }, { defer: true }));
 
   // Its arrows and "All" go out with the last hit: the cursor doesn't go with them.

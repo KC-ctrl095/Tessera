@@ -3,7 +3,7 @@
 // (`SessionInfo.commands`, crates/core/src/engine/command_steps.rs) and keeps with the step how one ended.
 import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { inBackground, lasts, waitOf, type ChatState } from "../../lib/chatState";
-import { commandOutput } from "../../lib/commandOutput";
+import { bothEnds, commandOutput } from "../../lib/commandOutput";
 import { Follow } from "../../lib/follow";
 import { callArgs } from "../../lib/liveToolLabel";
 import { api, isBusy, state, type SessionState } from "../../lib/store";
@@ -11,7 +11,7 @@ import { saysState } from "../../lib/told";
 import { stepWords } from "../../lib/stepWords";
 import { argsObject, detailsExitCode, prettyArgs, toolPresentation } from "../../lib/tools";
 import type { FoldItem } from "../../lib/transcript";
-import { toastError } from "../../lib/ui";
+import { stepOpen, toastError } from "../../lib/ui";
 import { copyText, fmtDuration, plural } from "../../lib/util";
 import { Icon } from "../icons";
 import { usePane } from "../PaneContext";
@@ -19,7 +19,7 @@ import { longPress, openMenu, type MenuItem } from "../primitives";
 import { openFileMenu } from "../files/fileMenu";
 import { stepFile } from "./Diff";
 import { childSessions } from "./SubagentGate";
-import { ResultText, Section, cameBack, type ToolView } from "./ToolCard";
+import { Section, cameBack, type ToolView } from "./ToolCard";
 import "../../styles/commands.css";
 
 /** Can the command of this call be stopped alone? Of those Claude Code runs itself the server says which. */
@@ -133,11 +133,33 @@ const outputOf = (v: ToolView) => v.live?.output || (v.result ? commandOutput(ca
 /** (One that never ran has a result all the same: why. So has one a restart cut off: what its agent should look at.) */
 const printed = (v: ToolView) => v.status === "running" || (!!v.result && v.status !== "refused" && v.status !== "pending" && (v.result.details as { started?: unknown } | undefined)?.started === undefined);
 
+/** What came back, as a step shows it: a long answer from its beginning, until one asks for what there is of it. What was watched here until
+ *  its end (`live`) stays the same text, in its place: what is marked in it stays marked. */
+export function ResultText(props: { view: ToolView; text: string; error?: boolean; live?: boolean }) {
+  const LIMIT = 6000;
+  const [all, setAll] = createSignal(false);
+  const text = () => bothEnds(props.text);
+  return (
+    <>
+      <Show when={props.live && props.text} fallback={<>
+        <pre class="tool-pre" classList={{ err: props.error }}>
+          {(all() ? text() : text().slice(0, LIMIT)) || "(no output)"}
+        </pre>
+        <Show when={!all() && text().length > LIMIT}>
+          <button type="button" class="link-btn" onClick={() => setAll(true)}>
+            Show {/\n\[… [^\n]+ left out …]\n/.test(text()) ? "start and end" : "all"} ({Math.round(text().length / 1000)}k characters)
+          </button>
+        </Show>
+      </>}><LiveOutput text={props.text} /></Show>
+      <Show when={props.view.result?.artifact}><div class="tool-note">Output truncated · full output id {props.view.result!.artifact}</div></Show>
+    </>
+  );
+}
+
 /** What a command's step has behind its line: what was run and what it printed, while it runs and afterwards. */
 export function CommandBody(props: { view: ToolView; command?: string; ms?: number; words: boolean }) {
   const v = () => props.view, output = createMemo(() => outputOf(v()));
   const runs = () => v().status === "running";
-  /** Watched here until its end it stays the same text, in its place: what is marked in it stays marked. */
   const watched = createMemo<boolean>((was) => was || runs(), false);
   // To the tenth of a second as long as that says something.
   const time = () => props.ms === undefined ? "" : props.ms < 10_000 ? `${(props.ms / 1000).toFixed(1)}s` : fmtDuration(props.ms);
@@ -150,11 +172,24 @@ export function CommandBody(props: { view: ToolView; command?: string; ms?: numb
       // (What Claude Code runs in the background it alone reads.)
       <Show when={runs() && !(v().went && v().name === "Bash")}><div class="tool-note">No output yet</div></Show>}>
       <Section title={["Output", runs() ? "live" : time()].filter(Boolean).join(" · ")} bad={exit() ? `exit ${exit()}` : ""} copy={output}>
-        <Show when={watched() && output()} fallback={<ResultText text={output()} error={false} />}><LiveOutput text={output()} /></Show>
-        <Show when={v().result?.artifact}><div class="tool-note">Output truncated · full output id {v().result!.artifact}</div></Show>
+        <ResultText view={v()} text={output()} live={watched()} />
       </Section>
     </Show>
   </>;
+}
+
+/** Exactly what was called and what came back (`text`), for who asks. That is told again where the step shows it otherwise (`raw`), and of a
+ *  command (`ran`) not all that its agent read. */
+export function Audit(props: { view: ToolView; session?: SessionState; text: string; exit?: number; raw: boolean; ran: boolean }) {
+  const v = () => props.view;
+  const [open, setOpen] = stepOpen(props.session, () => v().id && `${v().id} details`);
+  return (
+    <details class="tool-audit" open={open()} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Details<Icon name="chevronDown" size={13} class="chev" /></summary>
+      <Section title={props.exit === undefined ? v().name : `${v().name} · exit ${props.exit}`} copy={() => prettyArgs(v().args)}><pre class="tool-pre">{prettyArgs(v().args)}</pre></Section>
+      <Show when={v().went || props.raw || v().status === "refused" || props.ran && (v().status === "stopped" || / omitted …]\n/.test(props.text))}><Section title="Raw result"><pre class="tool-pre">{props.text}</pre></Section></Show>
+    </details>
+  );
 }
 
 /** What of a turn goes on although its agent is done, if anything does: its helpers, else its commands. */

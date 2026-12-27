@@ -1711,6 +1711,11 @@ pub async fn machines(
 /// The paired device's encrypted connection, as the node's link.
 struct ClientLink(Client);
 
+// What this machine sends in order always finds a place in the client at
+// once, also with as much else on its way: a message that waits for one could
+// be overtaken.
+const _: () = assert!(tessera_client::MAX_REQUESTS >= 2 * tessera_core::node::MESSAGES);
+
 impl Link for ClientLink {
     fn call(&self, req: Request) -> BoxFuture<'static, Result<Value, ApiError>> {
         let c = self.0.clone();

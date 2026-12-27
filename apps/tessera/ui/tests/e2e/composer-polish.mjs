@@ -1,7 +1,7 @@
 // Composer geometry and real pointer states on desktop, phones and an unfolded phone.
 // COMPOSER_CAPTURE=before records the original layout without the new geometry assertions.
 import fs from 'node:fs';
-import { SHOTS, check, device, finish, mock, run, signIn, sleep } from './cdp.mjs';
+import { APP, SHOTS, check, device, finish, mock, run, signIn, sleep } from './cdp.mjs';
 import { hitTarget } from './target-input.mjs';
 
 const before = process.env.COMPOSER_CAPTURE === 'before';
@@ -45,6 +45,28 @@ const shot = async (p, tag, name) => {
 };
 const clear = p => p.eval(`document.querySelectorAll('${C} .attachment-x').forEach(e=>e.click())`);
 const draft = (p,t) => p.eval(`__mod('lib/workspace.ts').then(m=>m.setDraft(m.workspace.focused(),${JSON.stringify(t)}))`);
+
+/** On a slow start the app's letters come last. What the empty box says is chosen again with them. */
+async function lateLetters() {
+  await mock('/__mock/reset');
+  const p = await device();
+  // Wide enough for the long way with the app's own letters, too narrow for it with the stand-ins.
+  await p.viewport(412, 892, true, 2);
+  await signIn(p, 'Slow letters');
+  await p.send('Network.setCacheDisabled', { cacheDisabled: true });
+  await p.send('Fetch.enable', { patterns: [{ urlPattern: '*hanken-grotesk-latin-wght-normal*' }] });
+  await p.goto(APP, 800);
+  const says = () => p.eval(`document.querySelector('${C} textarea').placeholder`);
+  await p.waitFor(`document.querySelector('${C} textarea')?.placeholder`);
+  const first = await says(), had = await p.eval(`document.fonts.check('16px "Hanken Grotesk"')`);
+  await p.send('Fetch.disable');
+  await p.waitFor(`document.fonts.check('16px "Hanken Grotesk"')`);
+  check(!had && first === 'Ask anything…', 'the box stood there before the letters', { had, first });
+  const long = 'Ask anything, or describe a task…';
+  await p.waitFor(`document.querySelector('${C} textarea').placeholder === '${long}'`, 3000).catch(() => {});
+  check(await says() === long, 'letters that come late: the box says all there is room for', { first, then: await says() });
+  await p.close();
+}
 
 run(async () => {
   fs.mkdirSync(out,{recursive:true});
@@ -164,5 +186,6 @@ run(async () => {
     await p.close();
   }
   fs.writeFileSync(`${out}/measurements.json`,JSON.stringify(metrics,null,2));
+  await lateLetters();
   finish();
 });

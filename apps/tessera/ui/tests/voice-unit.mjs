@@ -581,7 +581,7 @@ for (const which of ['grace timer', 'settle timer', 'late enumeration']) await a
     const window = new EventTarget(), document = window, navigator = { mediaDevices: devices };
     const workspace = { panes: {} }, connectionGeneration = () => 1, draftIdentity = () => 'draft', getDraft = () => '';
     const voiceRouteTick = () => 0, state = { ready: true, server: { voice_engine: 'auto' } };
-    const backend = { onStatus: () => () => {} }, boardOpen = () => false, conversation = () => {}, toastError = () => {};
+    const backend = { onStatus: () => () => {} }, voices = new Set(), boardOpen = () => false, conversation = () => {}, toastError = () => {};
     class Conversation {
       constructor(cb) { this.cb = cb; } start() { this.cb.view({ phase: 'listening', conversation: true }); }
       boardOpen() {} update() {} stop() {}

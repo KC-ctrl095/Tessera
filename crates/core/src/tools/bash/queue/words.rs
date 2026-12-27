@@ -194,6 +194,63 @@ pub(super) fn light(command: &str) -> bool {
     })
 }
 
+/// Whether a command line starts something that runs on when the line is over: `nohup train &`, `systemd-run --user
+/// train`. Not where the line itself waits for its end. What a program does without a word nobody can tell.
+pub(crate) fn runs_on(command: &str) -> bool {
+    // (Most lines have none of these, and aren't taken apart.)
+    let signs = ["&", "systemd-run", "setsid", "tmux", "screen", "Start-"];
+    if !signs.iter().any(|sign| command.contains(sign)) {
+        return false;
+    }
+    inside::read(command).is_some_and(|found| {
+        let mut all = found.own.iter().chain(&found.inside);
+        found.runs_on || all.any(|words| lets_go(words))
+    })
+}
+
+/// A program that starts another one and lets go of it. `words`: a whole command.
+fn lets_go(words: &[String]) -> bool {
+    let words = words.iter().map(String::as_str).skip_while(|word| {
+        SHELL.contains(word) || sets_variable(word) || matches!(*word, "sudo" | "env" | "nohup")
+    });
+    let words: Vec<&str> = words.collect();
+    let Some((program, words)) = words.split_first() else {
+        return false;
+    };
+    // Its own options stand before the other program, some with a word of their own (`-p Nice=5`).
+    let mut value = false;
+    let own = words.iter().take_while(|word| {
+        let own = value || word.starts_with('-');
+        value = matches!(
+            **word,
+            "-p" | "-u" | "-E" | "-M" | "-H" | "-S" | "--unit" | "--property"
+        );
+        own
+    });
+    let own: Vec<&str> = own.copied().collect();
+    // (Single letters may be one word: `-dmS`.)
+    let letter = |words: &[&str], c: char| {
+        let mut short = words.iter().filter(|word| !word.starts_with("--"));
+        short.any(|word| word.starts_with('-') && word.contains(c))
+    };
+    match name_of(program) {
+        "systemd-run" => {
+            let stays = ["--wait", "--pipe", "-P", "--pty", "-t", "--scope", "--help"];
+            !own.iter().any(|word| stays.contains(word))
+        }
+        "setsid" => own.contains(&"--fork") || letter(&own, 'f'),
+        "screen" => letter(&own, 'd') && letter(&own, 'm'),
+        "tmux" => {
+            let new = |word: &&str| matches!(*word, "new" | "new-session");
+            words.iter().any(new) && letter(words, 'd')
+        }
+        "Start-Process" | "Start-Job" => !words.contains(&"-Wait"),
+        // What is handed to a shell, also on another computer.
+        "bash" | "sh" | "zsh" | "ssh" => words.iter().any(|w| w.contains(' ') && runs_on(w)),
+        _ => false,
+    }
+}
+
 /// Without what stands before the program: words of the shell, variables, and programs that only start it.
 fn from_program(mut words: &[String]) -> &[String] {
     while let Some((first, mut rest)) = words.split_first() {
@@ -305,6 +362,50 @@ pub(super) fn number_of(text: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_that_runs_on_by_itself_is_known() {
+        for command in [
+            "nohup sh train.sh > train.log 2>&1 &",
+            "cd ~/p && nohup python3 train.py > train.log 2>&1 & echo $!",
+            "(setsid ./train >/dev/null 2>&1 &)",
+            "nohup sh train.sh > train.log 2>&1 &\nsleep 2; pgrep -af train.sh; cat train.log",
+            "for i in 1 2 3; do python3 train.py $i & done",
+            "pid=$(nohup ./train > log & echo $!)",
+            "nohup ./train & sleep 1; kill -0 $! && echo it runs",
+            "sudo systemd-run --unit train -p Nice=5 python3 train.py -t 3",
+            "systemd-run --user --unit=train sh -c 'cd p && exec python3 train.py > log 2>&1'",
+            "setsid -f ./train",
+            "tmux new-session -d -s train 'python3 train.py'",
+            "tmux new -ds train python3 train.py",
+            "screen -dmS train python3 train.py",
+            "ssh box 'cd p; nohup ./train > log 2>&1 &'",
+            "bash -c \"nohup ./train > log 2>&1 &\"",
+            "Start-Process python -ArgumentList train.py",
+        ] {
+            assert!(runs_on(command), "{command}");
+        }
+        for command in [
+            "python3 train.py",
+            "make 2>&1 | tail -5 && echo built",
+            "make |& tee log; make &> log",
+            "make & make test & wait",
+            "sleep 60 & pid=$!; ./look; kill $pid",
+            "nohup ./train > log & pid=$!; while kill -0 $pid; do sleep 5; done; tail log",
+            "./train > log & tail --pid=$! -f log",
+            "systemd-run --user --wait python3 train.py",
+            "systemd-run --user --pty -p Nice=5 ./train",
+            "systemd-run --scope ./train",
+            "tmux ls; screen -ls; tmux kill-session -t train",
+            "grep -rn 'nohup x &' docs; echo \"a & b\"",
+            "cat > run.sh <<'EOF'\nnohup ./train &\nEOF\nls",
+            "ssh box 'tail -3 log'",
+            "Start-Process python train.py -Wait",
+            "echo '",
+        ] {
+            assert!(!runs_on(command), "{command}");
+        }
+    }
 
     #[test]
     fn commands_that_hardly_use_the_processor_are_known() {

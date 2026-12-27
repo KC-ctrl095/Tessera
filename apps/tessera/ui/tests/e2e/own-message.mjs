@@ -30,7 +30,7 @@ run(async () => {
   for (const [tag, w, h, touch, dpr] of [["desktop", 1440, 900, false, 1], ["tablet", 1316, 822, true, 2], ["phone", 412, 915, true, 2.625], ["cover", 344, 882, true, 2.8]]) {
     await p.viewport(w, h, touch, dpr);
     await p.eval(`__mod('lib/workspace.ts').then(m => m.openSession('${s.session.id}', { pane: m.workspace.focused() }))`);
-    await p.waitFor(`document.querySelectorAll('${PANE} .msg-user').length === ${TURNS.length} && document.querySelectorAll('${PANE} .bubble-img img').length === 14`, 20000);
+    await p.waitFor(`document.querySelectorAll('${PANE} .msg-user').length === ${TURNS.length} && document.querySelectorAll('${PANE} .bubble-img').length === 14`, 20000);
     await sleep(600);
     const all = await p.eval(`(async () => {
       const t = document.querySelector('${PANE}'), out = [];
@@ -38,11 +38,13 @@ run(async () => {
       for (const m of t.querySelectorAll('.msg-user')) {
         const b = m.querySelector('.bubble'), before = m.offsetHeight;
         m.scrollIntoView({ block: 'center' });
+        const seen = [...m.querySelectorAll('.bubble-img')].filter((e) => e.getClientRects().length), there = () => seen.every((e) => e.querySelector('img')?.naturalWidth);
+        for (let n = 0; n < 100 && !there(); n++) await new Promise((r) => setTimeout(r, 30));
         await Promise.all([...m.querySelectorAll('.bubble-img img')].filter((i) => i.getClientRects().length).map((i) => i.decode().catch(() => {})));
         await new Promise((r) => setTimeout(r, 150));
         const r = (e) => { const x = e.getBoundingClientRect(); return { l: x.left, r: x.right, t: x.top, b: x.bottom, w: x.width, h: x.height }; };
         const col = r(m), words = b.querySelector('.bubble-text');
-        out.push({ col, box: r(b), grew: m.offsetHeight - before, loose: [...m.children].filter((e) => !e.matches('.bubble, .msg-foot')).length,
+        out.push({ col, box: r(b), drawn: there(), grew: m.offsetHeight - before, loose: [...m.children].filter((e) => !e.matches('.bubble, .msg-foot')).length,
           pictures: [...b.querySelectorAll('.bubble-img')].filter((e) => e.getClientRects().length).map((e) => ({ ...r(e), more: getComputedStyle(e, '::after').content, fit: getComputedStyle(e.firstElementChild).objectFit })),
           rows: [...b.querySelectorAll('.msg-files > *')].map((e) => ({ ...r(e), name: e.querySelector('.shared-file-name, .media-name')?.textContent, cut: [...e.querySelectorAll('.shared-file-name, .media-name')].some((n) => n.scrollWidth > n.clientWidth), frame: e.querySelector('.media-frame') && r(e.querySelector('.media-frame')), play: !!e.querySelector('.vp-big'), save: r(e.querySelector('.media-save')).r })),
           words: words && r(words), overflow: b.scrollWidth - b.clientWidth });
@@ -54,7 +56,7 @@ run(async () => {
       const m = by[name], n = sent.filter((x) => x.picture).length, parts = [...m.pictures, ...m.rows];
       check(!m.loose && same(m.box.r, m.col.r) && m.box.w <= m.col.w * 0.95 && m.box.w <= 440 && m.overflow <= 0, `${tag}, ${name}: one block on my side, never across the column`, { box: m.box, col: m.col, loose: m.loose });
       check(parts.every((x) => x.l >= m.box.l - 1 && x.r <= m.box.r + 1) && (!m.words || parts.every((x) => x.b <= m.words.t + 1)), `${tag}, ${name}: …what went with it on top, my words below`, { words: m.words, parts });
-      check(Math.abs(m.grew) <= 1, `${tag}, ${name}: …as tall as it will be before its pictures are drawn`, m.grew);
+      check(m.drawn && Math.abs(m.grew) <= 1, `${tag}, ${name}: …as tall as it will be before its pictures are drawn`, [m.drawn, m.grew]);
       if (n > 1) {
         const rows = Object.values(Object.groupBy(m.pictures, (x) => Math.round(x.t)));
         check(rows.every((r) => same(r[0].l, m.box.l) && same(r.at(-1).r, m.box.r) && r.every((x, i) => same(x.h, r[0].h) && (!i || same(x.l - r[i - 1].r, 2, 0.6)))), `${tag}, ${name}: …the pictures fill it from edge to edge, with equal gaps`, m.pictures);

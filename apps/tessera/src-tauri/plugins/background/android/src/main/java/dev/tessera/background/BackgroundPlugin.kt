@@ -174,6 +174,8 @@ class BackgroundPlugin(private val activity: Activity) : Plugin(activity) {
 
   /** Rust wants the connection kept alive once the app leaves the screen. */
   private var wanted = false
+  /** Android didn't let the service begin: then nothing keeps this app awake, whatever is at work. */
+  private var refused = false
   private var keeping = Keeping()
   private val backgroundHandler = Handler(Looper.getMainLooper())
   private var leftAt: Long? = null
@@ -191,10 +193,15 @@ class BackgroundPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
+  private val booking = Booking({ PullJob.runIn(activity, it - SystemClock.elapsedRealtime()) }, { PullJob.callOff(activity) })
+
   private fun budget() {
     val left = leftAt ?: return
     if (handedOver) return
-    handover.arm(BackgroundBudget.deadline(left, wanted, keeping.signingIn))
+    val busy = wanted && !refused
+    val end = BackgroundBudget.deadline(left, busy, keeping.signingIn)
+    handover.arm(end, busy)
+    if (!handedOver) booking.until(end)
   }
   /** A tap that arrived before Rust was listening. */
   private var pendingOpen: String? = null
@@ -356,7 +363,7 @@ class BackgroundPlugin(private val activity: Activity) : Plugin(activity) {
     voiceEngine?.pause()
     leftAt = SystemClock.elapsedRealtime()
     handedOver = false
-    if (wanted && !KeepAliveService.running) KeepAliveService.start(this.activity, keeping)
+    refused = wanted && !KeepAliveService.running && KeepAliveService.start(this.activity, keeping) != null
     // onPause alone does not stop WebView JavaScript. Native notifications do
     // not need the page. Let visibility/voice cleanup finish before pausing all
     // timers, including stream, terminal, provider and voice refresh timers.
@@ -369,6 +376,7 @@ class BackgroundPlugin(private val activity: Activity) : Plugin(activity) {
     leftAt = null
     backgroundHandler.removeCallbacks(pauseTimers)
     handover.cancel()
+    booking.back()
     webView?.resumeTimers()
     KeepAliveService.stop(activity)
     Notifications.leftSeen(activity)
@@ -478,7 +486,9 @@ class BackgroundPlugin(private val activity: Activity) : Plugin(activity) {
     } else if (KeepAliveService.running) {
       if (changed) refresh()
     } else if (!inFront && !handedOver && leftAt?.let { SystemClock.elapsedRealtime() < BackgroundBudget.deadline(it, true, now.signingIn) } == true) {
-      KeepAliveService.start(activity, now)?.let { out.put("error", it) }
+      val error = KeepAliveService.start(activity, now)
+      refused = error != null
+      if (refused) out.put("error", error)
     }
     budget()
     out.put("running", KeepAliveService.running)

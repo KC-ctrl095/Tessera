@@ -44,19 +44,24 @@ mod history;
 /// Each run of a scheduled job.
 pub mod job_runs;
 mod search;
-pub(crate) use search::sent_picture;
+pub(crate) use search::{sent_at, sent_picture};
+#[cfg(test)]
+mod kept_queries_tests;
 #[cfg(test)]
 mod stall_tests;
+mod unsettled;
+pub(crate) use unsettled::{Settled, Unsettled};
 mod usage;
 pub use history::HistoryPage;
 mod pictures;
+pub(crate) use pictures::tell as tell_of_pictures;
 
 /// How long the connection the chats use waits for another one.
 const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The index trigger becomes batching (once): only rows already indexed
 /// (`fts_upto`) are removed from the index when deleted. A new database has
-/// nothing to clean up (`search::clean_step`).
+/// nothing to clean up (`search::clean_step`) or to list (`search::to_list`).
 const FTS_BATCHED: &str = r#"
 DROP TRIGGER IF EXISTS entries_ai;
 DROP TRIGGER IF EXISTS entries_ad;
@@ -64,7 +69,7 @@ CREATE TRIGGER entries_ad AFTER DELETE ON entries
 WHEN old.id <= (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'fts_upto') BEGIN
     INSERT INTO entries_fts(entries_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
-INSERT OR REPLACE INTO meta(key, value) VALUES ('fts_upto', (SELECT coalesce(MAX(id), 0) FROM entries));
+INSERT OR REPLACE INTO meta(key, value) VALUES ('fts_upto', (SELECT coalesce(MAX(id), '0 listed') FROM entries));
 INSERT INTO meta(key, value) VALUES ('fts_batched', '1');
 INSERT OR IGNORE INTO meta(key, value) SELECT 'fts_clean', '1' WHERE NOT EXISTS (SELECT 1 FROM entries);
 "#;
@@ -111,6 +116,13 @@ CREATE TABLE IF NOT EXISTS entries (
 CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
     text, content='entries', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
 );
+
+-- What people and agents said, by the entry's number: whoever looks for that
+-- needn't read what commands printed, which is most of it. And the person's
+-- messages from before 0.3.0 with a picture the index has no word for. Both hold
+-- all of the index if its mark says so (`search::listed`).
+CREATE TABLE IF NOT EXISTS said (id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS old_pictures (id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE);
 
 CREATE TABLE IF NOT EXISTS tool_runs (
     session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -516,6 +528,13 @@ pub struct SessionInternal {
     #[serde(skip)]
     #[doc(hidden)]
     pub turn_human: Option<(u64, bool)>,
+    // The two that are long and hardly ever change stand first: what changes
+    // behind them is then the only part a save writes (`fitted`).
+    /// Frozen system prompt; rebuilt only at compaction so provider prompt
+    /// caches (and llama.cpp's KV cache) keep hitting.
+    pub system_prompt: Option<String>,
+    /// Per-speaker system prompts for multi-bot channels.
+    pub bot_prompts: std::collections::BTreeMap<String, String>,
     /// Pictures a provider refused, still visible in history but not replayed.
     #[serde(skip_serializing_if = "std::collections::HashSet::is_empty")]
     pub rejected_pictures: std::collections::HashSet<String>,
@@ -530,9 +549,11 @@ pub struct SessionInternal {
     pub delegated_recall: Option<DelegatedRecall>,
     /// Monotonic engine state snapshot, including the helper allowance.
     pub revision: u64,
-    /// Frozen system prompt; rebuilt only at compaction so provider prompt
-    /// caches (and llama.cpp's KV cache) keep hitting.
-    pub system_prompt: Option<String>,
+    /// Memory entries saved since the system prompt was built, as notes the model
+    /// reads after the entry with this seq (`u64::MAX`: at the end, until the
+    /// next request).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prompt_added: Vec<(u64, String)>,
     /// A digest of the last system prompt built, to tell when a rebuild
     /// (a setting or credential changed mid-chat) really changed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -623,8 +644,6 @@ pub struct SessionInternal {
     /// in its own `task` calls meanwhile. `None` until first set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ledger_shown: Option<tessera_proto::TaskLedger>,
-    /// Per-speaker system prompts for multi-bot channels.
-    pub bot_prompts: std::collections::BTreeMap<String, String>,
     /// Injection-scan findings already reported to the user.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub flagged: Vec<String>,
@@ -781,6 +800,9 @@ pub(crate) enum SaveOutcome {
     Missing,
 }
 
+/// A chat, and what its row says of `awake`.
+pub(crate) type Stored = (SessionInfo, SessionInternal, Option<bool>);
+
 pub(crate) type ResultRefs = Mutex<std::collections::HashSet<String>>;
 
 pub struct Store {
@@ -797,9 +819,25 @@ pub struct Store {
     private_notes: Mutex<Connection>,
     /// Histories read lately, parsed (locked after `conn`, never before).
     histories: Mutex<Histories>,
+    /// When each device was here last, and what of that is on the disk (`login`,
+    /// locked after `conn`).
+    seen: Mutex<std::collections::HashMap<String, Seen>>,
+    /// Chats an older Tessera wrote last, until this start has settled them.
+    pub(crate) unsettled: Unsettled,
     #[cfg(test)]
     pub(crate) request_reads: RequestReads,
 }
+
+/// Unix milliseconds.
+#[derive(Default)]
+struct Seen {
+    last: u64,
+    kept: u64,
+}
+
+/// Every request of a device says that it is here. The disk is told once in
+/// this time (ms), and when the server stops.
+const SEEN_KEPT: u64 = 60_000;
 
 #[cfg(test)]
 #[derive(Default)]
@@ -808,7 +846,18 @@ pub(crate) struct RequestReads {
     pub history_loads: std::sync::atomic::AtomicUsize,
     pub session_reads: std::sync::atomic::AtomicUsize,
     pub session_bytes: std::sync::atomic::AtomicUsize,
+    pub answer_rows: std::sync::atomic::AtomicUsize,
+    /// Messages read with a history, and those of them with big pictures.
+    pub messages: std::sync::atomic::AtomicUsize,
+    pub pictured: std::sync::atomic::AtomicUsize,
+    /// How often the result of a call was looked for.
+    pub results: std::sync::atomic::AtomicUsize,
 }
+
+/// How many queries stay compiled (`prepare_cached`; a few kilobytes each).
+/// With less room than there are, one step of a chat throws out what the next
+/// one needs.
+const KEPT_QUERIES: usize = 64;
 
 /// Counts a rewrite of an entry (`Store::history_revision`).
 const COUNT_REWRITE: &str = "INSERT INTO session_history_revisions(session_id, revision) VALUES (?1, 1) ON CONFLICT(session_id) DO UPDATE SET revision = revision + 1";
@@ -819,8 +868,41 @@ const COUNT_REWRITE: &str = "INSERT INTO session_history_revisions(session_id, r
 /// (about 2–3 ms a step per MB of history on a slow server). 24 MB on a
 /// big machine, less on a small one, none under 1 GB (see `budget.rs`).
 pub fn history_cache_budget() -> usize {
+    #[cfg(test)]
+    if let Some(room) = tests::ROOM.get() {
+        return room;
+    }
     crate::budget::get().history_cache
 }
+
+/// The same with those a model is being asked with step after step. Thrown out
+/// for one another, every step of every chat at work reads all of its own again:
+/// twelve long chats took ten times the work of short ones.
+pub(crate) fn context_cache_budget() -> usize {
+    #[cfg(test)]
+    if let Some(room) = tests::WORK_ROOM.get().or(tests::ROOM.get()) {
+        return room;
+    }
+    crate::budget::get().context_cache
+}
+
+/// How long after its last request a chat still counts as at work. (A request
+/// that waits for its answer points at the history: that is at work, however long.)
+const AT_WORK: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A history nobody read for so long isn't kept.
+const KEPT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// The clock for both, which a test can put on.
+fn clock() -> std::time::Instant {
+    let now = std::time::Instant::now();
+    #[cfg(test)]
+    let now = now + tests::LATER.get();
+    now
+}
+
+/// What [`Histories::pictured`] may add up to.
+const PICTURED: usize = 256 << 10;
 
 /// The parsed histories of the sessions used last, kept in step with every
 /// change made through this store (appends, rewinds, rewrites, deletes).
@@ -835,6 +917,11 @@ struct Histories {
     /// connection (another process on this database) commits anything;
     /// then nothing kept here can be trusted.
     version: Option<i64>,
+    /// Of chats whose history isn't kept: messages with big pictures, by their
+    /// number, and what they weigh. The pictures stay in the database, but to
+    /// read the few words beside one is to read the picture, and a computer
+    /// with little memory reads a chat for every step.
+    pictured: std::collections::HashMap<String, std::collections::BTreeMap<u64, (Entry, usize)>>,
 }
 
 struct CachedHistory {
@@ -842,21 +929,43 @@ struct CachedHistory {
     /// Without the big pictures, which stay in the database.
     bytes: usize,
     used: u64,
+    at: std::time::Instant,
     /// A checkpoint and its tail, never usable as a complete display/recall history.
     context_only: bool,
+    /// When it was last read to ask a model.
+    asked: Option<std::time::Instant>,
+}
+
+impl CachedHistory {
+    /// Somebody reads it right now, as a request does until its answer comes.
+    fn held(&self) -> bool {
+        std::sync::Arc::strong_count(&self.entries) > 1
+    }
+
+    fn at_work(&self) -> bool {
+        self.asked
+            .is_some_and(|at| clock() - at < AT_WORK || self.held())
+    }
+
+    /// How much it may weigh.
+    fn most(&self) -> usize {
+        if self.asked.is_some() {
+            context_cache_budget()
+        } else {
+            history_cache_budget()
+        }
+    }
 }
 
 impl Histories {
     /// Drop everything if another connection wrote to the database since
     /// the last look.
     fn check(&mut self, version: i64) {
-        if self
-            .version
-            .replace(version)
-            .is_some_and(|old| old != version)
-        {
+        // (Before the first look nobody knows who wrote.)
+        if self.version.replace(version) != Some(version) {
             self.map.clear();
             self.bytes = 0;
+            self.pictured.clear();
         }
     }
 
@@ -864,48 +973,55 @@ impl Histories {
         if self.map.get(id).is_some_and(|c| c.context_only) {
             return None;
         }
-        self.get_context(id)
+        self.read(id).map(|c| c.entries.clone())
     }
 
+    /// What a model is asked with.
     fn get_context(&mut self, id: &str) -> Option<std::sync::Arc<Vec<Entry>>> {
-        self.tick += 1;
-        let tick = self.tick;
-        self.map.get_mut(id).map(|c| {
-            c.used = tick;
+        self.read(id).map(|c| {
+            c.asked = Some(c.at);
             c.entries.clone()
         })
     }
 
+    fn read(&mut self, id: &str) -> Option<&mut CachedHistory> {
+        self.tick += 1;
+        let c = self.map.get_mut(id)?;
+        c.used = self.tick;
+        c.at = clock();
+        Some(c)
+    }
+
     fn insert(&mut self, id: &str, entries: std::sync::Arc<Vec<Entry>>, bytes: usize) {
-        if bytes > history_cache_budget() {
+        self.keep(id, entries, bytes, None);
+    }
+
+    /// `context`: it was read to ask a model, and whether it is only the end
+    /// of the history.
+    fn keep(
+        &mut self,
+        id: &str,
+        entries: std::sync::Arc<Vec<Entry>>,
+        bytes: usize,
+        context: Option<bool>,
+    ) {
+        let at = clock();
+        let kept = CachedHistory {
+            entries,
+            bytes,
+            used: self.tick + 1,
+            at,
+            context_only: context == Some(true),
+            asked: context.map(|_| at),
+        };
+        if bytes > kept.most() {
             return;
         }
         self.forget(id);
         self.tick += 1;
         self.bytes += bytes;
-        self.map.insert(
-            id.to_string(),
-            CachedHistory {
-                entries,
-                bytes,
-                used: self.tick,
-                context_only: false,
-            },
-        );
+        self.map.insert(id.to_string(), kept);
         self.trim(id);
-    }
-
-    fn insert_context(
-        &mut self,
-        id: &str,
-        entries: std::sync::Arc<Vec<Entry>>,
-        bytes: usize,
-        context_only: bool,
-    ) {
-        self.insert(id, entries, bytes);
-        if let Some(c) = self.map.get_mut(id) {
-            c.context_only = context_only;
-        }
     }
 
     /// An entry was just stored: add it to a kept history (one that doesn't
@@ -918,12 +1034,22 @@ impl Histories {
         pictures: Option<&Arc<pictures::Pictures>>,
     ) {
         let Some(c) = self.map.get_mut(id) else {
+            if pictures::any(&entry.body)
+                && let Some(p) = pictures
+            {
+                let mut entry = entry.clone();
+                p.leave(&id.into(), &mut entry);
+                self.keep_pictured(id, entry);
+            }
             return;
         };
-        if (c.context_only && matches!(entry.body, EntryBody::Compaction { .. }))
-            || c.entries.last().map_or(0, |e| e.seq) + 1 != entry.seq
-        {
+        if c.entries.last().map_or(0, |e| e.seq) + 1 != entry.seq {
             self.forget(id);
+            return;
+        }
+        // No model is sent any more what stands before a checkpoint.
+        if matches!(entry.body, EntryBody::Compaction { .. }) {
+            self.let_go(id);
             return;
         }
         let mut entry = entry.clone();
@@ -932,16 +1058,41 @@ impl Histories {
         std::sync::Arc::make_mut(&mut c.entries).push(entry);
         c.bytes += bytes;
         self.bytes += bytes;
-        if c.bytes > history_cache_budget() {
-            self.forget(id);
+        if c.bytes > c.most() {
+            self.let_go(id);
         } else {
             self.trim(id);
         }
     }
 
+    /// A message with big pictures, which it left in the database. What is too
+    /// much then goes one by one, the oldest first, other chats' before its
+    /// own: no more than that is read again.
+    fn keep_pictured(&mut self, id: &str, entry: Entry) {
+        let words = pictures::words(&entry);
+        if words > PICTURED {
+            return;
+        }
+        let kept = self.pictured.values().flat_map(|of| of.values());
+        let mut all = kept.map(|(_, words)| words).sum::<usize>() + words;
+        let of = self.pictured.entry(id.to_string()).or_default();
+        of.insert(entry.seq, (entry, words));
+        while all > PICTURED {
+            let left = self.pictured.iter_mut().filter(|(_, of)| !of.is_empty());
+            let Some((_, of)) = left.min_by_key(|(chat, _)| chat.as_str() == id) else {
+                break;
+            };
+            all -= of.pop_first().map_or(0, |(_, (_, words))| words);
+        }
+        self.pictured.retain(|_, of| !of.is_empty());
+    }
+
     /// What is kept of an entry changed; of its text nothing did.
     fn amended(&mut self, id: &str, entry: &Entry) {
         let Some(c) = self.map.get_mut(id) else {
+            if let Some(of) = self.pictured.get_mut(id) {
+                of.remove(&entry.seq);
+            }
             return;
         };
         // (A picture in it was left on the disk: read anew, that stays so.)
@@ -960,25 +1111,66 @@ impl Histories {
     }
 
     fn forget(&mut self, id: &str) {
+        self.pictured.remove(id);
         if let Some(c) = self.map.remove(id) {
             self.bytes -= c.bytes;
         }
     }
 
-    /// Within budget again, dropping the least recently used (never `keep`).
+    /// Its history goes, because there is no room for it or a checkpoint stands
+    /// for it now. What is said beside pictures stays.
+    fn let_go(&mut self, id: &str) {
+        let entries = self.map.get(id).map(|c| c.entries.clone());
+        self.forget(id);
+        for entry in entries.iter().flat_map(|all| all.iter()) {
+            if pictures::any(&entry.body) {
+                self.keep_pictured(id, entry.clone());
+            }
+        }
+    }
+
+    /// Within budget again, dropping the least recently used (never `keep`),
+    /// and those of the chats at work last.
     fn trim(&mut self, keep: &str) {
         while self.bytes > history_cache_budget() {
-            let Some(oldest) = self
-                .map
-                .iter()
-                .filter(|(k, _)| k.as_str() != keep)
-                .min_by_key(|(_, c)| c.used)
-                .map(|(k, _)| k.clone())
+            let much = self.bytes > context_cache_budget();
+            let others = self.map.iter().filter(|(k, _)| k.as_str() != keep);
+            let Some((_, oldest)) = others
+                .map(|(k, c)| ((c.at_work(), c.used), k))
+                .filter(|((at_work, _), _)| much || !at_work)
+                .min_by_key(|(order, _)| *order)
+                .map(|(order, k)| (order, k.clone()))
             else {
                 return;
             };
-            self.forget(&oldest);
+            self.let_go(&oldest);
         }
+    }
+
+    /// Now and then: what nobody read for a while goes, and what there is no
+    /// room for once its chat is no longer at work.
+    fn tidy(&mut self) -> Vec<std::sync::Arc<Vec<Entry>>> {
+        let old = |c: &CachedHistory| clock() - c.at >= KEPT && !c.held();
+        let mut gone: Vec<_> = self.map.iter().map(|(k, c)| (c.used, k, c)).collect();
+        gone.sort_unstable_by_key(|(used, ..)| *used);
+        let mut left = self.bytes;
+        gone.retain(|(_, _, c)| {
+            let goes = old(c) || (left > history_cache_budget() && !c.at_work());
+            left -= if goes { c.bytes } else { 0 };
+            goes
+        });
+        let gone: Vec<_> = gone
+            .into_iter()
+            .map(|(_, k, c)| (k.clone(), old(c), c.entries.clone()))
+            .collect();
+        for (id, old, _) in &gone {
+            if *old {
+                self.forget(id);
+            } else {
+                self.let_go(id);
+            }
+        }
+        gone.into_iter().map(|(.., entries)| entries).collect()
     }
 }
 
@@ -1076,6 +1268,36 @@ impl Store {
         self.conn.lock().busy_handler(Some(f)).unwrap();
     }
 
+    /// As if nobody had read a history for so long.
+    #[cfg(test)]
+    pub(crate) fn later(by: std::time::Duration) {
+        tests::LATER.set(tests::LATER.get() + by);
+    }
+
+    /// How many queries SQLite compiles from now on, counted. (One that
+    /// writes may count more than once.)
+    #[cfg(test)]
+    pub(crate) fn count_compiled(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = seen.clone();
+        // (SQLite asks for leave while it compiles, never while it runs.)
+        let look = move |asked: AuthContext<'_>| {
+            if matches!(
+                asked.action,
+                AuthAction::Select | AuthAction::Insert { .. } | AuthAction::Update { .. }
+            ) {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            Authorization::Allow
+        };
+        let conn = self.conn.lock();
+        conn.authorizer(Some(look))
+            .expect("a connection of its own");
+        drop(conn);
+        seen
+    }
+
     pub fn in_memory() -> Result<Self> {
         store_call!(Self::in_memory());
         Self::init(Connection::open_in_memory()?)
@@ -1083,6 +1305,7 @@ impl Store {
 
     fn init(conn: Connection) -> Result<Self> {
         conn.busy_timeout(BUSY)?;
+        conn.set_prepared_statement_cache_capacity(KEPT_QUERIES);
         conn.execute_batch(SCHEMA)?;
         // The write-ahead log shrinks back after a burst instead of keeping
         // its peak size (16 MB; 4 MB on a small machine).
@@ -1209,12 +1432,31 @@ impl Store {
         if !session_cols.iter().any(|c| c == "parent_id") {
             conn.execute("ALTER TABLE sessions ADD COLUMN parent_id TEXT", [])?;
         }
-        // Filled in for chats made before (or by an older Tessera since).
+        // Once a trigger is there it has seen to every chat, whoever wrote it:
+        // no start has to go over all of them again.
+        let kept_by = |trigger: &str| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = ?1)",
+                [trigger],
+                |r| r.get::<_, bool>(0),
+            )
+        };
+        // Filled in for chats made before, and for those an older Tessera makes.
+        if !kept_by("sessions_parent_insert")? {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "UPDATE sessions SET parent_id = json_extract(info, '$.parent_id')
+                  WHERE parent_id IS NULL AND json_extract(info, '$.parent_id') IS NOT NULL;
+                 CREATE TRIGGER IF NOT EXISTS sessions_parent_insert AFTER INSERT ON sessions
+                  WHEN NEW.parent_id IS NULL AND json_extract(NEW.info, '$.parent_id') IS NOT NULL BEGIN
+                   UPDATE sessions SET parent_id = json_extract(NEW.info, '$.parent_id') WHERE id = NEW.id;
+                 END;",
+            )?;
+            tx.commit()?;
+        }
         conn.execute_batch(
             "DROP INDEX IF EXISTS sessions_list;
              DROP INDEX IF EXISTS sessions_parent;
-             UPDATE sessions SET parent_id = json_extract(info, '$.parent_id')
-              WHERE parent_id IS NULL AND json_extract(info, '$.parent_id') IS NOT NULL;
              CREATE INDEX IF NOT EXISTS sessions_parent_id ON sessions(parent_id);",
         )?;
         // A maintained metadata projection. Old writers may update `info`:
@@ -1224,25 +1466,57 @@ impl Store {
                 conn.execute(&format!("ALTER TABLE sessions ADD COLUMN {col} TEXT"), [])?;
             }
         }
-        conn.execute_batch(
-            "UPDATE sessions SET summary=json_remove(info,'$.task'),
-                 list_kind=coalesce(json_extract(info,'$.kind'),'chat') WHERE summary IS NULL;
-             CREATE TRIGGER IF NOT EXISTS sessions_summary_insert AFTER INSERT ON sessions BEGIN
+        // Pinned (else 0 or NULL) in a column of its own: an index that asks
+        // the summary for it was written anew with every save. (All of this or
+        // nothing: the column alone says that nothing is pinned, and without the
+        // triggers it goes on saying what was pinned before an older Tessera ran.
+        // It asks for nothing first: SQLite lets only a transaction wait for
+        // somebody else's that has read nothing yet.)
+        let listed = kept_by("sessions_listed_insert")?;
+        let tx = conn.unchecked_transaction()?;
+        if !session_cols.iter().any(|c| c == "pinned") {
+            tx.execute_batch(
+                "ALTER TABLE sessions ADD COLUMN pinned INTEGER;
+                 UPDATE sessions SET pinned = 1 WHERE json_extract(info, '$.pinned') = 1;",
+            )?;
+        }
+        if !listed {
+            tx.execute(
+                "UPDATE sessions SET summary=json_remove(info,'$.task'),
+                 list_kind=coalesce(json_extract(info,'$.kind'),'chat') WHERE summary IS NULL",
+                [],
+            )?;
+        }
+        // (0.3.0 makes its two indexes and triggers again when it is run on
+        // this database, and they do no harm next to these.)
+        tx.execute_batch(
+            "DROP TRIGGER IF EXISTS sessions_summary_insert;
+             DROP TRIGGER IF EXISTS sessions_summary_update;
+             DROP INDEX IF EXISTS sessions_pinned;
+             DROP INDEX IF EXISTS sessions_chat_summaries;
+             CREATE TRIGGER IF NOT EXISTS sessions_listed_insert AFTER INSERT ON sessions
+              WHEN NEW.summary IS NULL BEGIN
                UPDATE sessions SET summary=json_remove(NEW.info,'$.task'),
-                 list_kind=coalesce(json_extract(NEW.info,'$.kind'),'chat') WHERE id=NEW.id;
+                 list_kind=coalesce(json_extract(NEW.info,'$.kind'),'chat'),
+                 pinned=json_extract(NEW.info,'$.pinned') WHERE id=NEW.id;
              END;
-             CREATE TRIGGER IF NOT EXISTS sessions_summary_update AFTER UPDATE OF info ON sessions BEGIN
+             CREATE TRIGGER IF NOT EXISTS sessions_listed_update AFTER UPDATE OF info ON sessions
+              WHEN NEW.summary IS OLD.summary BEGIN
                UPDATE sessions SET summary=json_remove(NEW.info,'$.task'),
-                 list_kind=coalesce(json_extract(NEW.info,'$.kind'),'chat') WHERE id=NEW.id;
+                 list_kind=coalesce(json_extract(NEW.info,'$.kind'),'chat'),
+                 pinned=json_extract(NEW.info,'$.pinned') WHERE id=NEW.id;
              END;
              CREATE INDEX IF NOT EXISTS sessions_list_page ON sessions(archived,updated_at DESC,id DESC)
                WHERE list_kind IN ('chat','channel');
              CREATE INDEX IF NOT EXISTS sessions_job_chats_by_date ON sessions(updated_at DESC,id DESC) WHERE list_kind='job';
-             CREATE INDEX IF NOT EXISTS sessions_pinned ON sessions(archived)
-               WHERE json_extract(summary,'$.pinned')=1 AND list_kind != 'subagent';
-             CREATE INDEX IF NOT EXISTS sessions_chat_summaries ON sessions(archived,updated_at DESC,id DESC)
-               WHERE list_kind IN ('chat','channel') OR (list_kind='job' AND json_extract(summary,'$.pinned')=1);",
+             CREATE INDEX IF NOT EXISTS sessions_pinned_now ON sessions(archived)
+               WHERE pinned=1 AND list_kind != 'subagent';",
         )?;
+        if !session_cols.iter().any(|c| c == "awake") {
+            tx.execute("ALTER TABLE sessions ADD COLUMN awake INTEGER", [])?;
+        }
+        tx.execute_batch(unsettled::SCHEMA)?;
+        tx.commit()?;
         if conn
             .query_row("SELECT 1 FROM meta WHERE key = 'fts_batched'", [], |_| {
                 Ok(())
@@ -1299,23 +1573,29 @@ impl Store {
             private: Mutex::new(Default::default()),
             private_notes: Mutex::new(notify::private_notes()?),
             histories: Mutex::new(Default::default()),
+            seen: Mutex::new(Default::default()),
+            unsettled: Default::default(),
             #[cfg(test)]
             request_reads: Default::default(),
         })
     }
 
-    /// After deleting entries SQLite can reuse the newest rowids. Clamp
-    /// the on-disk mark in the deletion transaction, and also repair any
-    /// stale mark left by an older server on open.
+    /// After the newest entries were deleted: clamp the on-disk mark in the
+    /// deletion transaction, and also repair any stale mark left by an older
+    /// server on open. Their ids are not used again ("ids_used"): the index
+    /// keeps their words marked as gone, and a second message with such an id
+    /// would bring them back when a password is taken out of it.
     fn clamp_fts_mark(conn: &Connection) -> Result<()> {
         let upto = search::indexed_through(conn)?;
         let max: i64 =
             conn.query_row("SELECT coalesce(MAX(id), 0) FROM entries", [], |r| r.get(0))?;
         if max < upto {
             conn.execute(
-                "UPDATE meta SET value = ?1 WHERE key = 'fts_upto'",
-                [max.to_string()],
+                "INSERT INTO meta(key, value) VALUES ('ids_used', ?1) ON CONFLICT(key) DO UPDATE
+                 SET value = ?1 WHERE CAST(value AS INTEGER) < CAST(?1 AS INTEGER)",
+                [upto.to_string()],
             )?;
+            search::indexed_now(conn, max)?;
         }
         Ok(())
     }
@@ -1364,28 +1644,44 @@ impl Store {
         }
         let conn = self.conn.lock();
         let tx = conn.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO sessions(id, info, internal, updated_at, archived, parent_id) VALUES (?1, ?2, '', ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET info = ?2, updated_at = ?3, archived = ?4",
+        let awake = crate::engine::awake(&info, internal);
+        // (What stood there: the trigger for older versions takes it away.)
+        let known: Option<bool> = tx.query_row(
+            "INSERT INTO sessions(id, info, internal, updated_at, archived, parent_id, awake) VALUES (?1, ?2, '', ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET info = ?2, updated_at = ?3, archived = ?4 RETURNING awake",
             params![
                 info.id,
                 serde_json::to_string(&info)?,
                 info.updated_at as i64,
                 info.archived as i64,
-                info.parent_id
+                info.parent_id,
+                awake
             ],
+            |r| r.get(0),
         )?;
+        // One that isn't settled yet stays so, whatever is written before that.
+        if known.is_some() {
+            tx.execute(
+                "UPDATE sessions SET awake = ?2 WHERE id = ?1 AND awake IS NOT ?2",
+                params![info.id, awake],
+            )?;
+        }
         tx.execute(
             "INSERT INTO session_state(id, internal, revision) VALUES (?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET internal = ?2, revision = ?3",
-            params![info.id, serde_json::to_string(internal)?, internal.revision],
+            params![
+                info.id,
+                fitted(serde_json::to_string(internal)?, 0),
+                internal.revision
+            ],
         )?;
         tx.commit()?;
         Ok(())
     }
 
     /// [`put_session`](Self::put_session) when only the public info changed
-    /// (the session must have been stored before).
+    /// (the session must have been stored before). The next start looks at it: what
+    /// else it has to do for the chat isn't known here.
     pub fn put_session_info(&self, info: &SessionInfo) -> Result<()> {
         store_call!(self.put_session_info(info));
         let mut info = info.clone();
@@ -1440,105 +1736,102 @@ impl Store {
                 return Ok(SaveOutcome::Missing);
             }
         }
-        let info_json = serde_json::to_string(&info)?;
-        let state_json = serde_json::to_string(internal)?;
+        let saved = Saved::of(info, internal, revision)?;
         let mut conn = self.conn.lock();
         // Wait for the writer before reading the revision. SQLite cannot safely
         // retry upgrading a read snapshot to a write transaction in WAL mode.
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let outcome = Self::write_session(&tx, &info, revision, info_json, state_json)?;
+        let outcome = Self::write_session(&tx, saved)?;
         tx.commit()?;
         Ok(outcome)
     }
 
-    fn write_session(
-        tx: &rusqlite::Transaction<'_>,
-        info: &SessionInfo,
-        revision: u64,
-        info_json: String,
-        state_json: String,
-    ) -> Result<SaveOutcome> {
-        let old: Option<u64> = tx
-            .query_row(
-                "SELECT revision FROM session_state WHERE id = ?1",
-                [&info.id],
-                |r| r.get(0),
-            )
+    fn write_session(tx: &rusqlite::Transaction<'_>, new: Saved) -> Result<SaveOutcome> {
+        let old = tx
+            .prepare_cached(
+                "SELECT t.revision, octet_length(t.internal), octet_length(s.info), octet_length(s.summary),
+                        s.updated_at, s.archived, coalesce(s.pinned, 0), s.list_kind, s.awake
+                 FROM session_state t JOIN sessions s ON s.id = t.id WHERE t.id = ?1",
+            )?
+            .query_row([&new.id], |r| {
+                let sizes = (r.get(1)?, r.get(2)?, r.get(3)?);
+                let place = (r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?);
+                Ok((r.get::<_, u64>(0)?, sizes, place))
+            })
             .optional()?;
-        let Some(old) = old else {
+        let Some((revision, (state_size, info_size, summary_size), place)) = old else {
             return Ok(SaveOutcome::Missing);
         };
-        if old >= revision {
+        if revision >= new.revision {
             return Ok(SaveOutcome::Stale);
         }
-        tx.execute(
-            "UPDATE session_state SET internal = ?2, revision = ?3
-             WHERE id = ?1 AND revision < ?3",
-            params![info.id, state_json, revision],
-        )?;
-        tx.execute(
-            "UPDATE sessions SET info = ?2, updated_at = ?3, archived = ?4 WHERE id = ?1",
-            params![
-                info.id,
-                info_json,
-                info.updated_at as i64,
-                info.archived as i64
-            ],
-        )?;
+        tx.prepare_cached("UPDATE session_state SET internal = ?2, revision = ?3 WHERE id = ?1")?
+            .execute(params![new.id, fitted(new.state, state_size), new.revision])?;
+        // (One row: both keep their length, or neither need.)
+        let (info, summary) = match new.info.len() + new.summary.len() {
+            0..FITTED => (new.info, new.summary),
+            _ => (fit(new.info, info_size), fit(new.summary, summary_size)),
+        };
+        // Its place in the lists changes when the person writes and when a turn
+        // ends, not at the steps in between: their indexes are left alone then.
+        if place == new.place {
+            tx.prepare_cached("UPDATE sessions SET info = ?2, summary = ?3 WHERE id = ?1")?
+                .execute(params![new.id, info, summary])?;
+        } else {
+            let (updated_at, archived, pinned, kind, awake) = new.place;
+            tx.prepare_cached(
+                "UPDATE sessions SET info = ?2, summary = ?3, updated_at = ?4, archived = ?5,
+                 pinned = ?6, list_kind = ?7, awake = ?8 WHERE id = ?1",
+            )?
+            .execute(params![
+                new.id, info, summary, updated_at, archived, pinned, kind, awake
+            ])?;
+        }
         Ok(SaveOutcome::Saved)
     }
 
-    /// The folders of chats that have a Claude Code conversation.
-    pub fn claude_code_folders(&self) -> Result<Vec<String>> {
-        store_call!(self.claude_code_folders());
-        let conn = self.conn.lock();
-        let mut q = conn.prepare(
-            "SELECT DISTINCT json_extract(s.info, '$.cwd') FROM sessions s
-             JOIN session_state t ON t.id = s.id
-             WHERE json_valid(t.internal) AND json_valid(s.info)
-               AND (json_extract(t.internal, '$.claude_code') IS NOT NULL
-                    OR json_extract(t.internal, '$.claude_code_bots') IS NOT NULL)",
-        )?;
-        let rows = q.query_map([], |r| r.get::<_, Option<String>>(0))?;
-        Ok(rows
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect())
+    pub fn get_session(&self, id: &str) -> Result<Option<(SessionInfo, SessionInternal)>> {
+        Ok(self.settled(id)?.map(|(info, state, _)| (info, state)))
     }
 
-    pub fn get_session(&self, id: &str) -> Result<Option<(SessionInfo, SessionInternal)>> {
-        store_call!(self.get_session(id));
+    fn settled(&self, id: &str) -> Result<Option<Stored>> {
+        store_call!(self.settled(id));
+        self.unsettled.first(id)?;
+        self.stored(id)
+    }
+
+    /// The chat as it stands there, settled or not, and whether a start has
+    /// something to do for it, as far as that is known.
+    pub(crate) fn stored(&self, id: &str) -> Result<Option<Stored>> {
+        store_call!(self.stored(id));
         if let Some(p) = self.private.lock().get(id) {
-            return Ok(p.info.clone());
+            return Ok(p
+                .info
+                .clone()
+                .map(|(info, state)| (info, state, Some(false))));
         }
         let conn = self.conn.lock();
-        let row: Option<(String, String, u64)> = conn
-            .query_row(
-                "SELECT s.info, coalesce(t.internal, ''), coalesce(t.revision, 0) FROM sessions s
+        let row = conn
+            .prepare_cached(
+                "SELECT s.info, coalesce(t.internal, ''), coalesce(t.revision, 0), s.awake FROM sessions s
                  LEFT JOIN session_state t ON t.id = s.id WHERE s.id = ?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
+            )?
+            .query_row([id], |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?)))
             .optional()?;
+        drop(conn);
+        let row: Option<((String, String, u64), Option<bool>)> = row;
         #[cfg(test)]
         {
             use std::sync::atomic::Ordering::Relaxed;
             self.request_reads.session_reads.fetch_add(1, Relaxed);
-            if let Some((info, state, _)) = &row {
+            if let Some(((info, state, _), _)) = &row {
                 self.request_reads
                     .session_bytes
                     .fetch_add(info.len() + state.len(), Relaxed);
             }
         }
-        row.map(|(i, s, revision)| {
-            let mut state: SessionInternal = serde_json::from_str(&s).unwrap_or_default();
-            state.revision = revision;
-            let mut info: SessionInfo = serde_json::from_str(&i)?;
-            info.revision = revision;
-            Ok((info, state))
-        })
-        .transpose()
+        row.map(|(row, awake)| read_chat(row).map(|(info, state)| (info, state, awake)))
+            .transpose()
     }
 
     /// Latest title only (and whose chat it is, a bot's ID), for attributing a
@@ -1637,8 +1930,7 @@ impl Store {
             let mut pinned = conn.prepare_cached(
                 "SELECT s.summary,s.archived,coalesce(ss.revision,0) FROM sessions s
                  LEFT JOIN session_state ss ON ss.id=s.id
-                 WHERE s.archived=?1 AND s.list_kind != 'subagent'
-                   AND json_extract(s.summary,'$.pinned')=1",
+                 WHERE s.archived=?1 AND s.list_kind != 'subagent' AND s.pinned=1",
             )?;
             let mut extras = pinned
                 .query_map([archived], read)?
@@ -1689,9 +1981,11 @@ impl Store {
         store_call!(self.list_session_rows(archived, sidebar));
         let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached(if sidebar {
-            "SELECT summary FROM sessions WHERE archived=?1
-             AND (list_kind IN ('chat','channel') OR (list_kind='job' AND json_extract(summary,'$.pinned')=1))
-             ORDER BY updated_at DESC,id DESC"
+            "SELECT summary,updated_at,id FROM sessions
+             WHERE archived=?1 AND list_kind IN ('chat','channel')
+             UNION ALL SELECT summary,updated_at,id FROM sessions
+             WHERE archived=?1 AND pinned=1 AND list_kind != 'subagent' AND list_kind='job'
+             ORDER BY 2 DESC,3 DESC"
         } else {
             "SELECT info FROM sessions WHERE archived=?1 ORDER BY updated_at DESC"
         })?;
@@ -1732,16 +2026,6 @@ impl Store {
             .is_some())
     }
 
-    pub fn all_session_ids(&self) -> Result<Vec<String>> {
-        store_call!(self.all_session_ids());
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT id FROM sessions")?;
-        let ids = stmt
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
-        Ok(ids)
-    }
-
     pub fn delete_session(&self, id: &str) -> Result<()> {
         store_call!(self.delete_session(id));
         if let Some(p) = self.private.lock().get_mut(id) {
@@ -1769,15 +2053,10 @@ impl Store {
         if self.is_private(id) {
             return Ok(None);
         }
-        Ok(self
-            .conn
-            .lock()
-            .query_row(
-                "SELECT data FROM session_queues WHERE session_id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?)
+        let conn = self.conn.lock();
+        let mut stmt =
+            conn.prepare_cached("SELECT data FROM session_queues WHERE session_id = ?1")?;
+        Ok(stmt.query_row([id], |r| r.get(0)).optional()?)
     }
 
     pub(crate) fn put_queued(&self, id: &str, data: &str) -> Result<()> {
@@ -1866,26 +2145,31 @@ impl Store {
         // won't upgrade that old read snapshot.
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let seq: u64 = tx.query_row(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM entries WHERE session_id = ?1",
-            [session_id],
-            |r| r.get::<_, i64>(0),
-        )? as u64;
+        let seq = tx
+            .prepare_cached("SELECT COALESCE(MAX(seq), 0) + 1 FROM entries WHERE session_id = ?1")?
+            .query_row([session_id], |r| r.get::<_, i64>(0))? as u64;
         entry.seq = seq + u64::from(note.is_some());
         let note = note.map(|body| note_entry(seq, body));
+        let mut new_text = 0;
         let (note_size, entry_size) = {
+            // (The next id, and none that was used before: `clamp_fts_mark`.)
             let mut insert = tx.prepare_cached(
-                "INSERT INTO entries(session_id, seq, ts, kind, body, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO entries(id, session_id, seq, ts, kind, body, text) VALUES (
+                   1 + max((SELECT coalesce(MAX(id), 0) FROM entries), coalesce(
+                     (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'ids_used'), 0)),
+                   ?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             let mut write = |row: &Entry| -> Result<usize> {
                 let body_json = encode_entry_body(row)?;
+                let text = searchable_text(&row.body);
+                new_text += text.len();
                 insert.execute(params![
                     session_id,
                     row.seq as i64,
                     ts as i64,
                     kind_name(&row.body),
                     body_json,
-                    searchable_text(&row.body)
+                    text
                 ])?;
                 Ok(body_json.len())
             };
@@ -1897,13 +2181,8 @@ impl Store {
         if let Some((mut info, mut state, unread)) = delivery {
             state.record_delivery(&entry, unread);
             forget_live(&mut info);
-            let outcome = Self::write_session(
-                &tx,
-                &info,
-                state.revision,
-                serde_json::to_string(&info)?,
-                serde_json::to_string(&state)?,
-            )?;
+            let revision = state.revision;
+            let outcome = Self::write_session(&tx, Saved::of(info, &state, revision)?)?;
             anyhow::ensure!(
                 outcome == SaveOutcome::Saved,
                 "session changed during delivery"
@@ -1920,7 +2199,7 @@ impl Store {
         // The entry and any queue consumption already committed. Indexing
         // must neither delay them nor turn a maintenance error into a retry.
         drop(conn);
-        self.search.index_later();
+        self.search.index_later(new_text);
         Ok(entry)
     }
 
@@ -1988,6 +2267,10 @@ impl Store {
                     break;
                 }
             }
+            #[cfg(test)]
+            self.request_reads
+                .answer_rows
+                .fetch_add(turn.len(), std::sync::atomic::Ordering::Relaxed);
         }
         turn.reverse();
         Ok(turn)
@@ -2069,23 +2352,71 @@ impl Store {
         session_id: &str,
         after_seq: u64,
     ) -> Result<(Vec<Entry>, usize)> {
+        // One state of the database for all that is read here, and what is known
+        // of messages with pictures has to be of that state too.
+        let _one = conn
+            .is_autocommit()
+            .then(|| conn.unchecked_transaction())
+            .transpose()?;
+        let version = conn
+            .prepare_cached("PRAGMA data_version")?
+            .query_row([], |r| r.get(0))?;
+        let pictured = {
+            let mut histories = self.histories.lock();
+            histories.check(version);
+            match histories.pictured.get(session_id) {
+                Some(of) => of
+                    .iter()
+                    .filter(|(seq, _)| **seq > after_seq)
+                    .map(|(_, known)| known.clone())
+                    .collect(),
+                None => Vec::new(),
+            }
+        };
         let mut stmt = conn.prepare_cached(
-            "SELECT seq, ts, body FROM entries WHERE session_id = ?1 AND seq > ?2 ORDER BY seq",
+            "SELECT seq, ts, body FROM entries WHERE session_id = ?1 AND seq > ?2 AND seq < ?3 ORDER BY seq",
         )?;
-        let mut rows = stmt.query(params![session_id, after_seq as i64])?;
         let session: Arc<str> = session_id.into();
         let mut out = Vec::new();
         let mut bytes = 0;
-        while let Some(r) = rows.next()? {
-            let body = r.get_ref(2)?.as_str()?;
-            let mut entry =
-                decode_entry(r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, body)?;
-            let left = self
-                .pictures
-                .as_ref()
-                .map_or(0, |p| p.leave(&session, &mut entry));
-            bytes += body.len() - left.min(body.len());
-            out.push(entry);
+        let mut read = Vec::new();
+        let mut after = after_seq as i64;
+        // Everything up to each of them, then that one as it is known.
+        for known in pictured.into_iter().map(Some).chain([None]) {
+            let before = known.as_ref().map_or(i64::MAX, |(e, _)| e.seq as i64);
+            let mut rows = stmt.query(params![session_id, after, before])?;
+            while let Some(r) = rows.next()? {
+                let body = r.get_ref(2)?.as_str()?;
+                let mut entry =
+                    decode_entry(r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, body)?;
+                let left = self
+                    .pictures
+                    .as_ref()
+                    .map_or(0, |p| p.leave(&session, &mut entry));
+                bytes += body.len() - left.min(body.len());
+                if left > 0 {
+                    read.push(entry.clone());
+                }
+                out.push(entry);
+            }
+            if let Some((entry, words)) = known {
+                bytes += words;
+                out.push(entry);
+            }
+            after = before;
+        }
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let reads = &self.request_reads;
+            reads.messages.fetch_add(out.len(), Relaxed);
+            reads.pictured.fetch_add(read.len(), Relaxed);
+        }
+        if bytes > history_cache_budget() {
+            let mut histories = self.histories.lock();
+            for entry in read {
+                histories.keep_pictured(session_id, entry);
+            }
         }
         Ok((out, bytes))
     }
@@ -2098,6 +2429,15 @@ impl Store {
                 + p.artifacts.values().map(|(_, a)| a.len()).sum::<usize>()
         };
         (all.len(), all.values().map(bytes).sum())
+    }
+
+    /// Let go of parsed histories nobody read for a while (every few minutes).
+    /// Whether there were any.
+    pub(crate) fn tidy_histories(&self) -> bool {
+        store_call!(self.tidy_histories());
+        // (Freed when nobody waits for the lock.)
+        let gone = self.histories.lock().tidy();
+        !gone.is_empty()
     }
 
     /// Chats whose parsed history is kept in memory, and what they weigh.
@@ -2225,7 +2565,9 @@ impl Store {
     /// Rewrite a stored item in place (a secret moved out of the history).
     /// The old text is overwritten on disk too, not just unlinked. (Where SQLite
     /// moved a row to another page before, a piece of a word can stay in the
-    /// unused part of the old one: about one in thousands does.)
+    /// unused part of the old one: about one in thousands does. While the index
+    /// is being written anew, nobody finds the old words any more, and they are
+    /// gone from the disk when that is through.)
     pub fn replace_entry(&self, session_id: &str, entry: &Entry) -> Result<()> {
         store_call!(self.replace_entry(session_id, entry));
         let entry = &Entry {
@@ -2244,7 +2586,11 @@ impl Store {
         }
         // A search snapshot would hold up the secure checkpoint. Wait for
         // it without tying up the connection other chats need.
-        let _reader = self.search.snapshot.as_ref().map(|reader| reader.lock());
+        let _reader = self.search.snapshot();
+        // (So would a page that is being read.)
+        if let Some(pictures) = &self.pictures {
+            drop(pictures.hold());
+        }
         let conn = self.conn.lock();
         let Some((id, old)): Option<(i64, String)> = conn
             .query_row(
@@ -2266,9 +2612,13 @@ impl Store {
         if id <= search::indexed_through(&tx)? {
             // The old words leave the index's pages. A plain 'delete' only
             // marks them as gone, which is all a deleted chat gets: with
-            // thousands of entries this would take seconds.
-            tx.execute_batch(
-                "INSERT INTO entries_fts(entries_fts, rank) VALUES ('secure-delete', 1)",
+            // thousands of entries this would take seconds. (And what an index
+            // gets that isn't written anew yet: there an older copy of this
+            // message can lie behind this one, marked as gone by it alone.)
+            let clean = search::is_set(&tx, "fts_clean")?;
+            tx.execute(
+                "INSERT INTO entries_fts(entries_fts, rank) VALUES ('secure-delete', ?1)",
+                [clean],
             )?;
             tx.execute(
                 "INSERT INTO entries_fts(entries_fts, rowid, text) VALUES ('delete', ?1, ?2)",
@@ -2281,6 +2631,11 @@ impl Store {
                 "INSERT INTO entries_fts(rowid, text) VALUES (?1, ?2)",
                 params![id, text],
             )?;
+            if !clean && !text.contains(&old) {
+                // What is written anew already may have the old words: once more.
+                // (Not for a reply that only got its end.)
+                tx.execute("DELETE FROM meta WHERE key = 'fts_cleaning'", [])?;
+            }
         }
         // A dropped entries_changed event must still be repaired by an
         // incremental snapshot, even when no new seq has been appended.
@@ -2412,11 +2767,12 @@ impl Store {
         if self.is_private(session_id) {
             return self.tool_started(session_id, call_id, tool);
         }
-        self.conn.lock().execute(
+        let conn = self.conn.lock();
+        conn.prepare_cached(
             "INSERT INTO tool_runs(session_id, call_id, tool, status, started_at) VALUES (?1, ?2, ?3, 'started', ?4)
              ON CONFLICT(session_id, call_id) DO UPDATE SET status = substr(status, 8) WHERE status LIKE 'unseen-%'",
-            params![session_id, call_id, tool, now_ms() as i64],
-        )?;
+        )?
+        .execute(params![session_id, call_id, tool, now_ms() as i64])?;
         Ok(())
     }
 
@@ -2467,11 +2823,12 @@ impl Store {
         if self.is_private(session_id) {
             return Ok(());
         }
-        self.conn.lock().execute(
+        let conn = self.conn.lock();
+        conn.prepare_cached(
             "UPDATE tool_runs SET status = iif(status LIKE 'unseen-%', 'unseen-', '') || 'finished', finished_at = ?3
              WHERE session_id = ?1 AND call_id = ?2",
-            params![session_id, call_id, now_ms() as i64],
-        )?;
+        )?
+        .execute(params![session_id, call_id, now_ms() as i64])?;
         Ok(())
     }
 
@@ -2483,10 +2840,12 @@ impl Store {
             return Ok(None);
         }
         let conn = self.conn.lock();
-        Ok(conn.query_row(
+        let mut took = conn.prepare_cached(
             "SELECT MAX(0, finished_at - started_at) FROM tool_runs WHERE session_id = ?1 AND call_id = ?2 AND finished_at IS NOT NULL",
-            params![session_id, call_id], |r| r.get::<_, u64>(0),
-        ).optional()?)
+        )?;
+        Ok(took
+            .query_row(params![session_id, call_id], |r| r.get::<_, u64>(0))
+            .optional()?)
     }
 
     /// When a tool call began (ms).
@@ -2700,10 +3059,18 @@ impl Store {
         if self.is_private(session_id) {
             return Ok(()); // private chats have no file tools; never keep copies
         }
-        self.conn.lock().execute(
+        let conn = self.conn.lock();
+        conn.prepare_cached(
             "INSERT INTO file_snapshots(session_id, seq, path, content, ts, after_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![session_id, seq as i64, path, content, now_ms() as i64, after_hash],
-        )?;
+        )?
+        .execute(params![
+            session_id,
+            seq as i64,
+            path,
+            content,
+            now_ms() as i64,
+            after_hash
+        ])?;
         Ok(())
     }
 
@@ -2715,7 +3082,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, path FROM file_snapshots WHERE session_id = ?1 AND seq = ?2 AND after_hash IS NULL",
         )?;
         Ok(stmt
@@ -2727,10 +3094,11 @@ impl Store {
 
     pub fn seal_snapshot_hash(&self, id: i64, hash: &str) -> Result<()> {
         store_call!(self.seal_snapshot_hash(id, hash));
-        self.conn.lock().execute(
+        let conn = self.conn.lock();
+        conn.prepare_cached(
             "UPDATE file_snapshots SET after_hash = ?2 WHERE id = ?1 AND after_hash IS NULL",
-            params![id, hash],
-        )?;
+        )?
+        .execute(params![id, hash])?;
         Ok(())
     }
 
@@ -3380,13 +3748,14 @@ impl Store {
         let hash = sha256_hex(token.as_bytes());
         type Found = (String, bool, Option<Vec<u8>>, Option<String>);
         let found: Option<Found> = conn
-            .query_row(
+            .prepare_cached(
                 "SELECT id, kind = 'machine', CASE WHEN kind = 'browser' THEN coalesce(device_key, x'') END, voice_chat \
                  FROM devices WHERE (token_hash = ?1 AND kind IN ('device', 'machine', 'browser') AND voice_chat IS NULL) \
                  OR (token_hash = ?2 AND kind = 'voice' AND voice_chat IS NOT NULL)",
-                [&hash, &format!("voice:{hash}")],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
+            )?
+            .query_row([&hash, &format!("voice:{hash}")], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .optional()?;
         let found = match found {
             Some(f) => Some(f),
@@ -3401,16 +3770,40 @@ impl Store {
         let Some((device, machine, browser_key, voice_chat)) = found else {
             return Ok(None);
         };
-        conn.execute(
-            "UPDATE devices SET last_seen = ?2 WHERE id = ?1",
-            params![device, now_ms() as i64],
-        )?;
+        let now = now_ms();
+        let mut seen = self.seen.lock();
+        let seen = seen.entry(device.clone()).or_default();
+        seen.last = now;
+        if now.abs_diff(seen.kept) >= SEEN_KEPT {
+            Self::keep_seen(&conn, &device, seen)?;
+        }
         Ok(Some(Login {
             device,
             machine,
             browser_key,
             voice_chat,
         }))
+    }
+
+    fn keep_seen(conn: &Connection, device: &str, seen: &mut Seen) -> Result<()> {
+        conn.execute(
+            "UPDATE devices SET last_seen = ?2 WHERE id = ?1",
+            params![device, seen.last as i64],
+        )?;
+        seen.kept = seen.last;
+        Ok(())
+    }
+
+    /// What the disk doesn't know yet of when each device was here (`login`).
+    pub fn keep_all_seen(&self) -> Result<()> {
+        store_call!(self.keep_all_seen());
+        let conn = self.conn.lock();
+        for (device, seen) in self.seen.lock().iter_mut() {
+            if seen.last != seen.kept {
+                Self::keep_seen(&conn, device, seen)?;
+            }
+        }
+        Ok(())
     }
 
     /// A new machine login for device `id` (an ordinary device: the
@@ -3446,6 +3839,7 @@ impl Store {
             "SELECT d.id, d.name, d.created_at, d.last_seen, CASE WHEN d.kind = 'voice' THEN 0 ELSE coalesce(p.notify, 1) END, d.kind, d.client, d.computer, d.host, d.model, d.named, d.voice_chat, d.app_version, d.platform \
              FROM devices d LEFT JOIN device_prefs p ON p.device_id = d.id ORDER BY d.created_at, d.rowid",
         )?;
+        let seen = self.seen.lock();
         let rows = stmt.query_map([], |r| {
             let id: String = r.get(0)?;
             let kind: String = r.get(5)?;
@@ -3458,10 +3852,13 @@ impl Store {
             Ok((
                 DeviceInfo {
                     current: current == Some(id.as_str()),
+                    last_seen: match seen.get(&id) {
+                        Some(seen) => Some(seen.last),
+                        None => r.get::<_, Option<i64>>(3)?.map(|v| v as u64),
+                    },
                     id,
                     name: r.get(1)?,
                     created_at: r.get::<_, i64>(2)? as u64,
-                    last_seen: r.get::<_, Option<i64>>(3)?.map(|v| v as u64),
                     notify: r.get::<_, i64>(4)? != 0,
                     online: false,
                     computer: None,
@@ -3546,11 +3943,9 @@ impl Store {
 
     pub fn revoke_device(&self, id: &str) -> Result<bool> {
         store_call!(self.revoke_device(id));
-        Ok(self
-            .conn
-            .lock()
-            .execute("DELETE FROM devices WHERE id = ?1", [id])?
-            > 0)
+        let conn = self.conn.lock();
+        self.seen.lock().remove(id);
+        Ok(conn.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0)
     }
 
     /// Retire same-name logins issued before `keep`. The kept device must
@@ -3788,6 +4183,92 @@ fn kind_name(body: &EntryBody) -> &'static str {
     }
 }
 
+/// A session on its way to the disk.
+struct Saved {
+    id: String,
+    revision: u64,
+    info: String,
+    /// The same without the task ledger: all the lists read.
+    summary: String,
+    state: String,
+    /// What the lists go by: last used, archived, pinned, and its kind. And
+    /// whether a start has something to do for it.
+    place: (i64, bool, bool, Option<String>, Option<bool>),
+}
+
+impl Saved {
+    fn of(mut info: SessionInfo, internal: &SessionInternal, revision: u64) -> Result<Self> {
+        // (Never the summary that stood there: by that the triggers know an
+        // older Tessera.)
+        info.revision = revision;
+        let state = serde_json::to_string(internal)?;
+        let kind = serde_json::to_value(info.kind)?;
+        let place = (
+            info.updated_at as i64,
+            info.archived,
+            info.pinned,
+            kind.as_str().map(str::to_owned),
+            Some(crate::engine::awake(&info, internal)),
+        );
+        let id = info.id.clone();
+        let (whole, summary) = whole_and_summary(info)?;
+        Ok(Self {
+            id,
+            revision,
+            info: whole,
+            summary,
+            state,
+            place,
+        })
+    }
+}
+
+fn whole_and_summary(mut info: SessionInfo) -> Result<(String, String)> {
+    let whole = serde_json::to_string(&info)?;
+    let summary = match info.task.take() {
+        Some(_) => serde_json::to_string(&info)?,
+        None => whole.clone(),
+    };
+    Ok((whole, summary))
+}
+
+/// The row of a chat: its info, its state, and the state's revision.
+fn read_chat(
+    (info, state, revision): (String, String, u64),
+) -> Result<(SessionInfo, SessionInternal)> {
+    let mut state: SessionInternal = serde_json::from_str(&state).unwrap_or_default();
+    state.revision = revision;
+    let mut info: SessionInfo = serde_json::from_str(&info)?;
+    info.revision = revision;
+    Ok((info, state))
+}
+
+/// A row this long may not fit on a page of the database with others.
+const FITTED: usize = 2048;
+
+/// `json` with spaces at its end, as long as what it takes the place of (`old`
+/// bytes) or with room for the next ones. SQLite writes a value of the same
+/// length over the old one, and only those of its pages that differ: of a
+/// prompt of 40 KB and what a step changes behind it, the last.
+fn fit(mut json: String, old: usize) -> String {
+    let room = (json.len() / 4).clamp(256, 1024);
+    let size = match (json.len()..json.len() + 4 * room).contains(&old) {
+        true => old,
+        false => (json.len() + room / 2).next_multiple_of(room),
+    };
+    json.extend(std::iter::repeat_n(' ', size - json.len()));
+    json
+}
+
+/// The same for a row of its own: a short one is on a page with others, which
+/// is written anyway.
+fn fitted(json: String, old: usize) -> String {
+    match json.len() {
+        0..FITTED => json,
+        _ => fit(json, old),
+    }
+}
+
 /// Which commands of a chat run is known while they do, never from the disk.
 fn forget_live(info: &mut SessionInfo) {
     info.background_jobs = None;
@@ -3854,6 +4335,8 @@ mod tests {
     include!("store/pictures_tests.rs");
     include!("store/session_page_tests.rs");
     include!("store/launch_perf_test.rs");
+    include!("store/search_tests.rs");
+    include!("store/save_tests.rs");
 
     #[test]
     fn profile_access_migration_respects_separate_profiles_and_explicit_choices() {
@@ -3914,11 +4397,11 @@ mod tests {
         s.append("test", said("blueberry muffins")).unwrap();
         // The search's thread is kept from it for longer than a search may
         // look, as by a step of cleaning on a slow disk.
-        let busy = s.search.snapshot.clone().unwrap();
+        let s = &s;
         let (locked, is_locked) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(move || {
-                let _busy = busy.lock();
+                let _busy = s.search.snapshot().unwrap();
                 locked.send(()).unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(1600));
             });
@@ -4441,6 +4924,20 @@ mod tests {
         for query in ["tomatoes", "bar", "seeds", "uploads", "773", "35"] {
             assert_eq!(s.find_chats(query, 10).unwrap(), [], "{query}");
         }
+        // A line that is mostly signs only where nothing else has the word.
+        let error = "AssertionError [ERR_ASSERTION]: '3/9' == '3/8'";
+        s.append("build", printed(&format!("{error}\n  at TestContext.run")))
+            .unwrap();
+        let hits = s.find_chats("AssertionError", 10).unwrap();
+        assert_eq!(
+            hits[0].snippet,
+            "«AssertionError» [ERR_ASSERTION]: '3/9' == '3/8'"
+        );
+        assert!(hits[0].output);
+        s.append("beds", printed("AssertionError in the last test"))
+            .unwrap();
+        let hits = s.find_chats("AssertionError", 10).unwrap();
+        assert_eq!((hits.len(), hits[0].session_id.as_str()), (1, "beds"));
         // The words around the drawing are the chat's.
         for (query, snippet) in [
             ("harvest", "«Harvest» by month."),
@@ -4989,6 +5486,7 @@ mod tests {
     }
 
     fn indexed(store: &Store) -> bool {
+        store.search.take_in().unwrap();
         let conn = store.conn.lock();
         let last: i64 = conn
             .query_row("SELECT coalesce(MAX(id), 0) FROM entries", [], |r| r.get(0))
@@ -5077,14 +5575,6 @@ mod tests {
         assert!(on_disk(dir.path(), &words) > 0);
         let store = Store::open(&path).unwrap();
         wait_for("cleaned", || clean(&store));
-        // (The cleaner still writes its pages back: until then this one is refused.)
-        wait_for("written back", || {
-            let busy = store
-                .conn
-                .lock()
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0));
-            busy == Ok(0_i64)
-        });
         assert!(on_disk(dir.path(), &words) <= 1);
         assert_eq!(store.search("thing", None, 50).unwrap().len(), 40);
     }
@@ -5261,7 +5751,12 @@ mod tests {
             // Deleted private sessions retain only their event audience.
             assert_eq!(s.is_private(&info.id), private);
         }
-        assert!(s.all_session_ids().unwrap().is_empty());
+        let chats: i64 = s
+            .conn
+            .lock()
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(chats, 0);
         let states: i64 = s
             .conn
             .lock()

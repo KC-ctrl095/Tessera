@@ -14,6 +14,7 @@ async fn usage(engine: &Engine) -> UsageReport {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         },
     )
     .await
@@ -430,6 +431,7 @@ async fn failed_model_listing_logs_status_and_kind_but_not_the_response() {
     }
     let log = Log::default();
     let writer = log.clone();
+    let _second = super::test_support::second_listener();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_writer(move || writer.clone())

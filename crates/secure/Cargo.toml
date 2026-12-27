@@ -15,6 +15,8 @@ snow = { version = "0.10", default-features = false, features = ["std", "use-cha
 spake2 = "0.4"
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
+# Packed messages (`pack.rs`). The server and the core have it already.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 zeroize = "1"
 # Already built for TLS (rustls): checks web browsers' P-256 keys.
 ring = "0.17"

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Digest;
 
+use crate::tools::redaction::Known;
 use crate::util::now_ms;
 use tessera_proto::{BotSecrets, SecretKind};
 
@@ -54,6 +55,68 @@ struct AuthFile {
     /// Sign-ins that wait for the person, by account: a restart goes on with them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sign_ins: BTreeMap<String, PendingSignIn>,
+}
+
+impl AuthFile {
+    fn values_to_hide(&self) -> Vec<String> {
+        self.providers
+            .values()
+            .flat_map(|c| match c {
+                Credential::ApiKey { key } => vec![key.clone()],
+                Credential::Oauth {
+                    access, refresh, ..
+                } => vec![access.clone(), refresh.clone()],
+            })
+            .chain(self.remote.headers.values().cloned())
+            .chain(self.search_headers.values().cloned())
+            .chain(
+                self.tunnel
+                    .iter()
+                    .flat_map(|t| [t.run_token.clone(), t.client_secret.clone()]),
+            )
+            .filter(|s| s.len() >= 6)
+            // The user's own passwords may be short (a PIN): hide those too
+            // (as whole tokens), along with common encodings of every value.
+            .chain(
+                self.secrets
+                    .values()
+                    .flat_map(|s| s.redaction_forms())
+                    .filter(|s| s.len() >= 4),
+            )
+            .collect()
+    }
+}
+
+/// What is stored, and the values to hide that come of it. Whoever changes
+/// anything in it drops that list: it can't be forgotten.
+#[derive(Default)]
+struct Vault {
+    file: AuthFile,
+    known: OnceLock<Known>,
+}
+
+impl std::ops::Deref for Vault {
+    type Target = AuthFile;
+
+    fn deref(&self) -> &AuthFile {
+        &self.file
+    }
+}
+
+impl std::ops::DerefMut for Vault {
+    fn deref_mut(&mut self) -> &mut AuthFile {
+        self.known.take();
+        &mut self.file
+    }
+}
+
+impl From<AuthFile> for Vault {
+    fn from(file: AuthFile) -> Self {
+        Self {
+            file,
+            known: OnceLock::new(),
+        }
+    }
 }
 
 /// What the server must remember of a ChatGPT sign-in until the person comes
@@ -140,6 +203,12 @@ struct Secret {
     /// Names it had before: the chats that say one still mean this.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     was: Vec<String>,
+    /// Values it had before, the last [`REPLACED`], each with its field
+    /// (`""`: a token's): often still in use somewhere, so they are hidden like
+    /// the one it has. Nobody gets them or is told of them, and they go with
+    /// the entry or with the field.
+    #[serde(default, rename = "earlier", skip_serializing_if = "Vec::is_empty")]
+    replaced: Vec<(String, String)>,
 }
 
 fn yes() -> bool {
@@ -284,14 +353,19 @@ impl Secret {
     /// The values that unlock something (a token, a password, a one-time
     /// code's seed, any other field), not the account's name or address.
     fn values(&self) -> Vec<String> {
-        std::iter::once(self.value.clone())
+        self.unlocks().into_iter().map(|(_, v)| v).collect()
+    }
+
+    /// [`values`](Self::values), each with its field (`""`: a token's).
+    fn unlocks(&self) -> Vec<(String, String)> {
+        std::iter::once((String::new(), self.value.clone()))
             .chain(
                 self.fields
                     .iter()
                     .filter(|(f, v)| !names_account(f, v))
-                    .map(|(_, v)| v.clone()),
+                    .map(|(f, v)| (f.clone(), v.clone())),
             )
-            .filter(|v| !v.is_empty())
+            .filter(|(_, v)| !v.is_empty())
             .collect()
     }
 
@@ -301,7 +375,8 @@ impl Secret {
     /// [`hide_account_name`]).
     fn redaction_forms(&self) -> Vec<String> {
         let mut out = self.values();
-        for v in self.values().iter().filter(|v| v.len() >= 8) {
+        out.extend(self.replaced.iter().map(|(_, v)| v.clone()));
+        for v in out.clone().iter().filter(|v| v.len() >= 8) {
             out.extend(encoded_forms(v));
         }
         for (f, v) in &self.fields {
@@ -368,28 +443,58 @@ fn local_names() -> &'static [String] {
     })
 }
 
-/// Encodings of `v` that appear verbatim in encoded output. For base64 only
-/// the 3-byte-aligned prefix is used: it is the same whatever follows the
-/// value (a newline from `echo`, more data).
+/// Where the last one-time code the user sent in a chat is kept.
+pub(crate) const ONE_TIME_CODE: &str = "ONE_TIME_CODE";
+
+/// So many earlier values of an entry stay hidden.
+const REPLACED: usize = 20;
+
+/// Whether a value stays hidden once it is replaced. No entry shows it then:
+/// were it an ordinary word ("changeme") or a number that stands everywhere,
+/// nothing would say why that is missing from all output.
+fn hide_replaced(value: &str) -> bool {
+    let number = value.bytes().all(|b| b.is_ascii_digit());
+    value.chars().count() >= 16
+        || hide_account_name(value) && !(number && crate::tools::typed::everyday(value))
+}
+
+/// Encodings of `v` that appear verbatim in encoded output. Base64 takes three
+/// bytes at a time, and what stands before `v` (a name, a quote) decides where
+/// they begin: for each of the three places only the whole groups are used,
+/// which are the same whatever stands around them.
 fn encoded_forms(v: &str) -> Vec<String> {
     use base64::Engine;
     use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
     let b = v.as_bytes();
-    let aligned = &b[..b.len() - b.len() % 3];
-    let mut out = vec![
-        STANDARD_NO_PAD.encode(aligned),
-        URL_SAFE_NO_PAD.encode(aligned),
+    let mut out: Vec<String> = vec![
         b.iter().map(|x| format!("{x:02x}")).collect(),
         b.iter().map(|x| format!("{x:02X}")).collect(),
     ];
-    // As JSON writes it, without the quotes around it.
+    for from in 0..b.len().min(3) {
+        let groups = &b[from..b.len() - (b.len() - from) % 3];
+        out.push(STANDARD_NO_PAD.encode(groups));
+        out.push(URL_SAFE_NO_PAD.encode(groups));
+    }
+    // In an address, with big letters or small ones.
+    let address = tessera_proto::pct_encode(v);
+    let mut small = address.clone();
+    for (at, _) in address.match_indices('%') {
+        small[at + 1..at + 3].make_ascii_lowercase();
+    }
+    // As JSON writes it, without the quotes around it, and where that is ASCII.
     let json = Value::from(v).to_string();
     let json = json[1..json.len() - 1].to_string();
-    for form in [tessera_proto::pct_encode(v), json] {
-        if form != v {
-            out.push(form);
+    let mut ascii = String::new();
+    for c in json.chars() {
+        if c.is_ascii() {
+            ascii.push(c);
+            continue;
+        }
+        for unit in c.encode_utf16(&mut [0; 2]) {
+            ascii.push_str(&format!("\\u{unit:04x}"));
         }
     }
+    out.extend([address, small, json, ascii].into_iter().filter(|f| f != v));
     out.retain(|f| f.len() >= 8);
     out.dedup();
     out
@@ -644,7 +749,7 @@ type PlanObserver = std::sync::Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 pub struct AuthStore {
     path: PathBuf,
-    data: parking_lot::Mutex<AuthFile>,
+    data: parking_lot::Mutex<Vault>,
     staged: Option<std::sync::atomic::AtomicBool>,
     /// Serialises token refreshes (refresh tokens are single-use).
     refresh_lock: tokio::sync::Mutex<()>,
@@ -656,7 +761,7 @@ pub struct AuthStore {
 
 pub(crate) struct SecretBatch<'a> {
     owner: &'a AuthStore,
-    live: parking_lot::MutexGuard<'a, AuthFile>,
+    live: parking_lot::MutexGuard<'a, Vault>,
     pub(crate) shadow: AuthStore,
 }
 
@@ -696,7 +801,7 @@ impl AuthStore {
         }
         Ok(Self {
             path,
-            data: parking_lot::Mutex::new(data),
+            data: parking_lot::Mutex::new(Vault::from(data)),
             staged: None,
             refresh_lock: tokio::sync::Mutex::new(()),
             plan_observer: Default::default(),
@@ -728,7 +833,7 @@ impl AuthStore {
         let live = self.data.lock();
         let shadow = Self {
             path: self.path.clone(),
-            data: parking_lot::Mutex::new(live.clone()),
+            data: parking_lot::Mutex::new(live.file.clone().into()),
             staged: Some(false.into()),
             refresh_lock: Default::default(),
             plan_observer: Default::default(),
@@ -781,33 +886,9 @@ impl AuthStore {
     }
 
     /// Every secret value, for redacting tool output and logs.
-    pub fn secrets(&self) -> Vec<String> {
+    pub fn secrets(&self) -> Known {
         let d = self.data.lock();
-        d.providers
-            .values()
-            .flat_map(|c| match c {
-                Credential::ApiKey { key } => vec![key.clone()],
-                Credential::Oauth {
-                    access, refresh, ..
-                } => vec![access.clone(), refresh.clone()],
-            })
-            .chain(d.remote.headers.values().cloned())
-            .chain(d.search_headers.values().cloned())
-            .chain(
-                d.tunnel
-                    .iter()
-                    .flat_map(|t| [t.run_token.clone(), t.client_secret.clone()]),
-            )
-            .filter(|s| s.len() >= 6)
-            // The user's own passwords may be short (a PIN): hide those too
-            // (as whole tokens), along with common encodings of every value.
-            .chain(
-                d.secrets
-                    .values()
-                    .flat_map(|s| s.redaction_forms())
-                    .filter(|s| s.len() >= 4),
-            )
-            .collect()
+        d.known.get_or_init(|| d.values_to_hide().into()).clone()
     }
 
     /// What a file shared with the user is checked for (`share_file`):
@@ -1075,6 +1156,7 @@ impl AuthStore {
             chat: None,
             from: scope.from,
             was: Vec::new(),
+            replaced: Vec::new(),
         });
         if target != name {
             s.was.retain(|n| *n != target);
@@ -1105,7 +1187,9 @@ impl AuthStore {
         }
         for r in remove {
             s.fields.remove(r);
+            s.replaced.retain(|(f, _)| f != r);
         }
+        let before = s.unlocks();
         for (f, v) in fields {
             if v.is_empty() {
                 continue;
@@ -1138,6 +1222,19 @@ impl AuthStore {
                 })?;
             }
         }
+        let now = s.values();
+        // (Among "Several values" stand hosts and dates, too, and a one-time
+        // code opens nothing any more.)
+        let several = kind == SecretKind::Custom;
+        let stays = |(f, v): &(String, String)| {
+            hide_replaced(v)
+                && !(several && crate::tools::typed::setting(f, v))
+                && !target.starts_with(ONE_TIME_CODE)
+        };
+        s.replaced.extend(before.into_iter().filter(stays));
+        s.replaced.retain(|(_, v)| !now.contains(v));
+        let oldest = s.replaced.len().saturating_sub(REPLACED);
+        s.replaced.drain(..oldest);
         s.updated_at = now_ms();
         d.secrets.remove(name);
         d.secrets.insert(target.clone(), s);
@@ -1411,7 +1508,10 @@ impl AuthStore {
                 kind: s.kind,
                 // A description is shown to the model: never let it carry a
                 // value someone pasted into it by mistake.
-                description: crate::tools::redact_known(&s.description, &s.redaction_forms()),
+                description: crate::tools::redact_known(
+                    &s.description,
+                    &s.redaction_forms().into(),
+                ),
                 hosts: s.hosts.clone(),
                 vars: s.vars(n).into_iter().map(|v| v.var).collect(),
                 on_server: s.on_server,
@@ -2270,6 +2370,38 @@ mod tests {
         assert!(!redact("correct%20horse").contains("correct%20horse"));
     }
 
+    /// Base64 of it looks different by what stands before it, and not every
+    /// program writes big letters in an address or a "\u{e9}" as it is.
+    #[test]
+    fn a_value_is_hidden_wherever_it_stands_in_its_encodings() {
+        use base64::Engine;
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::load(dir.path().join("auth.json")).unwrap();
+        store.set_secret("API", "tok_1234567890abcdef").unwrap();
+        let garden = "caf\u{e9} \u{1f33b} garden";
+        login(&store, "GATE", &[("password", garden)]).unwrap();
+        let secrets = store.secrets();
+        let redact = |t: &str| crate::tools::redact_known(t, &secrets);
+        let hidden = redact("tok_1234567890abcdef");
+        let b64 = base64::engine::general_purpose::STANDARD;
+        for before in ["", "a", "ab", "ann:", "x-token:", "{\"key\": \""] {
+            let sent = b64.encode(format!("{before}tok_1234567890abcdef\n"));
+            let shown = redact(&sent);
+            let left = shown.split_once(&hidden);
+            let (start, end) = left.unwrap_or_else(|| panic!("{before}: {shown}"));
+            // At most two of its letters are left at either end.
+            assert!(start.len() / 4 * 3 <= before.len() + 2, "{before}: {shown}");
+            assert!(end.len() <= 4, "{before}: {shown}");
+        }
+        for sent in [
+            "caf%C3%A9%20%F0%9F%8C%BB%20garden",
+            "caf%c3%a9%20%f0%9f%8c%bb%20garden",
+            r"caf\u00e9 \ud83c\udf3b garden",
+        ] {
+            assert_eq!(redact(sent), hidden);
+        }
+    }
+
     /// Saved account names used to be cut out of every output by plain
     /// substring replacement: `uid=0([REDACTED])`, `c[REDACTED]ical`,
     /// `[REDACTED]ymous`, the user's own name in paths and commit authors.
@@ -2375,7 +2507,7 @@ mod tests {
             ),
             ("PIN".to_string(), "4821".to_string()),
         ]);
-        let scrub = env_forms(&env);
+        let scrub = Known::from(env_forms(&env));
         let out = crate::tools::redact_known(
             "uid=0(root) PUMP-pw-9x7q jdoe1987 https://hooks.example/T0/B1/x 4821 48210",
             &scrub,
@@ -3205,6 +3337,200 @@ mod tests {
     }
 
     #[test]
+    fn what_to_hide_is_listed_once_and_anew_after_every_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::load(dir.path().join("auth.json")).unwrap();
+        let hides = |value: &str| store.secrets().iter().any(|s| s == value);
+        let one = |value: &str| BTreeMap::from([("X-Key".to_string(), value.to_string())]);
+        store.set_secret("KEY", "fixture-first-value").unwrap();
+        let list = store.secrets();
+        assert!(store.secrets().is(&list), "made again for nothing");
+
+        store.set_secret("KEY", "fixture-other-value").unwrap();
+        assert!(!store.secrets().is(&list) && hides("fixture-other-value"));
+        store
+            .set_search_headers(one("fixture-search-value"))
+            .unwrap();
+        assert!(hides("fixture-search-value"));
+        store.set_search_headers(BTreeMap::new()).unwrap();
+        assert!(!hides("fixture-search-value"));
+        let remote = RemoteAccess {
+            headers: one("fixture-remote-value"),
+            ..Default::default()
+        };
+        store.set_remote(remote).unwrap();
+        assert!(hides("fixture-remote-value"));
+        let key = "fixture-provider-value".to_string();
+        store.set("x", Credential::ApiKey { key }).unwrap();
+        assert!(hides("fixture-provider-value"));
+        store.remove("x").unwrap();
+        assert!(!hides("fixture-provider-value"));
+
+        let typed = store.stage();
+        typed
+            .shadow
+            .set_secret("TYPED", "fixture-typed-value")
+            .unwrap();
+        typed.commit().unwrap();
+        assert!(hides("fixture-typed-value") && hides("fixture-other-value"));
+        let dropped = store.stage();
+        dropped
+            .shadow
+            .set_secret("LEFT", "fixture-left-value")
+            .unwrap();
+        drop(dropped);
+        assert!(!hides("fixture-left-value"));
+        store.delete_secret("KEY").unwrap();
+        assert!(!hides("fixture-other-value"));
+    }
+
+    /// The old one is often still in use somewhere.
+    #[test]
+    fn a_replaced_value_stays_hidden_as_long_as_its_entry_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let store = AuthStore::load(path.clone()).unwrap();
+        let hides = |value: &str| {
+            let text = format!("the router says {value} ok");
+            let shows = |s: &AuthStore| crate::tools::redact_known(&text, &s.secrets()) == text;
+            let after_a_restart = AuthStore::load(path.clone()).unwrap();
+            assert_eq!(shows(&store), shows(&after_a_restart), "{value}");
+            !shows(&store)
+        };
+        let old = "Blue-Kettle-4711";
+        let with = |password: &str| login(&store, "ROUTER", &[("password", password)]).unwrap();
+        login(
+            &store,
+            "ROUTER",
+            &[("username", "anna-1"), ("password", old), ("pin", "730164")],
+        )
+        .unwrap();
+        with("Red-Kettle-4712");
+        assert!(hides(old) && hides("Red-Kettle-4712"));
+        let base64 = base64::engine::general_purpose::STANDARD.encode(old);
+        assert!(hides(&base64), "in its encodings too");
+        store.mark_used(&["ROUTER".into()]);
+        assert!(hides(old));
+
+        // Nobody is offered it, and nothing says it is saved.
+        let user = SecretUser::Chat;
+        let given = store.secrets_for("$ROUTER_PASSWORD", &user, SecretPlace::Server, &[]);
+        assert_eq!(given.env[0].1, "Red-Kettle-4712");
+        assert_eq!(store.secret_vars(&user, &[])[0].vars.len(), 3);
+        assert!(!store.typed_values(&user).iter().any(|(v, _)| v == old));
+        assert!(store.holding(old, &user).is_empty());
+        assert!(!store.share_patterns().iter().any(|(_, v, _)| v == old));
+        let shown = serde_json::to_string(&store.list_secrets()).unwrap();
+        assert!(!shown.contains(old), "{shown}");
+
+        // A field that was taken out is gone, as with "Delete".
+        assert!(hides("730164"));
+        let (kind, pin) = (SecretKind::Login, ["pin".to_string()]);
+        store
+            .save_secret("ROUTER", kind, "", BTreeMap::new(), &pin, true, vec![])
+            .unwrap();
+        assert!(!hides("730164") && hides(old));
+        // Another name for the account is no password.
+        login(&store, "ROUTER", &[("username", "anna-2")]).unwrap();
+        assert!(!hides("anna-1") && hides("anna-2"));
+
+        // Used once more and replaced again. And only so many are kept.
+        with(old);
+        assert!(hides(old) && hides("Red-Kettle-4712"));
+        for n in 1..=REPLACED {
+            with(&format!("Kettle-{n}-of-many"));
+        }
+        assert!(hides(old) && !hides("Red-Kettle-4712"));
+        // Another kind of entry, another name.
+        let scope = SecretScope {
+            new_name: Some("LAN".into()),
+            ..Default::default()
+        };
+        token(&store, "ROUTER", "tok-5520-a", scope);
+        let last = format!("Kettle-{REPLACED}-of-many");
+        assert!(hides(&last) && hides("tok-5520-a") && !hides(old));
+        store.delete_secret("LAN").unwrap();
+        assert!(!hides(&last) && !hides("tok-5520-a"));
+    }
+
+    #[test]
+    fn a_removed_field_takes_its_earlier_values_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let store = AuthStore::load(path.clone()).unwrap();
+        let both = [("password", "Blue-Kettle-4711"), ("pin", "730164")];
+        login(&store, "ROUTER", &both).unwrap();
+        login(&store, "ROUTER", &[("password", "Red-Kettle-4712")]).unwrap();
+        login(&store, "ROUTER", &[("pin", "911842")]).unwrap();
+        let (kind, pin) = (SecretKind::Login, ["pin".to_string()]);
+        store
+            .save_secret("ROUTER", kind, "", BTreeMap::new(), &pin, true, vec![])
+            .unwrap();
+        let file = std::fs::read_to_string(&path).unwrap();
+        assert!(!file.contains("730164") && !file.contains("911842"));
+        assert!(file.contains("Blue-Kettle-4711"), "the password stays");
+    }
+
+    /// Among "Several values" an address is a value like the password.
+    #[test]
+    fn an_address_that_was_changed_shows_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::load(dir.path().join("auth.json")).unwrap();
+        let hides = |v: &str| crate::tools::redact_known(v, &store.secrets()) != v;
+        let save = |fields: &[(&str, &str)]| {
+            let fields = (fields.iter()).map(|(k, v)| (k.to_string(), v.to_string()));
+            let (kind, fields) = (SecretKind::Custom, fields.collect());
+            store
+                .save_secret("SHOP", kind, "", fields, &[], true, vec![])
+                .unwrap();
+        };
+        let old = [
+            ("host", "192.168.1.10"),
+            ("region", "us-east-1"),
+            ("since", "2026-12-26"),
+            ("dsn", "postgres://shop:Blue-Kettle-4711@db.lan/shop"),
+            ("key", "Qm7/Xk2pLr9vTz4Wb8/Nc1sYd6FhGj3Ea5R"),
+            ("db_password", "abc12!"),
+        ];
+        save(&old);
+        save(&old.map(|(k, _)| (k, "fixture-other-value")));
+        let still = old.map(|(_, v)| hides(v));
+        assert_eq!(still, [false, false, false, true, true, true]);
+    }
+
+    /// Nothing would say why a word is missing from all output for good.
+    #[test]
+    fn a_replaced_value_that_stands_everywhere_is_not_hidden_any_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::load(dir.path().join("auth.json")).unwrap();
+        let hides = |v: &str| crate::tools::redact_known(v, &store.secrets()) != v;
+        for (value, stays) in [
+            ("test", false),
+            ("changeme", false),
+            ("greenhouse", false),
+            ("4821", false),
+            ("123456", false),
+            ("20261226", false),
+            ("www-data", false),
+            ("k-1", false),
+            ("482193", true),
+            ("abc12!", true),
+            ("changeme-2000", true),
+            ("correct horse", true),
+            ("abcdefghijklmnop", true),
+        ] {
+            store.set_secret("KEY", value).unwrap();
+            assert_eq!(hides(value), value.len() >= 4, "{value} while it is saved");
+            store.set_secret("KEY", "fixture-other-value").unwrap();
+            assert_eq!(hides(value), stays, "{value} once it is replaced");
+        }
+        // Each new code takes the place of the last: that opens nothing any more.
+        store.set_secret(ONE_TIME_CODE, "730164").unwrap();
+        store.set_secret(ONE_TIME_CODE, "911842").unwrap();
+        assert!(!hides("730164") && hides("911842"));
+    }
+
+    #[test]
     fn jwt_and_store() {
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
             br#"{"exp":4102444800,"https://api.openai.com/auth":{"chatgpt_account_id":"acct"}}"#,
@@ -3227,7 +3553,7 @@ mod tests {
             .unwrap();
         let again = AuthStore::load(dir.path().join("auth.json")).unwrap();
         assert!(matches!(again.get("x"), Some(Credential::ApiKey { .. })));
-        assert_eq!(again.secrets(), vec!["sk-test-1234567890".to_string()]);
+        assert_eq!(again.secrets()[..], ["sk-test-1234567890".to_string()]);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

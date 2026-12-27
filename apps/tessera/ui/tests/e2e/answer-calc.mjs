@@ -133,6 +133,43 @@ async function fieldChecks(p, root, id, touch) {
   await p.eval(`(() => { const i = document.querySelector('${root} .calc-field input'); i.value = '12.5'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 }
 
+/** A finger that scrolls past a slider leaves it as it was. One that pulls it sideways, or only presses, sets it, as a mouse does. */
+async function fingerChecks(p, c, size) {
+  const root = `${md} .answer-calc`, para = 'The barrel stands behind the shed and takes what runs off its roof. ';
+  const text = [...Array(8).fill(para.repeat(3)), fence(loan), ...Array(8).fill(para.repeat(3))].join('\n\n');
+  const session = await c.rpc('mock_session', { title: 'Past a slider', entries: [{ kind: 'user', text: 'What does it cost?' }, { kind: 'assistant', text }] });
+  await p.eval(`__mod('lib/workspace.ts').then(m => m.openSession('${session.result.id}', { pane: m.workspace.focused() }))`);
+  await p.waitFor(`document.querySelector('${md}')?.textContent.includes('${para.trim()}') && document.querySelector('${root} .calc-slider input')`, 15000);
+  await sleep(500);
+  const field = `document.querySelector('${root} .calc-slider input')`;
+  const now = () => p.eval(`(() => ({ value: ${field}.value, says: document.querySelector('${root} .calc-current').textContent, result: document.querySelector('${root} .answer-value').textContent, top: Math.round(document.querySelector('.pane.focused .transcript').scrollTop) }))()`);
+  /** The finger comes down at this share of the slider, goes so far in small steps, and lifts. What was there before, on the way and after. */
+  const finger = async (share, dx, dy) => {
+    // (A chat that is followed goes back to its end: the wheel comes first.)
+    await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 150, y: 400, deltaX: 0, deltaY: -60 });
+    await sleep(250);
+    const at = await p.eval(`(async () => { ${field}.scrollIntoView({ block: 'center' }); await new Promise(r => setTimeout(r, 300)); const r = ${field}.getBoundingClientRect(); return { x: r.left + r.width * ${share}, y: r.top + r.height / 2 }; })()`);
+    if (!await p.eval(`document.elementFromPoint(${at.x}, ${at.y}) === ${field}`)) throw new Error(`the slider isn't at ${at.x}, ${at.y}`);
+    const before = await now(), touch = (type, touchPoints) => p.send('Input.dispatchTouchEvent', { type, touchPoints });
+    await touch('touchStart', [at]);
+    await sleep(60);
+    const down = await now();
+    for (let i = 1; i <= 12 && (dx || dy); i++) { await touch('touchMove', [{ x: at.x + dx * i / 12, y: at.y + dy * i / 12 }]); await sleep(20); }
+    await touch('touchEnd', []);
+    await sleep(400);
+    return { before, down, after: await now() };
+  };
+  const same = (a, b) => a.value === b.value && a.says === b.says && a.result === b.result;
+  for (const [way, dy, share] of [['up', -160, .8], ['down', 160, .3]]) {
+    const s = await finger(share, 0, dy);
+    check(same(s.down, s.before) && same(s.after, s.before) && Math.abs(s.after.top - s.before.top) > 60, `${size} a finger that comes down on a slider and goes ${way} scrolls the chat, and nothing of the calculation changes`, s);
+  }
+  const pulled = await finger(.5, 60, 4);
+  check(pulled.after.value > 400000 && !same(pulled.after, pulled.before) && Math.abs(pulled.after.top - pulled.before.top) < 2, `${size} pulled sideways it follows the finger`, pulled);
+  const pressed = await finger(.2, 0, 0);
+  check(pressed.after.value < 250000 && pressed.after.says !== pulled.after.says && pressed.after.result !== pulled.after.result, `${size} a press sets it to that place`, pressed);
+}
+
 async function extraChecks(p) {
   const bad = [
     ...invalid, null, [], { ...basic, title: 42 }, { ...basic, inputs: [...basic.inputs, ...basic.inputs] },
@@ -244,6 +281,7 @@ run(async () => {
       }
     }
     if (!touch) await extraChecks(p);
+    else await fingerChecks(p, c, size);
     check(!p.errors.length, `${size} no browser errors`, p.errors);
     c.close();
     await p.close();

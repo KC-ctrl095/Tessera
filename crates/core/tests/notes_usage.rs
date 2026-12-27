@@ -617,6 +617,7 @@ async fn every_model_request_is_counted_by_model_kind_and_day() {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         },
     )
     .await;
@@ -652,6 +653,7 @@ async fn every_model_request_is_counted_by_model_kind_and_day() {
             from: Some(1),
             to: Some(2),
             utc_offsets: Vec::new(),
+            days_from: None,
         },
     )
     .await;
@@ -671,6 +673,7 @@ async fn every_model_request_is_counted_by_model_kind_and_day() {
             from: None,
             to: None,
             utc_offsets: Vec::new(),
+            days_from: None,
         },
     )
     .await;
@@ -686,6 +689,7 @@ async fn every_model_request_is_counted_by_model_kind_and_day() {
                 since: 0,
                 minutes: 0,
             }],
+            days_from: None,
         },
     )
     .await;
@@ -693,6 +697,26 @@ async fn every_model_request_is_counted_by_model_kind_and_day() {
     assert!(hours.iter().all(|x| x.day.len() == 13), "{hours:?}");
     assert_eq!(hours.iter().map(|x| x.totals.requests).sum::<u64>(), 4);
     assert_eq!(hours[0].models[0].model, "m");
+    // A device fetches a long history in parts: every report says when it
+    // began, and days the device has already are left out, not their numbers.
+    let first = after.first.expect("something was used");
+    assert!((after.from..=after.to).contains(&first), "{after:?}");
+    assert_eq!(none.first, Some(first));
+    for (days_from, days) in [(after.by_day[0].day.as_str(), 1), ("9999-12-31", 0)] {
+        let part: UsageReport = call(
+            &h,
+            Request::GetUsage {
+                from: None,
+                to: None,
+                utc_offsets: Vec::new(),
+                days_from: Some(days_from.into()),
+            },
+        )
+        .await;
+        assert_eq!(part.by_day.len(), days, "{part:?}");
+        assert_eq!(part.total.requests, 4);
+        assert_eq!(part.by_model[0].totals.requests, 4);
+    }
     // Days are the asking device's: 26 hours apart (UTC+14 and UTC−12), the same
     // requests fall on two different days.
     let day_at = |minutes: i32| {
@@ -704,6 +728,7 @@ async fn every_model_request_is_counted_by_model_kind_and_day() {
                     from: None,
                     to: None,
                     utc_offsets: vec![UtcOffset { since: 0, minutes }],
+                    days_from: None,
                 },
             )
             .await;
@@ -738,6 +763,7 @@ async fn every_model_request_is_counted_by_model_kind_and_day() {
                     from: None,
                     to: None,
                     utc_offsets: bad,
+                    days_from: None,
                 },
                 None,
             )

@@ -36,6 +36,7 @@ pub mod browser_windows;
 mod capture;
 pub mod desktop;
 pub mod exec;
+mod line;
 pub mod log;
 mod runner;
 pub mod screen;
@@ -55,6 +56,7 @@ use tessera_proto::{
 use crate::config::Paths;
 use crate::tools::Protected;
 
+pub use line::MESSAGES;
 pub use runner::{Exit, Link, LinkEvent, Node};
 
 /// Most folder rules a machine can have (each is a mount for commands).
@@ -219,6 +221,12 @@ fn record_name(paths: &Paths) -> String {
     format!("{h:016x}")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread read the Stop.
+    static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl StopLatch {
     const UNREADABLE: Self = Self {
         stopped: true,
@@ -250,6 +258,8 @@ impl StopLatch {
     /// is a Stop it hasn't got). Any of them that can't be read stops
     /// everything (a Stop is never lost to a damaged file).
     pub fn load_local(paths: &Paths) -> Self {
+        #[cfg(test)]
+        LOOKS.with(|n| n.set(n.get() + 1));
         let mut l = match std::fs::read_to_string(stop_file(paths)) {
             Ok(text) => match serde_json::from_str(&text) {
                 Ok(l) => l,

@@ -211,13 +211,13 @@ mod tests {
             .unwrap();
         let hidden = engine
             .0
-            .snapshot_with_page(&id, 0, Some((None, 1)))
+            .snapshot_with_page(&id, 0, Some((None, 1)), false)
             .unwrap();
         assert!(hidden.entries.is_empty());
         assert_eq!(hidden.history_before, Some(306));
         let older = engine
             .0
-            .snapshot_with_page(&id, 0, Some((hidden.history_before, 1)))
+            .snapshot_with_page(&id, 0, Some((hidden.history_before, 1)), false)
             .unwrap();
         assert_eq!(older.entries[0].seq, 305);
         let mut legacy = serde_json::to_value(full).unwrap();
@@ -228,6 +228,35 @@ mod tests {
                 .history_before
                 .is_none()
         );
+    }
+    /// What was said while the page was being read is in it, and the turn that
+    /// says it didn't have to wait.
+    #[tokio::test]
+    async fn a_page_is_read_before_the_chat_is_held() {
+        let (engine, _dir, rt) = test_support::engine().await;
+        let id = rt.st.lock().info.id.clone();
+        let say = |text: &str| EntryBody::User {
+            content: vec![ContentPart::text(text)],
+            author: None,
+        };
+        let me = &engine.0;
+        me.append(&rt, say("first")).unwrap();
+        std::thread::scope(|threads| {
+            let reads = me.store.hold_reads();
+            let page = threads.spawn(|| me.snapshot_with_page(&id, 0, Some((None, 120)), true));
+            for _ in 0..50 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                assert!(rt.st.try_lock().is_some(), "the chat waits for the page");
+            }
+            // (The page is read, and stops at the chat.)
+            let at_work = rt.st.lock();
+            drop(reads);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            me.store.append(&id, say("second")).unwrap();
+            drop(at_work);
+            let page = page.join().unwrap().unwrap();
+            assert_eq!(page.entries.len(), 2);
+        });
     }
     /// The terminal and an app that comes back ask for everything at once:
     /// what is over the limit is left out without a look at its pictures.

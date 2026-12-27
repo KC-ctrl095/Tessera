@@ -304,15 +304,15 @@ export function SearchView(props: Omit<Parameters<typeof BotsView>[0], "head" | 
     open();
     props.closeDrawer();
   };
-  const openHit = (sessionId: string, seq?: number) => {
+  const openHit = (sessionId: string, seq?: number, find?: string) => {
     const pane = openSession(sessionId, props.placement());
-    if (pane && seq) setJumpTarget({ paneId: pane, sessionId, seq });
+    if (pane && seq) setJumpTarget({ paneId: pane, sessionId, seq, find });
   };
   const Messages = (p: { label: string; items: SearchHit[] }) => (
     <Group id="messages" label={p.label} items={p.items}>
       {(list) => (
         <ul class="hits">
-          <For each={list()}>{(h) => <Hit title={hitTitle(h)} when={hitWhen(h)} text={h.snippet} said open={go(() => openHit(h.session_id, h.seq))} />}</For>
+          <For each={list()}>{(h) => <Hit title={hitTitle(h)} when={hitWhen(h)} text={h.snippet} said open={go(() => openHit(h.session_id, h.seq, h.output ? props.query : undefined))} />}</For>
         </ul>
       )}
     </Group>

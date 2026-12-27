@@ -666,6 +666,9 @@ async fn speech_errors_do_not_expose_echoed_service_and_openai_keys_text_or_user
     }
     let logs = Arc::new(Mutex::new(Vec::new()));
     let captured = logs.clone();
+    // (With one listener alone, `tracing` asks only the thread that comes to a
+    // line first whether anybody wants it. That may be another test's.)
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     // This test's current-thread runtime keeps the scoped subscriber active for
     // both the request and spawned work without affecting concurrent tests.
     let dispatch = tracing::Dispatch::new(

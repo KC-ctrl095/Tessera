@@ -58,13 +58,14 @@ const RETRY_AFTER: Duration = Duration::from_secs(300);
 const WARM_MAX: usize = 2 * 1024 * 1024;
 
 /// What a tool knows about the session asking.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SessionEnv {
     pub session: String,
     pub cwd: PathBuf,
     /// The session's user-turn counter (caps late reports per turn).
     pub turn: u32,
-    pub sandbox: Option<(crate::sandbox::Spec, bool)>,
+    /// What a server is started in, looked up when one is.
+    pub sandbox: Arc<dyn Fn() -> Option<(crate::sandbox::Spec, bool)> + Send + Sync>,
     /// Whether this call may start a server that isn't running.
     pub may_start: bool,
 }
@@ -168,12 +169,14 @@ impl LspManager {
         self.defs
             .iter()
             .filter(|d| {
-                !langs.contains(&d.language)
-                    && d.matches_project(cwd)
-                    && d.binary_for(cwd).is_some()
-                    && langs.insert(d.language.clone())
+                !langs.contains(&d.language) && d.is_for(cwd) && langs.insert(d.language.clone())
             })
             .collect()
+    }
+
+    /// Whether [`detect`](Self::detect) finds any. Every step of a chat asks.
+    pub fn any(&self, cwd: &Path) -> bool {
+        self.defs.iter().any(|d| d.is_for(cwd))
     }
 
     /// The server for `path` and its project root. A file outside the
@@ -318,7 +321,7 @@ impl LspManager {
             .binary_for(root)
             .ok_or_else(|| format!("{} is not installed", def.name))?;
         def.command[0] = bin.display().to_string();
-        let transport = (self.spawner)(&def, root, env.sandbox.as_ref())?;
+        let transport = (self.spawner)(&def, root, (env.sandbox)().as_ref())?;
         let client = LspClient::start(
             &def.name,
             root,

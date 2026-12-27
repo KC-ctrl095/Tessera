@@ -219,7 +219,7 @@ impl Inner {
         let spec = ToolSpec {
             name: name.into(),
             description: String::new(),
-            parameters: tool.schema(),
+            parameters: tool.schema().into(),
         };
         let mut parts = [AssistantPart::ToolCall {
             id: String::new(),
@@ -366,8 +366,7 @@ impl Inner {
         for rt in self.live_sessions() {
             let mut st = rt.st.lock();
             if st.internal.system_prompt.is_some() && !self.runs_claude_code(&st) {
-                st.internal.system_prompt = None;
-                st.internal.bot_prompts.clear();
+                st.prompt_due();
             }
         }
     }

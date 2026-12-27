@@ -283,6 +283,36 @@ run(async () => {
     });
   }
 
+  for (const [name, w, h, touch, theme] of [SIZES[1], SIZES[4]]) {
+    const tag = `${name} ${theme}`;
+    await part(`${tag}: opened on a slow line, without an AI`, async () => {
+      await empty();
+      const p = await stranger(w, h, touch, theme);
+      await fill(p, '.code-input', '12345678');
+      await p.waitFor(q('.setup-wizard'), 15000);
+      // Closed before one was connected, and opened again where each answer takes its time.
+      await p.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH });
+      await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const said = (window.__said = []); (function look() { const e = [...document.querySelectorAll('.hero .suggestion, .hero-next')].find((x) => x.checkVisibility({ visibilityProperty: true })), now = e && (e.matches('.suggestion') ? 'ideas' : e.innerText.replace(/\\s+/g, ' ').trim()); if (now && said.at(-1) !== now) said.push(now); requestAnimationFrame(look); })(); })()` });
+      const opened = async (until) => {
+        await mock('/__mock/slow?back=1500');
+        await p.eval('window.__before = true');
+        await p.reload(500);
+        await p.waitFor(`!window.__before && ${until}`, 40000);
+        await sleep(3000);
+        await mock('/__mock/slow');
+        return p.eval('[window.__screens.join(" > "), window.__said.join(" > ")]');
+      };
+      const [shows] = await opened(q('.setup-wizard'));
+      check(/connecting > Connect an AI$/.test(shows), `${tag}: it goes on connecting until the screen that connects one is there, and no chat stands there before it`, shows);
+      await press(p, touch, '.setup-later');
+      await p.waitFor(`!${q('.setup-wizard')}`, 8000);
+      const [then, said] = await opened(q('.hero-next.alone button'));
+      check(/connecting > chat$/.test(then) && said === 'Nothing can answer here yet. Connect an AI', `${tag}: put off, the chat says from the first moment that nothing can answer`, [then, said]);
+      check(!p.errors.length, `${tag}: no page errors`, p.errors);
+      await p.close();
+    });
+  }
+
   for (const [name, w, h, touch, theme] of [SIZES[0], SIZES[4]]) {
     const tag = `${name} ${theme}`;
     await part(`${tag}: not now, sending without an AI, an API key`, async () => {

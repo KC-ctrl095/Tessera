@@ -12,9 +12,9 @@ import type { LearnedItem } from "../../proto/LearnedItem";
 import type { SharedFile as SharedFileInfo } from "../../proto/SharedFile";
 import { fileMeta } from "../../lib/files";
 import { NEEDS_GUARD, ToolDurationIndex, makesTask } from "../../lib/tools";
-import { CUT_OFF, TranscriptDeriver, LiveRows, continuesThinking, drawSteps, foldAt, visibleProse, isSaid, itemSeq, openLogins, progressReport, quietCheckOpen, startsTurn, thinkingRun, turnText, type FoldItem, type FoldRow, type LiveParts, type LiveRow, type Row } from "../../lib/transcript";
+import { CUT_OFF, WOKE, TranscriptDeriver, LiveRows, RowBoxes, continuesThinking, drawSteps, foldAt, visibleProse, isSaid, itemSeq, openLogins, progressReport, quietCheckOpen, startsTurn, thinkingRun, turnText, type FoldItem, type FoldRow, type LiveParts, type LiveRow, type Row } from "../../lib/transcript";
 import { possibleCheckAck } from "../../lib/completion";
-import { chatReading, jumpTarget } from "../../lib/ui";
+import { chatReading, jumpTarget, offlineLate, toastError } from "../../lib/ui";
 import { prefs } from "../../lib/prefs";
 import { replyId, returnLabel } from "../../lib/viewState";
 import { sameActivity, turnAnnouncement, turnEnding, type TurnState } from "../../lib/activity";
@@ -47,6 +47,8 @@ export const unreadPart = onDemand(() => import("./Unread"));
 const approvalPart = onDemand(() => import("./Approval"), "Approval");
 const loginPart = onDemand(() => import("./SecretEntry"));
 const secretPart = onDemand(() => import("./SecretNotice"));
+/** Earlier messages, jumps, and what holds a reader's place. */
+const historyPart = onDemand(() => import("./TranscriptHistory"), "TranscriptHistory");
 
 const ChatFind = lazy(() => import("./ChatFind"));
 
@@ -382,6 +384,11 @@ export function Transcript(props: {
     if (later.length) queueMicrotask(() => setStep((n) => n + 1));
     return drawn;
   });
+  // What was read further back stands in boxes (lib/transcript.ts RowBoxes): the browser skips a whole one out of view.
+  const inBoxes = new RowBoxes();
+  const split = createMemo(() => inBoxes.split(rows()));
+  /** From this row on those outside the boxes never skip rendering. */
+  const tail = createMemo(() => split().rest.length - TAIL);
   const activity = createMemo(() => liveFolded() ? stepNames.get()?.activityOf(s().info.id) ?? undefined : undefined, undefined, { equals: sameActivity });
   createEffect(() => {
     if (!liveFolded()) return;
@@ -426,7 +433,7 @@ export function Transcript(props: {
     const all = items();
     for (let i = all.length - 1; i >= 0 && itemSeq(all[i]) > since; i--) {
       const it = all[i];
-      if (it.k === "authored" || (it.k === "turn" && turnText(entries(), it.first, it.entry.seq))) n++;
+      if ((it.k === "authored" && it.author !== WOKE) || (it.k === "turn" && turnText(entries(), it.first, it.entry.seq))) n++;
     }
     return n;
   });
@@ -458,10 +465,17 @@ export function Transcript(props: {
     }
     return { id: replyId(key, first), after, rows: n };
   }, undefined, { equals: (a, b) => a === b || (!!a && !!b && a.id === b.id && a.after === b.after && a.rows === b.rows) });
-  let historyPart: Promise<typeof import("./TranscriptHistory")> | undefined;
-  const readerHistory = () => historyPart ??= import("./TranscriptHistory");
+  // (It may fail to load: without a network, or after the server was updated. The next time asks anew.)
+  const readerHistory = async (failed?: string) => {
+    const part = await (untrack(historyPart.error) ? historyPart.retry() : historyPart.load());
+    if (!part && failed) toastError(historyPart.error()?.message, failed);
+    return part;
+  };
+  // The turn that is on the page, by what was asked. As its row is drawn, not before: an update is drawn in steps, and
+  // between them a message of mine stands in neither of its places.
+  const story = createMemo<string>((was) => rows().findLast(isAsk)?.key ?? (ask() < 0 ? "" : was), "");
   const follow = transcriptScroll({
-    session: s, items, limit: () => page().length, setLimit, reveal, running, live, story: lastAsk, reply,
+    session: s, items, limit: () => page().length, setLimit, reveal, running, live, story, reply,
     working: () => running() && (!!s().streaming || entries().findLast(e => e.kind === "assistant")?.stop !== "stop"),
     visible: () => pane.visible(), asks: () => !!card(),
     shorter: (key, n) => !!list()?.shorter(key, n),
@@ -546,7 +560,7 @@ export function Transcript(props: {
 
   // Sidebar search, recall cards and the palette can point outside the newest page.
   createEffect(on(() => [jumpTarget(), s().loaded] as const, ([j, loaded]) => {
-    if (j && loaded && j.paneId === props.paneId && j.sessionId === s().info.id) follow.jumpTo(j);
+    if (j && loaded && j.paneId === props.paneId && j.sessionId === s().info.id) j.find ? setFinding(finding() + 1) : follow.jumpTo(j);
   }));
 
   // Your own rewind: once the rewound rows are gone, follow the (new) end again,
@@ -579,6 +593,8 @@ export function Transcript(props: {
     items();
     return Object.values(s().running).filter((r) => !cache.has(r.call_id) && !streamParts().some((p) => p.type === "tool_call" && p.id === r.call_id));
   });
+  const row = (it: Row, settled: () => boolean) =>
+    <ItemView item={it} session={s()} paneId={props.paneId} lastTurn={lastTurnKey() === it.key} settled={settled()} enter={entering(it)} goes={goes()} folds={folds} />;
   return (
     <DurationContext.Provider value={durationOf}>
       <VisualPlacement.Provider value={visuals}>
@@ -594,15 +610,12 @@ export function Transcript(props: {
             <Show when={hidden() > 0 || s().hasOlderHistory || s().loadingOlderHistory}>
               <div class="load-more" aria-busy={s().loadingOlderHistory}>
                 <button type="button" class="link-btn" disabled={s().loadingOlderHistory} onClick={follow.showEarlier}>
-                  {s().loadingOlderHistory ? "Loading earlier messages…" : hidden() ? `Show earlier · ${hidden()} more` : "Show earlier"}
+                  {s().loadingOlderHistory ? offlineLate() ? "Waiting for the network" : "Loading earlier messages…" : hidden() ? `Show earlier · ${hidden()} more` : "Show earlier"}
                 </button>
               </div>
             </Show>
-            <For each={rows()}>
-              {(it, i) => (
-                <ItemView item={it} session={s()} paneId={props.paneId} lastTurn={lastTurnKey() === it.key} settled={i() < rows().length - TAIL} enter={entering(it)} goes={goes()} folds={folds} />
-              )}
-            </For>
+            <For each={split().boxes}>{(box) => <ItemPage><For each={split().rows.get(box)}>{(it) => row(it, () => true)}</For></ItemPage>}</For>
+            <For each={split().rest}>{(it, i) => row(it, () => i() < tail())}</For>
             <Show when={footed()}><div class="item item-foot" aria-hidden="true"><div class="turn-foot"><i class="icon-btn sm" /></div></div></Show>
             <Show when={waiting().length}>
               <Show when={unreadPart.get()} fallback={<For each={waiting()}>{(q) => <div class="item item-user"><UserMessage content={[{ type: "text", text: q.text }]} mark={folds.mark} /></div>}</For>}>
@@ -674,6 +687,32 @@ function afterLayout(measure: () => () => void) {
     for (const write of writes) write();
   }));
 }
+/** To the hundredth: whole numbers add up over a page of rows, and the words on the screen take up the difference. */
+const heightOf = (el: HTMLElement) => parseFloat(getComputedStyle(el).height) || 0;
+let leaving: IntersectionObserver | undefined;
+/** Skipped once it is out of sight. Switched on the screen it is laid out anew under the reader's eyes: a chat just opened moved. */
+function skipOnceGone(el: HTMLElement) {
+  leaving ??= new IntersectionObserver((all) => {
+    for (const { target, isIntersecting } of all) if (!isIntersecting) { leaving!.unobserve(target); target.classList.add("settled"); }
+  });
+  leaving.observe(el);
+}
+/** A page of earlier messages. It has its height before it is skipped for the first time, as its rows have theirs. */
+function ItemPage(props: { children: JSX.Element }) {
+  let el!: HTMLDivElement;
+  onMount(() => afterLayout(() => {
+    // Nobody sees its rows settle in out of view, and in a page that is skipped they would never be done with it: the browser
+    // looks after such a motion in every frame.
+    const box = el.getBoundingClientRect(), view = el.closest(".transcript")?.getBoundingClientRect();
+    if (view && (box.bottom < view.top || box.top > view.bottom)) for (const row of el.children) row.classList.remove("enter");
+    const height = heightOf(el);
+    return () => {
+      el.style.containIntrinsicSize = `auto ${height}px`;
+      skipOnceGone(el);
+    };
+  }));
+  return <div ref={el} class="item-page">{props.children}</div>;
+}
 /**
  * Finished items away from the live tail may skip rendering while off screen
  * (content-visibility), which keeps paint cheap in long chats. Seed the
@@ -697,13 +736,19 @@ function ItemView(props: { item: Row; session: SessionState; paneId: string; las
     const n = el();
     // `auto` remembers sizes only once containment is active, not the layout
     // before adding it. Seed the fallback so offscreen prepends never use 80px.
-    const height = n?.offsetHeight;
+    const height = n && heightOf(n);
     return () => {
       if (n) n.style.containIntrinsicSize = `auto ${height}px`;
       setLaidOut(true);
     };
   }));
-  createEffect(() => el()?.classList.toggle("settled", props.settled && laidOut()));
+  createEffect(() => {
+    const n = el();
+    if (!n) return;
+    if (props.settled && laidOut()) return void (n.classList.contains("settled") || skipOnceGone(n));
+    leaving?.unobserve(n);
+    n.classList.remove("settled");
+  });
   const it = props.item;
   // Being rewound: fade out before the store drops it.
   const seq = () => (it.k === "foldrow" ? it.fold().from : it.k === "work" ? it.seq : it.k !== "live" ? itemSeq(it) : it.item() ? itemSeq(it.item()!) : Infinity);
@@ -759,8 +804,8 @@ function ItemBody(props: { item: Row; session: SessionState; paneId: string; las
       );
     case "authored":
       return (
-        <div class="item item-authored">
-          <AuthoredMessage entry={it.entry} author={it.author} />
+        <div class="item" classList={{ "item-authored": it.author !== WOKE }}>
+          <AuthoredMessage entry={it.entry} author={it.author} session={props.session} />
         </div>
       );
     case "report":
@@ -808,7 +853,7 @@ function ItemBody(props: { item: Row; session: SessionState; paneId: string; las
     case "thinking":
       return (
         <div class="item" classList={workRow(props.folds.told(it.key))}>
-          <Thought text={it.text} ms={props.session.thinkMs[it.entry.seq]} brief={!!props.folds.told(it.key)} />
+          <Thought of={props.session} name={it.key} text={it.text} ms={props.session.thinkMs[it.entry.seq]} brief={!!props.folds.told(it.key)} />
         </div>
       );
     case "tool":
@@ -954,7 +999,7 @@ function LiveRowView(props: { row: LiveRow; session: SessionState; folds: Folds 
       return (
         <Show when={lead() && shown()}>
           <div class="item" classList={workRow(done() ? props.folds.told(done()!.key) : "step")}>
-            <Thought brief={!done() || !!props.folds.told(done()!.key)} text={shown()} live={thinking()} startedAt={done() ? undefined : st()?.thinkStart} ms={ms()} />
+            <Thought of={s()} name={done()?.key} brief={!done() || !!props.folds.told(done()!.key)} text={shown()} live={thinking()} startedAt={done() ? undefined : st()?.thinkStart} ms={ms()} />
           </div>
         </Show>
       );

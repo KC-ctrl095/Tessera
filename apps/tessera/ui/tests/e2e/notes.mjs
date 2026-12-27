@@ -721,6 +721,16 @@ run(async () => {
   await p.clickText(`${d.sel} .np-actions button`, "Restore this version");
   await saved(d.id, (n) => n.version > before);
   check(!(await p.eval(`!!document.querySelector('${d.sel} .note-panel')`)) && (await doc(d)) === (await server(d.id)).content, "Restore brings it back as the newest version");
+  // Left open, the list of versions gets what is changed elsewhere.
+  await menu(d, "Version history");
+  await until(() => p.eval(`!!document.querySelector('${d.sel} button.nh-row')`));
+  const versions = () => p.eval(`document.querySelectorAll('${d.sel} button.nh-row').length`), had = await versions();
+  await probe.rpc("mock_agent_edit", { id: d.id, append: "Agent: order the cake." });
+  await until(async () => (await versions()) > had, 4000);
+  check((await versions()) === had + 1, "an open Version history gets the version that came from elsewhere", [had, await versions()]);
+  await p.click(`${d.sel} .np-bar button`);
+  await until(async () => (await bar(d)) !== null);
+  await p.click(`${d.sel} .note-bar [aria-label="Dismiss"]`);
   // Opened later: the changes are offered once.
   await probe.rpc("mock_agent_edit", { id: d.id, append: "Agent: invite the press." });
   await ws(p, `m.closePane('${d.pane}')`);
@@ -906,6 +916,14 @@ run(async () => {
   check(/!\[Picture\]\(assets\/[0-9a-f]{16}\.png\)/.test((await server(pn.id)).content), "the photo goes into the note where the caret was (a camera's file name isn't used as its description)", (await server(pn.id)).content.match(/!\[[^\]]*\]\([^)]*\)/)?.[0]);
   await sleep(600);
   await phone.shot(`${SHOTS}/notes-phone-picture.png`);
+  // The next tap puts the caret where it goes, also just where it was before the photo.
+  s = await phone.eval(`(() => { const l = [...document.querySelectorAll('${T.sel} .cm-line')].find((e) => e.textContent.endsWith('call the hotel')); l.scrollIntoView({ block: 'center' }); const r = document.createRange(); r.selectNodeContents(l); const b = r.getBoundingClientRect(); return { x: b.right + 30, y: b.y + b.height / 2 }; })()`);
+  await phone.tap(s.x, s.y);
+  await sleep(300);
+  await phone.type(" at six");
+  check((await doc(T, phone)).includes("\n- [ ] call the hotel at six\n"), "after a photo a tap behind the line above it writes there", (await doc(T, phone)).slice(-90));
+  await phone.eval(`document.activeElement.blur()`);
+  await sleep(300);
   s = await spotOf(T, "charger", 0.5, phone);
   // A finger that rests first is selecting text: no page turn.
   await away(330, s.y, { hold: 520 });

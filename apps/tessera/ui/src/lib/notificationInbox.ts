@@ -1,6 +1,6 @@
 // The notification center: everything that notified the user (agents' messages, scheduled runs,
 // approvals that waited, helpers' reports, chats that finished, machines), kept by the server.
-// Loaded after the app starts (its state for the bell is in inboxState.ts, on the first screen).
+// (Its state for the bell is in inboxState.ts.)
 import { createEffect, createRoot } from "solid-js";
 import type { NotificationPolicy } from "../proto/NotificationPolicy";
 import type { UserNotification } from "../proto/UserNotification";
@@ -96,7 +96,7 @@ export function watchInbox() {
     mark("inbox-news", () => inboxUnread() > 0);
     mark("others-wait", () => allNeeds().some((i) => !(workspace.mode() === "mobile" ? onScreen : paneShowing)(i.id) && chatState(i.id)?.kind === "needs"));
   });
-  onBootstrapped(() => void refreshInbox());
+  onBootstrapped((again) => again || void refreshInbox()); // (After lost events it is asked for below.)
   onSessionRemoved((id) => setInboxItems((list) => list.filter((n) => n.session_id !== id)));
   backend.onStatus((s) => {
     if (s.state === "connected" && !isTauri) {

@@ -3,8 +3,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { APP, SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from './cdp.mjs';
+import { APP, SHOTS, check, device, finish, mock, openLive, run, signIn, sleep, unfold, wsClient } from './cdp.mjs';
 
+/** Attaches a small picture. */
+const ATTACH=`const dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWGsAAAAASUVORK5CYII='),c=>c.charCodeAt(0))],'preparing.png',{type:'image/png'}));const input=document.querySelector('.composer input[type="file"][multiple]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));`;
 const manifest=JSON.parse(readFileSync(join(process.env.BUILT_DIST,'.vite/manifest.json')));
 const parts=JSON.parse(readFileSync(join(process.env.BUILT_DIST,'parts.json')));
 const until=async(fn,label)=>{for(let i=0;i<150;i++){const value=await fn();if(value)return value;await sleep(80);}throw Error(`Timed out: ${label}`);};
@@ -52,7 +54,7 @@ run(async()=>{
   const helper = manifest['src/lib/chunkRecovery.ts'].file;
   await p.send('Fetch.enable',{patterns:[{urlPattern:`*/${target}*`,requestStage:'Request'}, ...(kind === 'helper' ? [{urlPattern:`*/${helper}*`,requestStage:'Request'}] : [])]});
   await signIn(p,`Built ${kind}`);
-  await p.click('.srow-main[aria-label="Synthetic recall main"]');
+  await p.click('.srow-main[aria-label^="Synthetic recall main"]');
   await p.waitFor(`document.querySelector('.pane.focused .msg-assistant[data-seq="2"]')`);
   await p.click('.pane.focused .composer textarea');await p.type('Built draft kept');
   await p.eval(`window.__kept=document.querySelector('.pane.focused .composer textarea');window.__page=crypto.randomUUID();`);
@@ -69,12 +71,23 @@ run(async()=>{
    check(!p.errors.length, 'voice: no uncaught recovery errors',p.errors);
    await p.send('Fetch.disable');await p.close();peer.close();continue;
   }
-  if(kind==='stale')await fetch(new URL('/__test/update',APP));
-  await peer.rpc('mock_recall_lazy',{phase:'stream'});await until(()=>paused[0],`${kind} emitted asset request`);
+  // The card mounts, and asks for its part, in the opened turn once the call runs.
+  await peer.rpc('mock_recall_lazy',{phase:'stream'});await openLive(p);
+  if(kind==='stale'){
+   // Two more parts that are gone with the update: this page has had them before, what reads pictures and what a reader's place needs.
+   // (It has to: nearly every part needs the app's one file, so hardly any keeps its name over an update (build/chunks.mjs). While the
+   // app was many files a third did, and a page left open could still load those. Given up on purpose for a start of a few files.)
+   await p.eval(`{${ATTACH}}`);await p.waitFor(`document.querySelector('.composer .attachment')`);
+   await p.eval(`document.querySelector('.composer .attachment-x').click();`);await p.waitFor(`!document.querySelector('.composer .attachment')`);
+   await p.waitFor(`performance.getEntriesByType('resource').some(e=>e.name.endsWith(${JSON.stringify(manifest['src/components/chat/TranscriptHistory.ts'].file)})&&e.responseEnd)`);
+   await fetch(new URL('/__test/update',APP));
+  }
+  await peer.rpc('mock_recall_lazy',{phase:'call'});await openLive(p);
+  await until(()=>paused[0],`${kind} emitted asset request`);
   if(kind==='stale') await p.send('Fetch.continueRequest',{requestId:paused[0].requestId}); // B genuinely returns404 for A's deleted hash.
   else await p.send('Fetch.failRequest',{requestId:paused[0].requestId,errorReason:'Failed'});
   await p.waitFor(`document.querySelector('.part-error[role="alert"]')`);
-  await peer.rpc('mock_recall_lazy',{phase:'call'});await peer.rpc('mock_recall_lazy',{phase:'result'});
+  await peer.rpc('mock_recall_lazy',{phase:'result'});
   if(kind==='stale'){
    check(await p.eval(`document.querySelector('.part-error').textContent.includes('Tessera was updated.') && !document.querySelector('.part-retry') && document.querySelector('.part-reload').textContent==='Reload (drafts kept)'`),'stale emitted hash: honest update + drafts-kept Reload, no futile Retry');
    check((await fetch(paused[0].request.url)).status===404,'stale old emitted hash is actually absent on the updated deploy');
@@ -87,7 +100,7 @@ run(async()=>{
     check(await p.eval(`window.__page===${JSON.stringify(page)} && document.querySelector('.part-error').textContent.includes(${JSON.stringify(silent ? 'Workspace save failed' : 'synthetic workspace full')}) && window.__kept.value==='Built draft kept'`),`stale: ${silent ? 'silent' : 'throwing'} workspace identity write failure blocks reload`);
     await p.eval(`Storage.prototype.setItem=window.__setItem;Storage.prototype.getItem=window.__getItem;`);
    }
-   await p.eval(`window.__imageSrc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');Object.defineProperty(HTMLImageElement.prototype,'src',{...window.__imageSrc,set(value){if(value.startsWith('blob:'))window.__decode=()=>window.__imageSrc.set.call(this,value);else window.__imageSrc.set.call(this,value)}});{const dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWGsAAAAASUVORK5CYII='),c=>c.charCodeAt(0))],'preparing.png',{type:'image/png'}));const input=document.querySelector('.composer input[type="file"][multiple]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('.part-reload').click();}`);
+   await p.eval(`window.__imageSrc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');Object.defineProperty(HTMLImageElement.prototype,'src',{...window.__imageSrc,set(value){if(value.startsWith('blob:'))window.__decode=()=>window.__imageSrc.set.call(this,value);else window.__imageSrc.set.call(this,value)}});{${ATTACH}document.querySelector('.part-reload').click();}`);
    check(await p.eval(`window.__page===${JSON.stringify(page)} && !document.querySelector('.composer .attachment') && document.querySelector('.part-error').textContent.includes('Still preparing') && document.querySelector('.part-copy').disabled && document.querySelector('.part-save').disabled`),'stale: synchronously accepted image blocks Reload/backup during delayed decode');
    await p.eval(`Object.defineProperty(HTMLImageElement.prototype,'src',window.__imageSrc);window.__decode();`);await p.waitFor(`document.querySelector('.composer .attachment')`);
    await p.eval(`document.querySelector('.part-reload').click();`);
@@ -112,6 +125,7 @@ run(async()=>{
    await p.eval(`document.querySelector('.composer textarea').value='Last-keystroke draft kept';document.querySelector('.composer textarea').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.part-reload').click();`);
    await p.waitFor(`document.querySelector('.composer textarea')?.value==='Last-keystroke draft kept'`,15000);
    check(await p.eval(`!window.__page && !document.querySelector('.part-error')`),'stale deployment really reloads, loads new hash and restores the last unsaved keystroke');
+   await p.waitFor(`document.querySelector('.pane.focused .turn-fold-head')`,15000);await unfold(p); // Loaded again, a finished turn is one line.
    await p.waitFor(`document.querySelector('.recall-count')?.textContent==='2 matches'`,15000);
    check(await p.eval(`document.querySelector('.recall-count')?.textContent==='2 matches'`),'stale reload restores persisted server recall output with the new build');
   }else{

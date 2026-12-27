@@ -10,7 +10,9 @@ import { Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } 
 import { Portal } from "solid-js/web";
 import { saveBlob } from "../lib/files";
 import { fillsWindow } from "../lib/inert";
-import { closeViewer, openViewer, viewer } from "../lib/viewer";
+import { closeViewer, openViewer, viewer, type ViewImage } from "../lib/viewer";
+import { toldAt, want, type Told } from "../lib/toldPicture";
+import { take } from "../lib/mediaStore";
 import { fitSize, roomFor, screenOf, type Room } from "../lib/viewRoom";
 import { base64Blob, clamp, reducedMotion, touchUi } from "../lib/util";
 import { toastError } from "../lib/ui";
@@ -18,15 +20,26 @@ import { Icon, Spinner } from "./icons";
 import { useBackToClose } from "./primitives";
 import "../styles/viewer.css";
 
+/** The images of a chat: what was attached to its messages, a tool's output, pictures in the agent's replies. */
+const VIEWABLE = ".bubble-img > *, .tool-images :is(img, .coming), .msg-assistant img";
+const viewImageOf = (img: HTMLImageElement): ViewImage => ({ src: img.currentSrc || img.src, alt: img.alt || img.getAttribute("aria-label") || "Image", name: img.dataset.name, el: img });
+
+/** The images of the chat around `img`, in reading order, and where `img` is among them. */
+function chatImages(img: HTMLImageElement): [images: ViewImage[], index: number] {
+  const root = img.closest(".transcript") ?? img.parentElement;
+  const all = root ? Array.from(root.querySelectorAll<HTMLImageElement>(VIEWABLE)).filter((i) => (i.src || toldAt.has(i)) && !i.closest("[data-noview]")) : [img];
+  const index = all.indexOf(img);
+  return index < 0 ? [img.src ? [viewImageOf(img)] : [], 0] : [all.map(viewImageOf), index];
+}
+
 /** Go to another image of the open set. */
 function showImage(index: number) {
   const v = viewer();
   if (v && index >= 0 && index < v.images.length && index !== v.index) openViewer(v.images, index);
 }
 
-/** A file name for saving an image without one: its kind from the data URL ("image-2026-10-02-0412.jpg"). */
-function imageFileName(src: string): string {
-  const mime = /^data:([^;,]+)/.exec(src)?.[1] ?? "image/png";
+/** A file name for saving an image without one, by its kind ("image-2026-10-02-0412.jpg"). */
+function imageFileName(mime: string): string {
   const ext = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg" }[mime] ?? "png";
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, "0");
@@ -44,10 +57,32 @@ export default function Lightbox() {
   let root!: HTMLDivElement;
   let stage!: HTMLDivElement;
   let img: HTMLImageElement | undefined;
+  let pressed = viewer()?.images[0].el;
+  if (pressed?.matches(".bubble-img")) pressed = pressed.firstElementChild!;
+  // (A frame that was pressed can have given way to its picture while this was on its way.)
+  const at = pressed && !pressed.isConnected && toldAt.get(pressed)?.id;
+  if (at) pressed = [...document.querySelectorAll(VIEWABLE)].find((el) => toldAt.get(el)?.id === at);
+  if (pressed) {
+    const found = chatImages(pressed as HTMLImageElement);
+    if (found[0].length) openViewer(...found);
+    else closeViewer();
+  }
   const v = () => viewer();
-  const cur = createMemo(() => {
+  const image = createMemo(() => {
     const x = v();
     return x ? x.images[x.index] : undefined;
+  });
+  /** One that came apart from its message: held while it is looked at, and asked for first when it isn't here yet. */
+  const told = createMemo(() => { const el = image()?.el; return el && toldAt.get(el); });
+  const [came, setCame] = createSignal<{ at: Told; src: string }>();
+  createEffect(on(told, (at) => {
+    if (!at) return;
+    const stop = want(at, 2, (src) => setCame({ at, src }), () => setFailed(true));
+    onCleanup(() => { stop(); setCame(); });
+  }));
+  const cur = createMemo(() => {
+    const c = image(), at = told(), src = !at ? c?.src : came()?.at === at ? came()!.src : undefined;
+    return c && src ? { ...c, src } : undefined;
   });
   const count = () => v()?.images.length ?? 0;
   const index = () => v()?.index ?? 0;
@@ -117,7 +152,7 @@ export default function Lightbox() {
   // A new picture: fresh state.
   createEffect(
     on(
-      () => cur()?.src,
+      () => [image(), cur()?.src],
       () => {
         setLoaded(false);
         setFailed(false);
@@ -175,10 +210,11 @@ export default function Lightbox() {
     if (!c || saving()) return;
     setSaving(true);
     try {
-      const m = /^data:([^;,]+);base64,(.*)$/s.exec(c.src);
-      const mime = m?.[1] ?? "image/png";
-      const blob = m ? base64Blob(m[2], mime) : await (await fetch(c.src)).blob();
-      if (await saveBlob(c.name || imageFileName(c.src), blob.type || mime, blob)) setSaved(c.src);
+      const m = /^data:([^;,]+);base64,(.*)$/s.exec(c.src), at = told();
+      const mime = at?.mime ?? m?.[1] ?? "image/png";
+      const whole = at && (await take(at, { rank: 2, max: Infinity, check: () => {} }).blob);
+      const blob = whole ? new Blob([whole], { type: mime }) : m ? base64Blob(m[2], mime) : await (await fetch(c.src)).blob();
+      if (await saveBlob(c.name || imageFileName(mime), blob.type || mime, blob)) setSaved(c.src);
     } catch (e) {
       toastError(e, "Could not save the picture");
     } finally {
@@ -483,9 +519,9 @@ export default function Lightbox() {
       >
         <div class="lb-backdrop" style={{ opacity: backdrop() }} />
         <div ref={stage} class="lb-stage">
-          <Show when={cur()} keyed>
-            {(c) => (
-              <Show when={!failed()} fallback={<div class="lb-error">This picture couldn't be shown. You can still save it.</div>}>
+          <Show when={!failed()} fallback={<div class="lb-error">This picture couldn't be shown.{cur() && " You can still save it."}</div>}>
+            <Show when={cur()} keyed>
+              {(c) => (
                 <img
                   ref={(el) => (img = el)}
                   class="lb-img"
@@ -499,8 +535,8 @@ export default function Lightbox() {
                   onError={() => setFailed(true)}
                   onTransitionEnd={() => setAnim(false)}
                 />
-              </Show>
-            )}
+              )}
+            </Show>
           </Show>
           <Show when={!loaded() && !failed()}>
             <div class="lb-spin">
@@ -524,7 +560,7 @@ export default function Lightbox() {
               <Icon name="zoomIn" size={17} />
             </button>
           </Show>
-          <button type="button" class="lb-btn lb-save" aria-label={isSaved() ? "Saved. Save picture again" : "Save picture"} data-tip={isSaved() ? undefined : "Save"} data-saved={isSaved() ? "" : undefined} disabled={saving()} onClick={() => void save()}>
+          <button type="button" class="lb-btn lb-save" aria-label={isSaved() ? "Saved. Save picture again" : "Save picture"} data-tip={isSaved() ? undefined : "Save"} data-saved={isSaved() ? "" : undefined} disabled={saving() || !cur()} onClick={() => void save()}>
             <Icon name={isSaved() ? "check" : "download"} size={18} />
           </button>
           <button type="button" class="lb-btn lb-close" aria-label="Close" data-tip="Close" data-kbd="Esc" onClick={close}>

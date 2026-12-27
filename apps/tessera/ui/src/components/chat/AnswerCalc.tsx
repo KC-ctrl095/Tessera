@@ -175,7 +175,24 @@ function control(input: Input, set: (n: number) => void) {
     fill.style.width = `calc(8px + (100% - 16px) * ${ratio})`;
     set(n);
   };
-  field.oninput = update;
+  // The browser moves it to where a finger comes down, also one that only scrolls past. That counts once the finger pulls it sideways or
+  // lifts there; until then it stays as it was.
+  let held: { x: number; y: number; was: string; to: string } | undefined;
+  const take = () => {
+    if (!held) return;
+    field.value = held.to;
+    held = undefined;
+    update();
+  };
+  field.oninput = () => {
+    if (!held) return update();
+    held.to = field.value;
+    field.value = held.was;
+  };
+  field.onpointerdown = (e) => { held = e.pointerType === "mouse" ? undefined : { x: e.clientX, y: e.clientY, was: field.value, to: field.value }; };
+  field.onpointermove = (e) => { if (held && Math.abs(e.clientX - held.x) > Math.max(6, Math.abs(e.clientY - held.y))) take(); };
+  field.onpointerup = (e) => { if (held && Math.abs(e.clientY - held.y) < 10) take(); held = undefined; };
+  field.onpointercancel = () => { held = undefined; };
   update();
   return row;
 }

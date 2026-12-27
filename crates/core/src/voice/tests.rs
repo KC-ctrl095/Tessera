@@ -175,6 +175,50 @@ async fn downloads_are_used_only_when_size_and_fingerprint_match() {
     assert!(!dest.exists() && !suffixed(&dest, ".part").exists());
 }
 
+/// A download comes in packets of a few kilobytes. The disk is looked at,
+/// written to and waited for by the megabyte.
+#[tokio::test]
+async fn a_download_is_put_away_in_large_pieces() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use tokio::io::AsyncReadExt;
+    let body: Vec<u8> = (0..5_000_000u32).map(|n| (n % 251) as u8).collect();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pin = catalog::Download {
+        url: leak(format!("http://{}/model", listener.local_addr().unwrap())),
+        sha256: leak(sha(&body)),
+        size: body.len() as u64,
+    };
+    let sent = body.clone();
+    tokio::spawn(async move {
+        let (mut line, _) = listener.accept().await.unwrap();
+        let _ = line.read(&mut [0; 4096]).await;
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", sent.len());
+        line.write_all(head.as_bytes()).await.unwrap();
+        for packet in sent.chunks(8 * 1024) {
+            line.write_all(packet).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("model.bin");
+    let (looks, told) = (AtomicU64::new(0), AtomicU64::new(0));
+    fetch_checked(
+        &reqwest::Client::new(),
+        &pin,
+        &dest,
+        |n| told.store(n, Relaxed),
+        |_| {
+            looks.fetch_add(1, Relaxed);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    assert!(std::fs::read(&dest).unwrap() == body);
+    assert_eq!(told.load(Relaxed), pin.size);
+    assert!(looks.load(Relaxed) <= 13, "{} looks", looks.load(Relaxed));
+}
+
 #[tokio::test]
 async fn pinned_downloads_follow_the_hosts_redirects_to_the_file() {
     let body = b"pretend this is the speech engine".to_vec();

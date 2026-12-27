@@ -110,7 +110,7 @@ run(async () => {
     return l.listeners.filter((x) => x.type === "message").map(({ lineNumber, scriptId }) => ({ lineNumber, scriptId, url: scripts.get(scriptId) }));
   })();
   console.log("   window 'message' listeners in the app page:", listeners.length, listeners);
-  check(listeners.length <= 1 && listeners.every((l) => /\/src\/lib\/visualFrame\.ts(?:\?|$)/.test(l.url ?? "")), "the only window message listener, if present, belongs to the visual frame module", listeners);
+  check(listeners.length <= 1 && listeners.every((l) => /\/(?:src\/lib\/visualFrame\.ts|assets\/visualFrame-[\w-]+\.js)(?:\?|$)/.test(l.url ?? "")), "the only window message listener, if present, belongs to the visual frame module", listeners);
   offScripts();
   await p.send("Debugger.disable");
 

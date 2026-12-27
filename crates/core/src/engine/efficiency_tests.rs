@@ -61,6 +61,9 @@ async fn project_memory_and_profile_values_are_hidden_even_after_freezing_the_pr
     let me = &engine.0;
     let project = tempfile::tempdir().unwrap();
     std::fs::create_dir(project.path().join(".git")).unwrap();
+    let in_branch = "branch-fixture-value";
+    let head = format!("ref: refs/heads/{in_branch}\n");
+    std::fs::write(project.path().join(".git/HEAD"), head).unwrap();
     let in_file = "project-fixture-value";
     let in_memory = "memory-fixture-first\nsecond-line-of-value";
     let saved_later = "profile-fixture-value";
@@ -98,6 +101,42 @@ async fn project_memory_and_profile_values_are_hidden_even_after_freezing_the_pr
         .set_secret("UNRELATED_SAMPLE", "not-written-in-the-prompt")
         .unwrap();
     assert!(me.system_prompt(&mut st) == expected);
+    drop(st);
+
+    // An entry that came since is told in a note. Its value is saved while the
+    // request with it waits to go out, and before the next one is made.
+    let ask = |text: &str| {
+        let content = vec![ContentPart::text(text)];
+        let author = None;
+        me.append(&rt, EntryBody::User { content, author }).unwrap();
+        me.prepare_request(&rt).unwrap().request
+    };
+    let said = |r: &LlmRequest| format!("{:?}", r.messages);
+    me.invalidate_prompts();
+    let before = ask("Look at the widget");
+    let in_note = "note-fixture-value";
+    let more = format!("Profile sample: {saved_later}\n§\nNote sample: {in_note}");
+    let target = tessera_proto::MemoryTarget::User;
+    me.memory.set(target, &more).unwrap();
+    me.invalidate_profile_prompts();
+    let waits = ask("And its corners?");
+    assert!(waits.system == before.system && said(&waits).contains(in_note));
+    me.auth.set_secret("NOTE_SAMPLE", in_note).unwrap();
+    let next = ask("Go on");
+    for sent in [&*me.providers.redact_request(&waits), &next] {
+        assert!(sent.system == before.system);
+        assert!(said(sent).contains("Note sample: [REDACTED]"));
+        assert!(!said(sent).contains(in_note));
+    }
+    // The prompt a chat keeps is gone over like a new one, its branch too.
+    assert!(next.system.contains(in_branch));
+    let key = in_branch.into();
+    let key = crate::auth::Credential::ApiKey { key };
+    me.auth.set("another", key).unwrap();
+    me.invalidate_prompts();
+    let last = ask("And now?");
+    assert!(last.system.contains(", branch [REDACTED]\n"));
+    assert!(!format!("{}{}", last.system, said(&last)).contains(in_branch));
 }
 
 #[tokio::test]
@@ -130,7 +169,7 @@ async fn environment_updates_are_append_only_and_survive_reload() {
         format!("{:?}", &next.messages[..first.messages.len()])
     );
     assert_eq!(next.messages.len(), first.messages.len() + 1);
-    let Msg::User(parts) = next.messages.last().unwrap() else {
+    let Said::User(parts) = next.messages.last().unwrap().said() else {
         panic!("missing environment note")
     };
     let note = plain_text(parts);
@@ -157,6 +196,255 @@ async fn environment_updates_are_append_only_and_survive_reload() {
         format!("{:?}", next.messages),
         format!("{:?}", request.messages)
     );
+}
+
+/// What was saved to memory meanwhile reaches a chat when it always did, but
+/// behind what the provider has read already. What is gone is gone.
+#[tokio::test]
+async fn new_memory_entries_come_behind_what_the_provider_has_read() {
+    use tessera_proto::{MemoryTarget, Request};
+    let say = |me: &Inner, rt: &Rt, text: &str| {
+        let content = vec![ContentPart::text(text)];
+        let author = None;
+        me.append(rt, EntryBody::User { content, author }).unwrap();
+    };
+    let answer = |me: &Inner, rt: &Rt, text: &str| {
+        let answer = EntryBody::Assistant {
+            content: vec![AssistantPart::Text { text: text.into() }],
+            model: rt.st.lock().info.model.clone(),
+            usage: Usage::default(),
+            stop: StopReason::Stop,
+            error: None,
+            author: None,
+        };
+        me.append(rt, answer).unwrap();
+    };
+    let ask = |engine: &Engine, id: &str| {
+        let rt = engine.0.rt(id).unwrap();
+        let request = engine.0.prepare_request(&rt).unwrap().request;
+        engine.0.save(&rt);
+        (rt, request)
+    };
+    let said = |r: &LlmRequest| {
+        r.messages
+            .iter()
+            .map(|m| format!("{m:?}"))
+            .collect::<Vec<_>>()
+    };
+    let set = async |engine: &Engine, target, content: &str| {
+        let content = content.into();
+        let change = Request::SetMemory { target, content };
+        engine.handle(change, None).await.unwrap();
+    };
+    let (mut engine, dir, rt) = test_support::engine().await;
+    let id = rt.st.lock().info.id.clone();
+    drop(rt);
+    set(&engine, MemoryTarget::User, "Likes short answers").await;
+    set(&engine, MemoryTarget::Memory, "Built with make").await;
+    say(&engine.0, &engine.0.rt(&id).unwrap(), "Look at the widget");
+    let (rt, first) = ask(&engine, &id);
+    answer(&engine.0, &rt, "It is blue");
+    say(&engine.0, &rt, "And its corners?");
+    drop(rt);
+
+    // Another chat saves something, and this one is loaded again, twice.
+    set(
+        &engine,
+        MemoryTarget::Memory,
+        "Built with make\n§\nCorners are round",
+    )
+    .await;
+    let mut before = said(&first);
+    // After the two messages that came since, and there it stays.
+    let place = before.len() + 2;
+    for again in [false, true] {
+        engine.shutdown().await;
+        drop(engine);
+        engine = Engine::open(Paths::at(dir.path()), EngineOptions { scheduler: false })
+            .await
+            .unwrap();
+        let (rt, now) = ask(&engine, &id);
+        assert_eq!(now.system, first.system);
+        assert_eq!(
+            serde_json::to_vec(&now.tools).unwrap(),
+            serde_json::to_vec(&first.tools).unwrap()
+        );
+        let now = said(&now);
+        assert_eq!(now[..before.len()], before[..], "{again}");
+        let told: Vec<_> = (0..now.len())
+            .filter(|i| now[*i].contains("Corners are round"))
+            .collect();
+        assert_eq!(told, [place], "{again}: {now:#?}");
+        assert!(!now[place].contains("Built with make"));
+        answer(&engine.0, &rt, "Round");
+        say(&engine.0, &rt, "Go on");
+        before = now;
+    }
+
+    // The person adds to their profile: the very next request has it.
+    set(
+        &engine,
+        MemoryTarget::User,
+        "Likes short answers\n§\nWrites from a phone",
+    )
+    .await;
+    let (_, now) = ask(&engine, &id);
+    assert_eq!(now.system, first.system);
+    let now = said(&now);
+    assert_eq!(now[..before.len()], before[..]);
+    assert!(
+        now.last().unwrap().contains("Writes from a phone"),
+        "{now:#?}"
+    );
+    assert!(!now.last().unwrap().contains("Corners are round"));
+
+    // Something is taken away: it is in no part of the next request.
+    set(&engine, MemoryTarget::Memory, "Built with make").await;
+    set(&engine, MemoryTarget::User, "Writes from a phone").await;
+    let (_, now) = ask(&engine, &id);
+    assert!(now.system.contains("- [m-") && now.system.contains("Built with make"));
+    assert!(now.system.contains("Writes from a phone"));
+    let all = format!("{}{:?}", now.system, now.messages);
+    for gone in [
+        "Likes short answers",
+        "Corners are round",
+        "New since your instructions",
+    ] {
+        assert!(!all.contains(gone), "{gone}: {all}");
+    }
+}
+
+/// A branch made at a message from before the note that told today's date.
+#[tokio::test]
+async fn a_branch_from_an_earlier_day_knows_the_day() {
+    use tessera_proto::Request;
+    let (engine, _dir, rt) = test_support::engine().await;
+    let me = &engine.0;
+    let id = rt.st.lock().info.id.clone();
+    let content = vec![ContentPart::text("Look at the widget")];
+    let author = None;
+    let first = me
+        .append(&rt, EntryBody::User { content, author })
+        .unwrap()
+        .seq;
+    me.prepare_request(&rt).unwrap();
+    // The chat began on another day…
+    let today = crate::prompt::current_environment(&rt.st.lock().info.model);
+    let then = "- Date: 2000-01-01\n- Model: fixture/model\n";
+    {
+        let mut st = rt.st.lock();
+        let prompt = st.internal.system_prompt.as_mut().unwrap();
+        assert!(prompt.ends_with(&today));
+        *prompt = prompt.replace(&today, then);
+        st.internal.environment = Some(then.into());
+    }
+    // …and goes on today: it is told the date.
+    let day = today.lines().next().unwrap();
+    let now = me.prepare_request(&rt).unwrap().request;
+    assert!(format!("{:?}", now.messages).contains(day));
+    me.save(&rt);
+    drop(rt);
+    // A branch from the first message has no such note any more.
+    let branch = Request::ForkSession {
+        session_id: id,
+        at_seq: Some(first),
+    };
+    let branch = engine.handle(branch, None).await.unwrap();
+    let branch: tessera_proto::SessionInfo = serde_json::from_value(branch).unwrap();
+    let rt = me.rt(&branch.id).unwrap();
+    let now = me.prepare_request(&rt).unwrap().request;
+    let all = format!("{}{:?}", now.system, now.messages);
+    assert!(all.contains(day), "nothing says {day}: {all}");
+}
+
+/// Reasoning written while a note stood in front of it, once the note is gone:
+/// the instructions are word for word the first ones again, the history isn't.
+#[tokio::test]
+async fn reasoning_behind_a_note_goes_with_the_note() {
+    use tessera_proto::{MemoryTarget, Request};
+    let (engine, _dir, rt) = test_support::engine().await;
+    let me = &engine.0;
+    let say = |text: &str| {
+        let content = vec![ContentPart::text(text)];
+        let author = None;
+        me.append(&rt, EntryBody::User { content, author }).unwrap();
+    };
+    let set = async |content: &str| {
+        let (target, content) = (MemoryTarget::User, content.into());
+        let change = Request::SetMemory { target, content };
+        engine.handle(change, None).await.unwrap();
+    };
+    set("Likes short answers").await;
+    say("Look at the widget");
+    let first = me.prepare_request(&rt).unwrap().request;
+    set("Likes short answers\n§\nWrites from a phone").await;
+    me.prepare_request(&rt).unwrap();
+    let model = rt.st.lock().info.model.clone();
+    let answer = EntryBody::Assistant {
+        content: vec![
+            AssistantPart::Thinking {
+                text: "Thought behind the note".into(),
+                opaque: Some(json!({"signature": "made"})),
+            },
+            AssistantPart::Text {
+                text: "It is blue".into(),
+            },
+        ],
+        model,
+        usage: Usage::default(),
+        stop: StopReason::Stop,
+        error: None,
+        author: None,
+    };
+    me.append(&rt, answer).unwrap();
+    say("Go on");
+    // Taken out again the same day.
+    set("Likes short answers").await;
+    let now = me.prepare_request(&rt).unwrap().request;
+    assert_eq!(now.system, first.system);
+    let said = format!("{:?}", now.messages);
+    assert!(!said.contains("Writes from a phone"), "{said}");
+    assert!(!said.contains("Thought behind the note"), "{said}");
+}
+
+/// A new line in a project file belongs to the file, whatever it begins with.
+#[tokio::test]
+async fn a_new_line_of_a_project_file_stands_with_the_file() {
+    let (engine, _dir, rt) = test_support::engine().await;
+    let me = &engine.0;
+    let work = tempfile::tempdir().unwrap();
+    rt.st.lock().info.cwd = work.path().display().to_string();
+    let rules = "# Never touch\n- the generated folder\n";
+    let file = work.path().join("AGENTS.md");
+    std::fs::write(&file, rules).unwrap();
+    let content = vec![ContentPart::text("Look at the widget")];
+    let author = None;
+    me.append(&rt, EntryBody::User { content, author }).unwrap();
+    let first = me.prepare_request(&rt).unwrap().request;
+    assert!(first.system.contains("- the generated folder"));
+    std::fs::write(&file, format!("{rules}- [u-boot](docs/u-boot.md)\n")).unwrap();
+    me.invalidate_profile_prompts();
+    let now = me.prepare_request(&rt).unwrap().request;
+    assert!(now.system.contains("- [u-boot]"), "{:?}", now.messages);
+}
+
+/// Between turns a channel has the instructions of no bot of its own. A note
+/// would reach every bot in it, also one that has a memory to itself.
+#[tokio::test]
+async fn a_channel_gets_new_instructions_instead_of_a_note() {
+    use tessera_proto::MemoryTarget::User;
+    let (engine, _dir, rt) = test_support::engine().await;
+    let me = &engine.0;
+    me.memory.set(User, "Likes short answers").unwrap();
+    rt.st.lock().info.kind = SessionKind::Channel;
+    let first = me.system_prompt(&mut rt.st.lock());
+    assert!(first.contains("Likes short answers"));
+    let more = "Likes short answers\n§\nWrites from a phone";
+    me.memory.set(User, more).unwrap();
+    me.invalidate_profile_prompts();
+    let mut st = rt.st.lock();
+    assert!(me.system_prompt(&mut st).contains("Writes from a phone"));
+    assert!(st.internal.prompt_added.is_empty());
 }
 
 #[tokio::test]
@@ -346,11 +634,9 @@ async fn count_history_and_attribution_reads() {
     let before = baseline();
     for _ in 0..20 {
         let p = me.prepare_request(&rt).unwrap();
-        assert!(
-            p.request.messages.iter().any(
-                |m| matches!(m, Msg::User(parts) if plain_text(parts).contains("Draft source"))
-            )
-        );
+        assert!(p.request.messages.iter().any(
+            |m| matches!(m.said(), Said::User(parts) if plain_text(parts).contains("Draft source"))
+        ));
     }
     let delta = |before: [usize; 4]| std::array::from_fn::<_, 4, _>(|i| baseline()[i] - before[i]);
     let normal = delta(before);
@@ -370,12 +656,9 @@ async fn count_history_and_attribution_reads() {
     let writer = Store::open(&Paths::at(dir.path()).db_file()).unwrap();
     writer.put_session_info(&source).unwrap();
     let next = me.prepare_request(&rt).unwrap();
-    assert!(
-        next.request
-            .messages
-            .iter()
-            .any(|m| matches!(m, Msg::User(parts) if plain_text(parts).contains(&source.title)))
-    );
+    assert!(next.request.messages.iter().any(
+        |m| matches!(m.said(), Said::User(parts) if plain_text(parts).contains(&source.title))
+    ));
 }
 
 #[tokio::test]
@@ -556,6 +839,8 @@ async fn aliases_cannot_evict_the_one_slot_with_utility_requests() {
     me.clone().review(rt.clone()).await;
     assert_eq!(rt.st.lock().internal.reviewed_turns, 3);
     assert_eq!(calls.load(Ordering::Relaxed), 3);
+    let holders = Arc::strong_count(&rt.st.lock().permission_ceiling);
+    assert_eq!(holders, 1, "a review that is over holds its chat in memory");
 
     // A harness-only addition is not new work to learn from. Keep the
     // title and the real review above, but spend no request on this slice.

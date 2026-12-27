@@ -6,7 +6,8 @@ import type { NodeImage } from "./NodeImage";
  */
 export type NodeResult = {
 /**
- * Text for the agent (already scrubbed of credential-looking values).
+ * Text for the agent (already scrubbed of credential-looking values;
+ * only its end when the call said `live` and output came live).
  */
 output: string, ok: boolean,
 /**

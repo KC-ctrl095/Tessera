@@ -132,6 +132,56 @@ await run(async () => {
   check(h.steps.some((s) => /Run the tests.*stopped after \d+s/.test(s)) && h.stops.length === 1 && h.stops[0].of === "Stop Build the planner" && SAYS.test(h.head), "one can be stopped alone: it says so, and the other goes on", h);
   await p.shot(path.join(SHOTS, "commands-go-on-stopped.png"));
 
+  // One of the turn at work: its step has what it printed. What the agent is told about the stop stands under "Details".
+  const held = await chat("Modules"), PRINTED = /^(built module \d+\n)*built module \d+$/;
+  await open(held);
+  await rpc("mock_composer", { work: { session_id: held, on: "command" } });
+  await once(p, (x) => x.stops.length === 1);
+  await sleep(1500);
+  await press(p, ".stop-one");
+  await press(p, ".turn-fold .work-head");
+  h = await once(p, (x) => x.steps.some((s) => /stopped after/.test(s)));
+  const step = `[...document.querySelectorAll('.pane.focused .work-step .tool')].find((e) => /stopped after/.test(e.textContent))`;
+  const work = (as) => p.eval(`__mod('lib/prefs.ts').then((m) => m.setPrefs('work', '${as}'))`);
+  await work("open");
+  await p.waitFor(`${step}?.querySelector('.tail')?.textContent.trim()`, 3000).catch(() => {});
+  const last = await p.eval(`${step}?.querySelector('.tail')?.textContent.trim() ?? ''`);
+  check(PRINTED.test(last), "the lines under a stopped command's row are what it printed", last);
+  await work("line");
+  await p.eval(`${step}.querySelector('.tool-head').click()`);
+  await p.waitFor(`${step}.querySelector('.tool-body')`);
+  await p.shot(path.join(SHOTS, "commands-stopped-output.png"));
+  const [output, raw] = await p.eval(`(() => { const all = [...${step}.querySelectorAll('.tool-sec')], of = (w) => all.find((s) => s.querySelector('.tool-sec-head').textContent.startsWith(w))?.querySelector('pre')?.textContent ?? ''; return [of('Output'), of('Raw result')]; })()`);
+  check(PRINTED.test(output), "…so is the output of its step", output);
+  check(/^built module 1\n/.test(raw) && /\[killed · [\d.]+s\]\nStopped `job-/.test(raw) && /The user stopped this command/.test(raw), "all that the agent read of it is there for who asks", raw);
+  await rpc("abort", { session_id: held });
+
+  // Of a very long output the server keeps the two ends: what is missing is said, on the way there and in its place.
+  const files = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `file-${String(from + i).padStart(6, "0")}-with-a-rather-long-name.txt`).join("\n");
+  const cut = `${files(1, 246)}\n\n[… 767235 bytes / 19182 lines omitted …]\n\n${files(19428, 20000)}\n\n[Output truncated. Full output (800003 bytes) saved as artifact \`art_5c1\`; use recall with artifact="art_5c1" and offset/grep to see more.]`;
+  await open((await wall({ phase: "seed", between: true, id: "ses_many_files", title: "Many files", ask: "What is there?", turn: [{ calls: [
+    ["bash", { command: "ls", description: "List the files" }, undefined, { exit_code: 0, duration_ms: 100, stopped: false, job_id: null, cleanup_pending: false }, `${cut}\n[exit 0 · 0.1s]`],
+    ["grep", { pattern: "file" }, undefined, undefined, cut]] }] })).id);
+  await once(p, (x) => x.line);
+  await press(p, ".turn-fold .work-head");
+  await p.waitFor(`document.querySelectorAll('.pane.focused .work-step .tool-head').length === 2`);
+  for (const [nth, what] of ["a command", "a search"].entries()) {
+    const at = `[...document.querySelectorAll('.pane.focused .work-step .tool')][${nth}]`;
+    await p.eval(`${at}.querySelector('.tool-head').click()`);
+    await p.waitFor(`${at}.querySelector('.tool-body .link-btn')`);
+    const says = await p.eval(`${at}.querySelector('.tool-body .link-btn').textContent`);
+    check(says === "Show start and end (33k characters)", `${what}: the way to the rest says that it is only the start and the end`, says);
+    await p.eval(`${at}.querySelector('.tool-body .link-btn').click()`);
+    await sleep(200);
+    const [text, raw] = await p.eval(`(() => { const of = (w) => [...${at}.querySelectorAll('.tool-sec')].find((s) => s.querySelector('.tool-sec-head').textContent.startsWith(w))?.querySelector('pre')?.textContent; return [of('Output'), of('Raw result') ?? '']; })()`);
+    check(text === `${files(1, 246)}\n\n[… 19,182 lines left out …]\n\n${files(19428, 20000)}`, `${what}: in the gap it says how much is missing, and nothing is there for the agent`, text?.replace(/file-\d+-with-a-rather-long-name.txt\n/g, ""));
+    if (!nth) check(raw.startsWith(cut), "…which is under Details, for who asks", raw.length);
+    if (!nth) {
+      await p.eval(`(() => { const e = ${at}.querySelectorAll('.tool-pre')[1]; e.scrollTop = e.scrollHeight * 0.3 - e.clientHeight / 2; })()`);
+      await p.shot(path.join(SHOTS, "commands-both-ends.png"));
+    }
+  }
+
   const away = await chat("Seed list", { what: "Sort the seeds", ask: "Sort them", ago: 90_000 });
   await sleep(300);
   await rpc("mock_command", { session_id: away, end: { code: 0 } });

@@ -18,7 +18,7 @@
 .calc-current, .calc-limits, .calc-field input, .calc-body .answer-value, .calc-legend span:last-child {
   font-variant-numeric: tabular-nums;
 }
-.calc-body input:focus-visible, .calc-segments input:focus-visible + span {
+.calc-body input:focus-visible, .calc-segments [type="radio"]:focus-visible + span {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -129,7 +129,7 @@
 @media (hover: hover) {
   .calc-segments label:hover span { background: var(--hover); color: var(--text); }
 }
-.calc-segments input:checked + span { color: var(--text); background: var(--active); box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong); }
+.calc-segments [type="radio"]:checked + span { color: var(--text); background: var(--active); box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong); }
 .calc-choice .calc-label { flex: 0 0 7.5em; }
 .calc-track.over { position: relative; }
 .calc-track.over::after { content: ""; position: absolute; inset-block: 0; left: var(--limit); width: 3px; background: var(--text); box-shadow: 0 0 0 2px var(--figure-bg); }

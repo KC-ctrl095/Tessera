@@ -32,6 +32,23 @@ const MODEL_FLAGS: &[&str] = &["-m", "--model"];
 /// Where the model lists servers gave are kept, beside the template controls.
 const LISTS_FILE: &str = "model-lists.json";
 
+/// How long the time of the last check may stand a little behind in the apps.
+const TELL_AGAIN_MS: u64 = 10 * 60 * 1000;
+
+/// The same models with the same facts, whenever those were checked.
+fn same_models(a: &[ModelInfo], b: &[ModelInfo]) -> bool {
+    let facts = |models: &[ModelInfo]| {
+        let mut models = models.to_vec();
+        for facts in models.iter_mut().filter_map(|m| m.facts.as_mut()) {
+            for from in facts.sources.values_mut() {
+                from.checked_at = None;
+            }
+        }
+        models
+    };
+    facts(a) == facts(b)
+}
+
 /// A server's model list as last read, and from which address.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SavedList {
@@ -68,6 +85,8 @@ struct ProviderState {
     listed_once: bool,
     inventory_scope: Option<[u8; 32]>,
     checked_at: Option<u64>,
+    /// When clients were last told of a CLI's list.
+    told_at: Option<u64>,
     inventory_stale: bool,
     fast_rejected: HashMap<String, ([u8; 32], u64)>,
     router: bool,
@@ -87,6 +106,7 @@ impl ProviderState {
             listed_once: false,
             inventory_scope: None,
             checked_at: None,
+            told_at: None,
             inventory_stale: false,
             fast_rejected: HashMap::new(),
             router: false,
@@ -679,6 +699,8 @@ impl Providers {
     }
 
     /// Keep the complete CLI inventory, including a successful empty report.
+    /// Whether clients are to be told, who then fetch every provider's list: a
+    /// CLI lists its models at each start, and nearly always the same ones.
     pub fn set_discovered(&self, id: &str, mut models: Vec<ModelInfo>) -> bool {
         let mut s = self.state.write();
         let Some(p) = s.iter_mut().find(|p| p.cfg.id == id) else {
@@ -706,12 +728,22 @@ impl Providers {
         } else {
             p.fast_rejected.clear();
         }
+        let now = crate::util::now_ms();
+        let news = !p.listed_once
+            || p.inventory_stale
+            || p.inventory_scope != scope
+            || !same_models(&p.discovered, &models)
+            // When they were last checked is shown too.
+            || p.told_at.is_none_or(|at| now.saturating_sub(at) >= TELL_AGAIN_MS);
+        if news {
+            p.told_at = Some(now);
+        }
         p.inventory_scope = scope;
-        p.checked_at = Some(crate::util::now_ms());
+        p.checked_at = Some(now);
         p.inventory_stale = false;
         p.listed_once = true;
         p.discovered = models;
-        true
+        news
     }
 
     pub(crate) fn cli_facts(&self, id: &str) -> Option<([u8; 32], Vec<ModelInfo>)> {
@@ -2048,15 +2080,26 @@ impl Providers {
     }
 
     // A request may wait for a model slot or a new access token after its prompt was built.
-    fn redact_request<'a>(&self, req: &'a LlmRequest) -> std::borrow::Cow<'a, LlmRequest> {
-        let system = crate::prompt::redact_saved(&req.system, &self.auth.secrets());
-        if system == req.system {
-            std::borrow::Cow::Borrowed(req)
-        } else {
-            let mut req = req.clone();
-            req.system = system;
-            std::borrow::Cow::Owned(req)
+    // What came to that prompt since stands in notes among the messages.
+    pub(crate) fn redact_request<'a>(
+        &self,
+        req: &'a LlmRequest,
+    ) -> std::borrow::Cow<'a, LlmRequest> {
+        let secrets = self.auth.secrets();
+        let mut out = std::borrow::Cow::Borrowed(req);
+        let system = crate::prompt::redact_saved(&req.system, &secrets);
+        if system != req.system {
+            out.to_mut().system = system;
         }
+        for (i, message) in req.messages.iter().enumerate() {
+            if let llm::Msg::User(said) = message
+                && let Some(note) = crate::prompt::redacted_note(said, &secrets)
+            {
+                out.to_mut().messages[i] =
+                    llm::Msg::User(vec![tessera_proto::ContentPart::text(note)]);
+            }
+        }
+        out
     }
 
     /// The guard runs after a local slot is acquired and immediately before
@@ -2995,6 +3038,50 @@ mod serving {
             assert_eq!(&p.resolved_model(st, &want.id, &chosen), want);
         }
         assert!(!p.model_ids(st).contains(&"nope"));
+    }
+
+    /// As Claude Code lists them at each start. The apps fetch every provider's
+    /// list when they are told of it.
+    #[test]
+    fn the_same_models_again_are_no_news() {
+        let c = cfg("claude-code", ProviderKind::ClaudeCode, "");
+        let (p, _d) = providers(vec![c.clone()]);
+        p.set_claude_code(
+            &p.claude_account(&c).key(),
+            crate::claude_code::Detection {
+                path: None,
+                version: Some("9.9.9".into()),
+                signed_in: true,
+                plan: Some("max".into()),
+                account: None,
+                ends_at: None,
+                refused: false,
+                api_key: false,
+            },
+        );
+        let list = |ids: &[&str]| {
+            let models = ids.iter().map(|id| {
+                serde_json::json!({
+                    "value": id, "resolvedModel": format!("claude-{id}-5-5"),
+                    "displayName": id, "supportedEffortLevels": ["low", "high"],
+                })
+            });
+            let reply = serde_json::json!({"models": models.collect::<Vec<_>>()});
+            p.set_discovered(
+                "claude-code",
+                crate::claude_code::models_from_init(&reply, "claude-code"),
+            )
+        };
+        let haiku = m("claude-code", "haiku");
+        let ran = || p.observe_cli_model(&haiku, Some("claude-haiku-5-5"), Some(1_000_000), None);
+        assert!(list(&["haiku"]));
+        // What its first answer adds.
+        assert!(ran());
+        for _ in 0..3 {
+            assert!(!list(&["haiku"]));
+            assert!(!ran());
+        }
+        assert!(list(&["haiku", "opus"]));
     }
 
     /// Claude Code lists `mythos`, not the model it runs as: the rate follows

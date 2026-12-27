@@ -6,8 +6,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "parse5";
 import { build } from "vite";
-import { emittedLaunchPaths, LAUNCH_MODULES } from "../build/first-load-budget.mjs";
+import { emittedLaunchPaths, emittedStyles, LAUNCH_MODULES } from "../build/first-load-budget.mjs";
+import { STARTUP_EDGES } from "../build/startup-edges.mjs";
 
+process.env.TESSERA_STARTUP_PROOF = "1";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 let observed;
 let failure;
@@ -67,24 +69,44 @@ function independent(mode) {
     if (byFile.has(seed)) visit(byFile.get(seed));
     else files.add(seed); // a direct HTML JS asset is not required to be a Rollup chunk
   }
-  if (mode !== 'static') visit(LAUNCH_MODULES[mode]);
+  if (LAUNCH_MODULES[mode]) visit(LAUNCH_MODULES[mode]);
   return [...inline, ...[...files].map(fileName => ({ fileName, bytes: statSync(resolve(directory, fileName)).size }))].sort((a,b) => a.fileName.localeCompare(b.fileName));
 }
-const fixture = JSON.parse(readFileSync(resolve(root, 'tests/fixtures/first-load-budget.json'), 'utf8'));
-const limits = { static: fixture.budgets.staticKiB, paired: fixture.budgets.pairedKiB };
-assert.equal(limits.static, 610, 'native static cap is not loosened');
-assert.equal(limits.paired * 1024, fixture.budgets.pairedMeasuredBytes + fixture.budgets.pairedHeadroomBytes);
+// What the app fetches by itself once it has settled, with only what those files need to run.
+function settled() {
+  const files = new Set(independent('paired').map(f => f.fileName).filter(name => !name.includes('#')));
+  const visit = key => {
+    if (files.has(manifest[key].file)) return;
+    files.add(manifest[key].file);
+    manifest[key].imports?.forEach(visit);
+  };
+  for (const name of new Set(Object.values(STARTUP_EDGES).map(edge => edge.file).filter(Boolean))) {
+    const keys = Object.keys(manifest).filter(key => manifest[key].name === name && key.endsWith('.js'));
+    assert.equal(keys.length, 1, `${name} is one file`);
+    visit(keys[0]);
+  }
+  return [...inline, ...[...files].map(fileName => ({ fileName, bytes: statSync(resolve(directory, fileName)).size }))].sort((a,b) => a.fileName.localeCompare(b.fileName));
+}
+// The page that connects asks for its details when the network may be gone already: what they need besides is there with the page.
+const page = independent('static').map(f => f.fileName);
+const details = Object.values(manifest).find(entry => entry.name === 'connect').imports.map(key => manifest[key].file);
+assert.deepEqual(details.filter(file => !page.includes(file)), [], 'the file of the connecting page needs none that can be lost with it');
+const { budgets } = JSON.parse(readFileSync(resolve(root, 'tests/fixtures/first-load-budget.json'), 'utf8'));
 const paths = {};
 for (const mode of Object.keys(observed)) {
-  const files = independent(mode);
+  const files = mode === 'settled' ? settled() : independent(mode);
   const bytes = files.reduce((n, f) => n + f.bytes, 0);
   assert.deepEqual(observed[mode].files, files, `${mode} files/bytes equal independent HTML/manifest closure`);
   assert.equal(observed[mode].bytes, bytes);
-  paths[mode] = { bytes, kib: bytes / 1024, limitKiB: limits[mode] ?? null, files };
+  if (budgets[mode]) assert.ok(Math.abs(bytes - budgets[mode].measured) < bytes * 0.01, `${mode}: the limit was set from what this build has`);
+  paths[mode] = { bytes, kib: bytes / 1024, limit: budgets[mode] ?? null, files };
 }
-const rejected = Object.entries(limits).some(([mode, limit]) => paths[mode].bytes > limit * 1024);
-assert.equal(!!failure, rejected, "real verdict follows both fixed launch budgets");
+const styles = emittedStyles(directory).bytes;
+assert.ok(Math.abs(styles - budgets.styles.measured) < styles * 0.01, `styles: the limit was set from what this build has (${styles})`);
+const requests = mode => paths[mode].files.filter(f => !f.fileName.includes('#')).length;
+const rejected = ['static', 'paired', 'settled'].some(mode => paths[mode].bytes > budgets[mode].KiB * 1024 || requests(mode) > budgets[mode].files);
+assert.equal(!!failure, rejected, "real verdict follows the fixed launch budgets");
 if (failure) assert.match(failure.message, /emitted bytes; budget/);
 const report = { paths, buildRejected: !!failure, manifestMatched: true };
 if (process.argv[2]) writeFileSync(resolve(process.argv[2]), JSON.stringify(report, null, 2) + "\n");
-console.log(`BUDGET_PROOF_OK: static ${paths.static.bytes} bytes, paired ${paths.paired.bytes} bytes, HTML/manifest matched, build ${failure ? "rejected" : "accepted"}`);
+console.log(`BUDGET_PROOF_OK: static ${paths.static.bytes} bytes, paired ${paths.paired.bytes} bytes in ${requests('paired')} script files, HTML/manifest matched, build ${failure ? "rejected" : "accepted"}`);

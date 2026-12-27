@@ -217,6 +217,86 @@ async fn the_files_come_back_with_it_only_when_asked() {
     }
 }
 
+/// Files may be changed by hand while the question stands there whether the
+/// agent's changes are undone. Only what was shown is overwritten.
+#[tokio::test]
+async fn what_was_written_after_the_question_stays() {
+    let write = |path: &str, content: &str| {
+        let args = serde_json::json!({"path": path, "content": content});
+        ("write".to_string(), args)
+    };
+    let read = |path: &str| ("read".to_string(), serde_json::json!({"path": path}));
+    let h = harness(
+        vec![
+            Reply::Tools(vec![
+                read("beds.txt"),
+                read("pots.txt"),
+                read("roof.txt"),
+                write("beds.txt", "tomatoes\n"),
+                write("pots.txt", "tomatoes\n"),
+                write("roof.txt", "tomatoes\n"),
+                write("new.txt", "tomatoes\n"),
+            ]),
+            Reply::Text("written".into()),
+            Reply::Text("again".into()),
+        ],
+        100_000,
+    )
+    .await;
+    let file = |name: &str| h.work.join(name);
+    let add = |name: &str, line: &str| {
+        let text = std::fs::read_to_string(file(name)).unwrap() + line;
+        std::fs::write(file(name), text).unwrap();
+    };
+    for name in ["beds.txt", "pots.txt", "roof.txt"] {
+        std::fs::write(file(name), "beans\n").unwrap();
+    }
+    let s = h.session().await;
+    h.send(&s.id, "plant tomatoes").await;
+    h.settle(&s.id).await;
+    let of = message(&h, &s.id, "plant tomatoes").await;
+    // Changed before the question: that is what it says.
+    add("pots.txt", "basil\n");
+    let look = Request::Rewind {
+        session_id: s.id.clone(),
+        to_seq: of.seq - 1,
+        files: true,
+        conversation: true,
+        dry_run: true,
+    };
+    let shown: RewindResult =
+        serde_json::from_value(h.engine.handle(look, None).await.unwrap()).unwrap();
+    assert_eq!(shown.restored, ["beds.txt", "pots.txt", "roof.txt"]);
+    assert_eq!(shown.deleted, ["new.txt"]);
+    assert!(shown.notes.len() == 1 && shown.notes[0].starts_with("pots.txt"));
+    assert!(shown.skipped.is_empty());
+    // And while it stands there.
+    add("beds.txt", "my own line\n");
+    add("new.txt", "my own line\n");
+
+    let res = edit(&h, &s.id, &of, "plant peas", None, true)
+        .await
+        .unwrap();
+    let now = |name: &str| std::fs::read_to_string(file(name)).unwrap();
+    assert_eq!(now("beds.txt"), "tomatoes\nmy own line\n");
+    assert_eq!(now("new.txt"), "tomatoes\nmy own line\n");
+    assert_eq!(
+        (now("pots.txt"), now("roof.txt")),
+        (now("roof.txt"), "beans\n".into())
+    );
+    assert_eq!(res.restored, ["pots.txt", "roof.txt"]);
+    assert!(res.deleted.is_empty());
+    let left: Vec<(&str, &str)> = res
+        .skipped
+        .iter()
+        .map(|s| (s.path.as_str(), s.reason.as_str()))
+        .collect();
+    let why = "changed meanwhile, by a command or by hand";
+    assert_eq!(left, [("beds.txt", why), ("new.txt", why)]);
+    h.settle(&s.id).await;
+    assert_eq!(said(&h.entries(&s.id).await), ["plant peas"]);
+}
+
 #[tokio::test]
 async fn writing_in_an_archived_chat_brings_it_back() {
     let h = harness(

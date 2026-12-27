@@ -110,6 +110,22 @@ async function first(tag, w, h, touch, theme) {
   check(await said(p, `${form} .job-enabled`) === "On", `${tag}: with another date it comes again`, await said(p, `${form} .job-enabled`));
   await save(p);
   check((await jobs(c)).find((j) => j.id === once.id).enabled, `${tag}: and is saved as such`);
+
+  // Left open until the time it says is over, the form says the one after it.
+  await open(p);
+  await fillForm(p, "Remind me to", "Count the register");
+  await choose(p, "How often", "Every day");
+  const at = new Date(Date.now() + 10 * 60_000);
+  at.setSeconds(0, 0);
+  await fillForm(p, "Time", `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`);
+  const clock = await p.eval(`__mod('lib/when.ts').then((m) => m.timeOf(${at.getTime()}))`);
+  await p.waitFor(`document.querySelector('${form} .job-next-runs')?.innerText.endsWith(${JSON.stringify(`at ${clock}`)})`, 5000).catch(() => {});
+  const first = await under(p), later = at.getTime() - Date.now() + 44_000;
+  await mock(`/__mock/ahead?ms=${later}`);
+  // (As if they had been away until then: back in front, the page looks at its clock.)
+  await p.eval(`(() => { const real = Date.now.bind(Date); Date.now = () => real() + ${later}; document.dispatchEvent(new Event('visibilitychange')); })()`);
+  await p.waitFor(`document.querySelector('${form} .job-next-runs')?.innerText === ${JSON.stringify(`Next: tomorrow at ${clock}`)}`, 3000).catch(() => {});
+  check(first === `Next: ${at.getDate() === new Date().getDate() ? "today" : "tomorrow"} at ${clock}` && await under(p) === `Next: tomorrow at ${clock}`, `${tag}: a form left open says the next time once the first one is over`, [first, await under(p)]);
   check(!p.errors.length, `${tag}: no browser exceptions`, p.errors);
   c.close();
   await p.close();
@@ -221,7 +237,8 @@ async function results(tag, w, h, touch, theme) {
   const plain = await line(p, stock.name);
   check(plain?.words === "Weekdays at 8:00 AM" && !plain.sign, `${tag}: before its first run a row says how often`, plain);
 
-  // One that is paused says so, and can be read.
+  // One that is paused says so, and can be read, once its words have faded in.
+  await p.waitFor(`!${row("Winter feed")}.getAnimations({ subtree: true }).length`);
   const dim = await p.eval(`(() => {
     const r = ${row("Winter feed")}, rgb = (c) => (c.match(/[\\d.]+/g) ?? []).map(Number);
     const light = ([r, g, b]) => [r, g, b].map((v) => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((n, v, i) => n + v * [.2126, .7152, .0722][i], 0);

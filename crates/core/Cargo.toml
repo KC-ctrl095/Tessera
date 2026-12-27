@@ -7,6 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Only for `examples/files_cost.rs`, a measurement: never part of the program.
+cost = []
+
+[[example]]
+name = "files_cost"
+required-features = ["cost"]
+
 [dependencies]
 tempfile = "3"
 tessera-proto.workspace = true
@@ -27,7 +35,7 @@ libloading = "0.7.4"
 bzip2 = "0.6"
 futures.workspace = true
 reqwest.workspace = true
-rusqlite = { workspace = true, features = ["hooks"] }
+rusqlite = { workspace = true, features = ["blob", "hooks"] }
 tracing.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
@@ -41,6 +49,9 @@ url.workspace = true
 dirs.workspace = true
 toml.workspace = true
 regex.workspace = true
+# `grep` asks it about a whole file at once (search/lines.rs). Both are what `regex` is made of.
+regex-automata = { version = "0.4", default-features = false, features = ["meta"] }
+regex-syntax = { version = "0.8", default-features = false }
 pulldown-cmark.workspace = true
 globset.workspace = true
 ignore.workspace = true
@@ -59,6 +70,9 @@ axum.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # The archive of a made-up release (already in the tree: tessera-release).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Texts made from a pattern, to test the look that goes before it: with all of
+# its tables, which the program doesn't need.
+regex-syntax = "0.8"
 # Paused clocks in tests of timeouts (`start_paused`).
 tokio = { workspace = true, features = ["test-util"] }
 

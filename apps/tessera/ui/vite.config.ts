@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import solid from "vite-plugin-solid";
+import { chunks, helperWithTheApp, oneKindOfModule } from "./build/chunks.mjs";
 import { firstLoadBudget } from "./build/first-load-budget.mjs";
 import { recoverableParts } from "./build/recoverable-parts.mjs";
+import { startPage } from "./build/start-page.mjs";
 import { startupAudit } from "./build/startup-audit.mjs";
 import { startupBudget } from "./build/startup-budget.mjs";
 import { touchHover } from "./build/touch-hover.mjs";
@@ -17,20 +19,13 @@ if (!repo) throw new Error("Cargo.toml has no `repository`");
 // The mock server (dev/mock-server.mjs) or a real `tessera serve` listens on 7878.
 const backend = process.env.TESSERA_BACKEND ?? "http://127.0.0.1:7878";
 
-/** Emitted HTML + static closure (including inline JS) is the native launch gate.
- * A paired /web/ browser also awaits lib/e2e and its closure before chat appears.
- * That path measured 681767 bytes; 670 KiB gives 4313 bytes (0.63%)
- * headroom, not a moving limit. Onboarding/FileWindow are reported separately. */
-const launchFixture = JSON.parse(readFileSync(new URL("./tests/fixtures/first-load-budget.json", import.meta.url), "utf8")) as { budgets: { staticKiB: number; pairedKiB: number } };
-const FIRST_LOAD_BUDGET_KIB = launchFixture.budgets.staticKiB;
-const PAIRED_BROWSER_BUDGET_KIB = launchFixture.budgets.pairedKiB;
-
-
-const audited = startupBudget(startupAudit(), firstLoadBudget(FIRST_LOAD_BUDGET_KIB, PAIRED_BROWSER_BUDGET_KIB));
+// What a start may load, in bytes and in files. Fixed limits, not moving ones.
+const { budgets } = JSON.parse(readFileSync(new URL("./tests/fixtures/first-load-budget.json", import.meta.url), "utf8"));
+const audited = startupBudget(startupAudit(), firstLoadBudget(budgets));
 
 export default defineConfig({
   base: "./",
-  plugins: [touchHover(), audited.audit, solid(), recoverableParts(), audited.budget],
+  plugins: [touchHover(), audited.audit, solid(), oneKindOfModule(), helperWithTheApp(), startPage(), recoverableParts(), audited.budget],
   define: { __APP_VERSION__: JSON.stringify(pkg.version), __TESSERA_REPO__: JSON.stringify(repo.replace(/\/+$/, "")) },
   clearScreen: false,
   server: {
@@ -55,10 +50,7 @@ export default defineConfig({
     target: "es2022",
     sourcemap: false,
     cssMinify: true,
-    // Keep runtime helpers apart from deferred code and the audited retry bootstrap.
-    rolldownOptions: { output: { manualChunks: (id: string) => id.endsWith('/src/lib/retryImport.ts') ? 'retryImport' : id === '\0vite/preload-helper.js' ? 'preloadHelper' : id === '\0rolldown/runtime.js' ? 'runtime' : undefined } },
-    // One bundle for the whole app (~815 kB minified, ~260 kB gzipped); overlays
-    // opened on demand (the mosaic switcher, "Show beside this chat") load apart.
+    rolldownOptions: { output: { codeSplitting: chunks } },
     chunkSizeWarningLimit: 900,
   },
 });

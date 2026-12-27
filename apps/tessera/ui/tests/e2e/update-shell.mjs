@@ -19,7 +19,8 @@ export function source(token, app, start, first = false) {
     let ws, rid = 0, cid = 0, epoch = 0;
     const shell = window.__shell = { calls: kept, start };
     const emit = shell.emit = (event, payload) => (listeners[event] || []).forEach((id) => callbacks[id]?.({ event, id, payload }));
-    const status = (state) => emit('tessera://status', { state, serverId: 'srv_mock', endpoint: state === 'connected' ? location.origin : null, encrypted: true, error: null, epoch: ++epoch });
+    // (Only a connection that stands has a number, as in crates/client: the page takes one for a line it can ask over.)
+    const status = (state) => emit('tessera://status', { state, serverId: 'srv_mock', endpoint: state === 'connected' ? location.origin : null, encrypted: true, error: null, epoch: state === 'connected' ? ++epoch : null });
     const rpc = shell.rpc = (request) => new Promise((resolve, reject) => { const id = ++rid; pending.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, ...request })); });
     const connect = () => {
       const s = ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api/ws?token=' + encodeURIComponent(${JSON.stringify(token)}));

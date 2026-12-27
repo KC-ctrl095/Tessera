@@ -855,6 +855,66 @@ impl Tree {
         }
     }
 
+    pub(super) fn ended(&mut self) -> bool {
+        self.left().is_empty()
+    }
+
+    /// All that runs of it now, by number.
+    fn here(&mut self) -> HashMap<i32, Proc> {
+        self.discover();
+        let held = self.held.iter().map(|p| p.pid).collect::<Vec<_>>();
+        let all = held.into_iter().chain(self.members());
+        all.filter_map(|pid| Some((pid, stat(pid).ok()??)))
+            .collect()
+    }
+
+    /// What was let go of (`nohup train &`): who started it is over, and so it is nobody's in here any more. By
+    /// number and start time. `first`: the program this tree is of. Once that is over nobody can tell.
+    pub(super) fn let_go(&mut self, first: i32) -> Vec<(i32, u64)> {
+        let here = self.here();
+        if !here.contains_key(&first) {
+            return Vec::new();
+        }
+        let alone = |(pid, p): &(&i32, &Proc)| **pid != first && !here.contains_key(&p.ppid);
+        let alone = here.iter().filter(alone);
+        alone.map(|(pid, p)| (*pid, p.start)).collect()
+    }
+
+    /// End everything but this, and what it started. True: that still runs, for a later `stop`.
+    pub(super) fn stop_but(&mut self, let_go: &[(i32, u64)], grace: Duration) -> (bool, Stopped) {
+        let here = self.here();
+        let spared = |pid: i32| {
+            let mut above = Some(pid);
+            for _ in 0..here.len() {
+                let Some((pid, p)) = above.and_then(|pid| Some((pid, here.get(&pid)?))) else {
+                    return false;
+                };
+                if let_go.contains(&(pid, p.start)) {
+                    return true;
+                }
+                above = Some(p.ppid);
+            }
+            false
+        };
+        let (spared, others): (Vec<_>, Vec<_>) = here.iter().partition(|(pid, _)| spared(**pid));
+        let mut source = Linux::new(None);
+        let mut held = Vec::new();
+        for (&pid, p) in others {
+            // Opened first, then looked at again: the number can't have become another process's in between.
+            if let Ok(handle) = source.open(pid)
+                && source.start_tick(pid) == Some(p.start)
+            {
+                held.push(Held {
+                    pid,
+                    handle,
+                    marker_only: false,
+                    _start_tick: Some(p.start),
+                });
+            }
+        }
+        (!spared.is_empty(), Tree::new(held, self.since).stop(grace))
+    }
+
     pub(super) fn stop(&mut self, grace: Duration) -> Stopped {
         let group = self.group.clone();
         // Standing still, nothing in the group can start something new or slip out of it.

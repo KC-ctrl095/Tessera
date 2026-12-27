@@ -11,6 +11,11 @@ ts = ["dep:ts-rs"]
 
 [dependencies]
 base64.workspace = true
+# The boards' libraries lie in the program packed (build.rs; pure Rust).
+flate2 = "1"
 serde.workspace = true
 serde_json.workspace = true
 ts-rs = { workspace = true, optional = true }
+
+[build-dependencies]
+flate2 = "1"

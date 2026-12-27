@@ -413,7 +413,7 @@ impl Detection {
     /// that takes the page's code in a terminal shown elsewhere (2.1.126).
     /// A version that can't be read is taken for a new one: its first
     /// answer in a chat says it all the same.
-    fn too_old(&self) -> bool {
+    pub(crate) fn too_old(&self) -> bool {
         let mut parts = self
             .version
             .as_deref()
@@ -981,6 +981,11 @@ pub struct Link {
     /// on reload so uncertain pre-fix delivery gets one full resend.
     #[serde(default, rename = "confirmed_ledger_version")]
     pub ledger_version: String,
+    /// Its last run ended by itself with nothing left to do. After any other
+    /// end Claude Code may take something up as soon as it goes on, before it
+    /// is told anything. (Older links don't say.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rests: bool,
 }
 
 impl Link {
@@ -1955,6 +1960,57 @@ pub enum Rpc {
     },
 }
 
+/// Ten tools load without a search step: the daily file and command tools, and
+/// the ones every chat is told to use (`task` before each message, `skill` by
+/// the skills list, memory, visuals). `task` and `skill` took the places of
+/// `note` and `notify`, which are used when the user asks and are found by name
+/// then.
+fn known_from_the_start(tool: &str) -> bool {
+    matches!(
+        tool,
+        "bash"
+            | "read"
+            | "edit"
+            | "write"
+            | "grep"
+            | "glob"
+            | "whiteboard"
+            | "memory"
+            | "task"
+            | "skill"
+    )
+}
+
+/// What a call gets that names nothing `tool` takes. Claude Code shows the
+/// parameters of the other tools only once the model has looked for them. One
+/// that guesses instead (`{"command": "{\"action\": \"wake\"}"}`) would be
+/// answered as if it had asked for something else.
+pub fn guessed(tool: &str, args: &Value, schema: impl FnOnce() -> Value) -> Option<String> {
+    let given = args.as_object().filter(|a| !a.is_empty())?;
+    if known_from_the_start(tool) {
+        return None;
+    }
+    let schema = schema();
+    let takes = schema["properties"].as_object()?;
+    let needs = schema["required"].as_array().is_some_and(|r| !r.is_empty());
+    if !needs || given.keys().any(|k| takes.contains_key(k)) {
+        return None;
+    }
+    let takes = takes.iter().map(|(name, about)| {
+        let words = about["enum"].as_array().into_iter().flatten();
+        let words = words.filter_map(Value::as_str).collect::<Vec<_>>();
+        match words[..] {
+            [] => format!("`{name}`"),
+            _ => format!("`{name}` ({})", words.join(", ")),
+        }
+    });
+    Some(format!(
+        "Not run: `{tool}` has no `{}`. It takes {}. Send them as they are, not as text inside another one.",
+        given.keys().cloned().collect::<Vec<_>>().join("`, `"),
+        takes.collect::<Vec<_>>().join(", ")
+    ))
+}
+
 /// The answer to an MCP JSON-RPC message for the bridge offering `tools`.
 pub fn mcp_request(msg: &Value, tools: &[crate::llm::ToolSpec]) -> Rpc {
     let id = msg.get("id").cloned().unwrap_or(Value::Null);
@@ -1978,11 +2034,7 @@ pub fn mcp_request(msg: &Value, tools: &[crate::llm::ToolSpec]) -> Rpc {
             "description": t.description,
             "inputSchema": t.parameters,
             "annotations": {"readOnlyHint": matches!(t.name.as_str(), "docs" | "recall" | "skill")},
-            // Ten load without a search step: the daily file and command tools, and the ones
-            // every chat is told to use (`task` before each message, `skill` by the skills
-            // list, memory, visuals). `task` and `skill` took the places of `note` and
-            // `notify`, which are used when the user asks and are found by name then.
-            "_meta": {"anthropic/alwaysLoad": matches!(t.name.as_str(), "bash" | "read" | "edit" | "write" | "grep" | "glob" | "whiteboard" | "memory" | "task" | "skill")},
+            "_meta": {"anthropic/alwaysLoad": known_from_the_start(&t.name)},
         })).collect::<Vec<_>>()}),
         "tools/call" => {
             let p = msg.get("params").unwrap_or(&Value::Null);
@@ -3593,11 +3645,34 @@ mod tests {
     }
 
     #[test]
+    fn a_guess_is_told_what_the_tool_takes() {
+        let action = json!({"enum": ["list", "wake"]});
+        let schema = json!({"properties": {"action": action, "id": {}}, "required": ["action"]});
+        let packed = json!({"command": "{\"action\": \"wake\"}"});
+        let why = guessed("job", &packed, || schema.clone()).unwrap();
+        assert!(
+            why.contains("`job` has no `command`") && why.contains("`action` (list, wake), `id`"),
+            "{why}"
+        );
+        // What names something it takes, or nothing at all, is the tool's own to answer.
+        for own in [
+            json!({"action": "wake", "command": ""}),
+            json!({"id": "job-1"}),
+            json!({}),
+        ] {
+            assert_eq!(guessed("job", &own, || schema.clone()), None);
+        }
+        // These the model has seen, and some go by other names as well.
+        let read = json!({"properties": {"path": {}}, "required": ["path"]});
+        assert_eq!(guessed("read", &json!({"file_path": "a"}), || read), None);
+    }
+
+    #[test]
     fn the_bridge_speaks_mcp() {
         let tools = vec![crate::llm::ToolSpec {
             name: "task".into(),
             description: "Ledger".into(),
-            parameters: json!({"type": "object", "properties": {}}),
+            parameters: json!({"type": "object", "properties": {}}).into(),
         }];
         let Rpc::Reply(init) = mcp_request(
             &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}),

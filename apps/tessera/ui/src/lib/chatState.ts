@@ -1,6 +1,6 @@
 // What a chat is doing: the one place that decides it, for its row in the list, its tab, its
-// window and the phone (components/StateLine.tsx draws it). In this order: what it needs from the
-// person, a message to it that did not get out, what it does, what it waits for, what goes on without
+// window and the phone (components/StateLine.tsx draws it). In this order: what was pressed for it and
+// waits for the network, what it needs from the person, a message to it that did not get out, what it does, what it waits for, what goes on without
 // it in the background, why it stopped, what came out that nobody has seen.
 // The words come with the chat itself (SessionInfo.now, crates/core/src/engine/chat_now.rs): right
 // also for a chat this device never opened, and never a command, a search, an address or an ID.
@@ -33,8 +33,13 @@ type Doing = Pick<ChatState, "words" | "since">;
 const [line, setLine] = createSignal<(id: string) => Doing | null | undefined>(() => undefined);
 export { setLine };
 
+/** What was pressed without a network and is done when that is back (lib/outbox.ts), by chat: "Stop waits for the network". */
+export const [kept, setKept] = createSignal<Record<string, string>>({});
+
 /** What this device knows beside the chat's own words. */
 interface Here {
+  /** What was pressed here and waits for the network. */
+  kept?: string;
   /** It waits for the person, as an older server tells it. */
   asks?: boolean;
   /** Its answer is on no screen yet, on any device (as an older server's notifications tell it). */
@@ -56,9 +61,9 @@ interface Here {
 const atWork = (info: SessionInfo) => /^(running|awaiting_approval|compacting)$/.test(info.status);
 
 /**
- * What of its own it waits for, in the same words in the lists and in its turn's line (lib/turnState.ts). `still`:
- * nothing goes on for it meanwhile (its model doesn't answer), so for how long it has worked is not the question.
- * `helpers`: they do.
+ * What of its own it waits for, in the same words in the lists and in its turn's line (lib/turnState.ts). One that rests
+ * says that it goes on by itself, and when it looks again. `still`: nothing goes on for it meanwhile (its model doesn't
+ * answer), so for how long it has worked is not the question. `helpers`: they do.
  */
 export function waitOf(info: SessionInfo, t: number) {
   const now = info.now, model = atWork(info) && (info.local_model_wait || info.waiting);
@@ -66,7 +71,8 @@ export function waitOf(info: SessionInfo, t: number) {
   if (!said) return;
   // How often a model was asked says nothing to the person: that it is asked again does.
   const [, words, why] = /^(Waiting for the local model): (.+)$/.exec(said) ?? [said, said.replace(/ \(\d+ of \d+\)$/, "")];
-  return { words, why, until: now?.until ? `until ${whenIn(now.until, true, t)}` : undefined, still: !!model || !!info.helper_queued, helpers: /\d helpers?\b/.test(words) };
+  const helpers = /\d helpers?\b/.test(words), rests = !atWork(info) && !info.helper_queued && !helpers, at = now?.until ? whenIn(now.until, true, t) : undefined;
+  return { words, why: why ?? (rests ? "goes on by itself" : undefined), until: at && (rests ? `looks again ${/^\d/.test(at) ? "at " : ""}${at}` : `until ${at}`), still: !!model || !!info.helper_queued, helpers };
 }
 
 /** A step's words stay until the next one, and so long (ms) into what the agent thinks after it. */
@@ -95,6 +101,7 @@ export function inBackground({ commands: all = [], background_jobs }: Pick<Sessi
 
 /** Nothing to say (it rests, and what came out was seen): undefined. */
 export function stateOf(info: SessionInfo, here: Here, t: number): ChatState | undefined {
+  if (here.kept) return { kind: "waiting", words: here.kept };
   const now = info.now ?? {};
   const needs = now.needs ?? [];
   if (needs.length) return { kind: "needs", words: needs[0].what, more: needs.length > 1 ? `and ${needs.length - 1} more` : undefined, since: needs[0].since };
@@ -156,7 +163,7 @@ const unsent = (s: SessionState) => s.pending.some((p) => p.refused) ? "refused"
 export function chatState(id: string | null | undefined, window = false): ChatState | undefined {
   // (One in the archive has no more here than its facts, until it is opened.)
   const s = id ? state.sessions[id] : undefined, info = chatInfo(id);
-  return info && stateOf(info, { asks: needsYou(id), unsent: window || !s ? undefined : unsent(s), unseen: !window && unseenChat(info.id) && !onScreen(info.id), seen: seenHere(info), inside: window, doing: () => line()(info.id), began: s?.turnStart, status: s?.statusSince },
+  return info && stateOf(info, { kept: kept()[info.id], asks: needsYou(id), unsent: window || !s ? undefined : unsent(s), unseen: !window && unseenChat(info.id) && !onScreen(info.id), seen: seenHere(info), inside: window, doing: () => line()(info.id), began: s?.turnStart, status: s?.statusSince },
     info.now?.step_over ? second() : clock());
 }
 

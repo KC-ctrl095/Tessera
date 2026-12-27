@@ -3,43 +3,21 @@
 // first time a chat has helpers.
 import { Show, createEffect } from "solid-js";
 import type { SessionInfo } from "../../proto/SessionInfo";
-import { isBusy, state, type SessionState } from "../../lib/store";
+import { botsWorkingFor, childSessions, reviewingMemory } from "../../lib/kin";
+import { isBusy, type SessionState } from "../../lib/store";
 import { onDemand } from "../../lib/onDemand";
 import { toolPresentation } from "../../lib/tools";
 import { plural } from "../../lib/util";
 import type { BotReply, UserEntry } from "../../lib/transcript";
 import { Icon } from "../icons";
 import type { ToolView } from "./ToolCard";
-
-/**
- * Subagent sessions of `parent` (they reach us through `session_updated`).
- * The harness's own helpers (the memory review) are not subagents the user
- * started: they are never listed.
- */
-export function childSessions(parentId: string): SessionInfo[] {
-  return Object.values(state.sessions)
-    .map((s) => s.info)
-    .filter((i) => i.parent_id === parentId && i.kind === "subagent" && !i.internal)
-    .sort((a, b) => a.created_at - b.created_at);
-}
-
-/** Bots working on something this chat handed them in the background (`message_bot`; `working_for`). */
-export function botsWorkingFor(parentId: string): SessionInfo[] {
-  return Object.values(state.sessions)
-    .map((s) => s.info)
-    .filter((i) => i.working_for?.session_id === parentId && !i.archived && isBusy(i))
-    .sort((a, b) => (a.working_for?.since ?? 0) - (b.working_for?.since ?? 0));
-}
+export { botsWorkingFor, childSessions };
 
 /** `details` of a `message_bot` call that handed the work over in the background. */
 export function handoffOf(details: unknown): { bot: string; sessionId: string } | null {
   const d = details as { bot?: unknown; session_id?: unknown; background?: unknown } | undefined;
   return d && d.background === true && typeof d.session_id === "string" && typeof d.bot === "string" ? { bot: d.bot, sessionId: d.session_id } : null;
 }
-
-/** The harness is reviewing this chat for memory right now (an internal helper is at work). */
-export const reviewingMemory = (parentId: string): boolean =>
-  Object.values(state.sessions).some((s) => s.info.internal && s.info.parent_id === parentId && isBusy(s.info));
 
 /** Only start calls can claim children; agents list/message/apply must not repeat their cards. */
 export function isHelperStart(name: string, args: unknown): boolean {
