@@ -24,6 +24,8 @@ export interface FollowOptions {
 
 /** How long after the last scroll event a gesture counts as over (ms). */
 const SETTLE_MS = 140;
+/** A finger rolls back a little as it lifts, and the page with it, which had run ahead of it: less than a line is no turn (px). */
+const TURN = 16;
 
 export class Follow {
   following = true;
@@ -36,6 +38,12 @@ export class Follow {
   private own = Number.NaN;
   private lastTop = 0;
   private reader = false;
+  /** The reader's last way down: where it began, how far it has come, and how far before the end it stopped. */
+  private from = 0;
+  private low = 0;
+  private stopped = Number.POSITIVE_INFINITY;
+  /** In this gesture they only pushed down, also where the push isn't the chat's (`consumed`) or a page tells of it. */
+  private downward = false;
   private gestureEnd = 0;
   /** Where the end was at the reader's last push, if that was towards it, and when that was. */
   private pushed = { end: 0, at: -Infinity };
@@ -71,6 +79,7 @@ export class Follow {
       this.off.push(() => t.removeEventListener(type, fn as EventListener, opts));
     };
     on(el, "wheel", (e: WheelEvent) => {
+      if (e.deltaY < 0) this.downward = false;
       if (e.ctrlKey || !e.deltaY || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
       if (this.consumed(e.target, e.deltaY)) return;
       this.wheel = e.isTrusted ? e : undefined;
@@ -80,6 +89,7 @@ export class Follow {
     const fingerAt = (y: number, target: EventTarget | null) => {
       const dy = this.lastY - y;
       this.lastY = y;
+      if (dy < 0) this.downward = false;
       if (dy && Math.abs(y - this.startY) > 3 && !this.consumed(target, dy)) {
         this.wheel = undefined;
         this.gesture(dy > 0, dy);
@@ -196,6 +206,8 @@ export class Follow {
 
   /** Where our last move or the reader's last scroll left the view, before any layout clamp since. */
   get top() { return this.lastTop; }
+  /** How far before the end, as it was painted then, the reader's way down stopped, if it led most of the way there. */
+  get short() { return this.low - this.from > this.stopped ? this.stopped : Infinity; }
 
   /**
    * An eased move of ours to `top` over `ms`. The reader's touch, wheel or drag ends it where it
@@ -257,6 +269,7 @@ export class Follow {
    */
   hand() {
     this.page = performance.now();
+    this.downward = false;
     const { top, at } = this.undone;
     this.undone.at = -Infinity;
     if (this.page - at > 100 || !this.following || this.gesturing) return;
@@ -280,6 +293,8 @@ export class Follow {
   carried() {
     const by = this.el.scrollTop - this.lastTop;
     this.own = this.lastTop += by;
+    this.from += by;
+    this.low += by;
     this.end += by;
     this.gestureEnd += by;
     this.aimed += by;
@@ -347,7 +362,11 @@ export class Follow {
       this.gapAtScroll = Number.POSITIVE_INFINITY;
       this.beforeResize = null;
       this.end = this.gestureEnd = end;
+      this.from = this.low = from;
+      this.stopped = Number.POSITIVE_INFINITY;
+      this.downward = true;
     }
+    this.downward &&= down;
     this.reader = true;
     // Down from the end nothing scrolls, and so no event says that they are there.
     if (down && !this.following && end - top <= this.repin) this.gapAtScroll = 0;
@@ -412,6 +431,7 @@ export class Follow {
         ? Math.min(gap, Math.max(0, this.end - top), pushed, this.beforeResize?.top === top ? this.beforeResize.gap : Infinity)
         : gap;
     const clamped = up && gap < 1;
+    const near = this.end - this.lastTop <= this.el.clientHeight;
     this.beforeResize = null;
     this.end = end;
     this.lastTop = top;
@@ -428,9 +448,14 @@ export class Follow {
       return;
     }
     if (!up && !down) return;
+    this.settle();
+    // Up while they only push down is none of theirs near the end: with a line that comes, the browser can lose the end it had reached.
+    if (up && this.downward && near) return;
     if (this.following && up && readerGap > this.repin) this.set(false);
     this.gapAtScroll = down ? readerGap : Infinity;
-    this.settle();
+    if (down) this.low = Math.max(this.low, top);
+    else if (this.low - top > TURN) this.from = this.low = top;
+    this.stopped = readerGap;
     // Capture before layout corrections run, not in a later animation frame.
     if (!this.following) this.o.onReaderScroll?.();
   }

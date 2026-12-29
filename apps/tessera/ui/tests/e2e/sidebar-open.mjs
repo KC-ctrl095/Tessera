@@ -1,7 +1,6 @@
-// A chat picked in the side menu shows: on a wide screen in a new tile, else in the place of the one that is open
-// (press.mjs has the sizes). A tile already showing it just gets the focus. Its ⋯ menu has the one other way: "Open
-// in selected tile" where a press opens a new one, else "Open beside" (a folded phone, one tile at a time: "Open in a
-// new tile"). Bots likewise.
+// A chat picked in the side menu gets a tile of its own on every screen, the one that was open stays (press.mjs has the
+// sizes). A tile already showing it just gets the focus. Its ⋯ menu has the one other way: "Open in selected tile". Bots
+// likewise.
 import { BESIDE, SHOTS, check, device, finish, mock, run, sidebarPick, signIn, sleep } from "./cdp.mjs";
 
 const A = "ses_7d3a91e5c4b2"; // "Add a /healthz endpoint"
@@ -26,10 +25,6 @@ const openDrawer = async (p) => {
   await p.eval(`__mod('lib/ui.ts').then((u) => u.setDrawerOpen(true))`);
   await p.waitFor(`document.querySelector('.drawer-layer.open') && new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.drawer-panel')).transform).m41 === 0`, 4000).catch(() => {});
   await sleep(150);
-};
-const closeMenu = async (p) => {
-  await p.key("Escape", "Escape", 0, 27);
-  await sleep(250);
 };
 /** The ⋯ of a chat (or bot) row whose text has `text`, in `root`. */
 const moreOf = (p, root, text) =>
@@ -101,73 +96,46 @@ run(async () => {
     await p.close();
   }
 
-  // ── a laptop: a press takes the place of the open chat, beside it is asked for ──
-  {
+  // ── a laptop, a phone, the phone unfolded: the same ──
+  for (const [label, w, h, touch] of [["laptop", 1440, 900, false], ["folded", 344, 882, true], ["unfolded", 690, 829, true]]) {
     await mock("/__mock/reset");
     await mock("/__mock/mosaics/reset");
     const p = await device();
-    await p.viewport(1440, 900);
-    await signIn(p, "Side menu laptop");
-    await ws(p, `return m.openSession('${A}', { pane: m.workspace.focused() })`);
-    await sleep(700);
-    const tA = await shows(p, A);
-    await p.clickText(".sidebar .srow-main", "Summarize RFC");
-    await until(async () => !!(await shows(p, B)));
-    await sleep(300);
-    check((await tiles(p)) === 1 && (await shows(p, B)) === tA && !(await shows(p, A)) && (await focusedChat(p)) === B, "laptop: a chat clicked in the side menu takes the place of the open one", { n: await tiles(p), tA, tB: await shows(p, B) });
-    await p.clickText(".sidebar .srow-main", "healthz", BESIDE);
-    await until(async () => !!(await shows(p, A)));
-    await sleep(300);
-    check((await tiles(p)) === 2 && (await shows(p, B)) === tA && (await focusedChat(p)) === A, "laptop: with Ctrl it opens beside it", { n: await tiles(p) });
-    await p.clickText(".sidebar .srow-main", "Summarize RFC");
-    await until(async () => (await focusedChat(p)) === B);
-    await sleep(300);
-    check((await tiles(p)) === 2 && (await focusedChat(p)) === B, "laptop: a chat already in a tile: that tile gets the focus, no second one");
-    const b = await moreOf(p, ".sidebar", "Fix flaky websocket");
-    await p.mouse(b.x, b.y);
-    await p.waitFor(`document.querySelector('.menu-pop .menu-item')`, 3000).catch(() => {});
-    const labels = await menuLabels(p);
-    check(labels.filter((l) => l.startsWith("Open")).join() === "Open beside", "laptop: a chat's ⋯ menu: Open beside, and no other way", labels);
-    await p.clickText(".menu-pop .menu-item", "Open beside");
-    await until(async () => !!(await shows(p, C)));
-    await sleep(300);
-    check((await tiles(p)) === 3 && (await focusedChat(p)) === C && !!(await shows(p, A)) && !!(await shows(p, B)), "laptop: Open beside gives the chat a tile of its own, the others stay", { n: await tiles(p) });
-    check(p.errors.length === 0, "laptop: no script errors", p.errors.slice(0, 3));
-    await p.close();
-  }
-
-  // ── the phone: a tap takes the place of the open chat; the menu offers a tile of its own ──
-  for (const [label, w, h, want] of [["folded", 344, 882, "Open in a new tile"], ["unfolded", 690, 829, "Open beside"]]) {
-    await mock("/__mock/reset");
-    await mock("/__mock/mosaics/reset");
-    const p = await device();
-    await p.viewport(w, h, true, 2.625);
+    await p.viewport(w, h, touch, touch ? 2.625 : 1);
     await signIn(p, `Side menu ${label}`);
     await ws(p, `return m.openSession('${A}', { pane: m.workspace.focused() })`);
     await sleep(700);
-    const n0 = await tiles(p);
-    await openDrawer(p);
-    const row = await p.eval(`(() => { const r = [...document.querySelectorAll('.drawer-layer.open .srow-main')].find((e) => e.textContent.includes('Summarize RFC')); const x = r.getBoundingClientRect(); return { x: x.x + 40, y: x.y + x.height / 2 }; })()`);
-    await p.tap(row.x, row.y);
-    await p.waitFor(`!document.querySelector('.drawer-layer.open')`, 4000).catch(() => {});
-    await sleep(400);
-    check(!(await p.eval(`!!document.querySelector('.drawer-layer.open')`)), `${label}: the side menu closes`);
-    check((await tiles(p)) === n0 && (await focusedChat(p)) === B && !(await shows(p, A)), `${label}: a tapped chat takes the place of the one on screen`, { n0, n: await tiles(p) });
-    await openDrawer(p);
-    const b = await moreOf(p, ".drawer-layer.open", "Fix flaky websocket");
-    await p.tap(b.x, b.y);
+    const tA = await shows(p, A), list = touch ? ".drawer-layer.open" : ".sidebar";
+    const press = async (at) => (await (touch ? p.tap(at.x, at.y) : p.mouse(at.x, at.y)), await sleep(400));
+    const closes = () => p.waitFor(`!document.querySelector('.drawer-layer.open')`, 4000).then(() => true, () => false);
+    if (touch) await openDrawer(p);
+    await press(await p.eval(`(() => { const r = [...document.querySelectorAll('${list} .srow-main')].find((e) => e.textContent.includes('Summarize RFC')); const x = r.getBoundingClientRect(); return { x: x.x + 40, y: x.y + x.height / 2 }; })()`));
+    await until(async () => !!(await shows(p, B)));
+    if (touch) check(await closes(), `${label}: the side menu closes`);
+    const tB = await shows(p, B);
+    check((await tiles(p)) === 2 && (await shows(p, A)) === tA && !!tB && (await focusedChat(p)) === B, `${label}: a chat picked in the side menu has a tile of its own, the one that was open stays`, { n: await tiles(p), tA, tB });
+    if (touch) await openDrawer(p);
+    await press(await moreOf(p, list, "Fix flaky websocket"));
     await p.waitFor(`document.querySelector('.menu-pop .menu-item')`, 3000).catch(() => {});
     await sleep(200);
     const labels = await menuLabels(p);
-    check(labels.filter((l) => l.startsWith("Open")).join() === want, `${label}: a chat's ⋯ menu offers “${want}”, and no other way`, labels);
+    check(labels.filter((l) => l.startsWith("Open")).join() === "Open in selected tile", `${label}: a chat's ⋯ menu: Open in selected tile, and no other way`, labels);
     await p.shot(`${SHOTS}/sidebar-open-menu-${label}.png`);
-    const before = await tiles(p);
-    await p.clickText(".menu-pop .menu-item", want);
+    await p.clickText(".menu-pop .menu-item", "Open in selected tile");
     await until(async () => !!(await shows(p, C)));
     await sleep(500);
-    check((await tiles(p)) === before + 1 && (await focusedChat(p)) === C, `${label}: ${want} does that`, { before, n: await tiles(p) });
-    check(!(await p.eval(`!!document.querySelector('.drawer-layer.open')`)), `${label}: …and the side menu closes`);
-    if (label === "folded") await closeMenu(p);
+    check((await tiles(p)) === 2 && (await shows(p, C)) === tB && !(await shows(p, B)) && (await shows(p, A)) === tA && (await focusedChat(p)) === C, `${label}: …which puts it into the selected tile`, { n: await tiles(p), c: await shows(p, C), tB });
+    if (touch) check(await closes(), `${label}: …and the side menu closes`);
+    if (!touch) {
+      await p.clickText(".sidebar .srow-main", "healthz");
+      await until(async () => (await focusedChat(p)) === A);
+      await sleep(300);
+      check((await tiles(p)) === 2 && (await focusedChat(p)) === A, `${label}: a chat already in a tile: that tile gets the focus, no second one`);
+      await p.clickText(".sidebar .srow-main", "Summarize RFC", BESIDE);
+      await until(async () => !!(await shows(p, B)));
+      await sleep(300);
+      check((await tiles(p)) === 3 && (await focusedChat(p)) === B, `${label}: with Ctrl it opens beside them as well`, { n: await tiles(p) });
+    }
     check(p.errors.length === 0, `${label}: no script errors`, p.errors.slice(0, 3));
     await p.close();
   }

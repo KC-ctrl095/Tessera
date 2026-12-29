@@ -199,7 +199,7 @@ run(async () => {
   await phone.tap(b.cx, b.cy);
   await sleep(700);
   const newOne = await ws(phone, `const id = m.workspace.focused(); return { id, chat: m.workspace.panes[id].content.type === 'chat' && !m.workspace.panes[id].content.sessionId, n: m.workspace.order().length, menu: !!document.querySelector('.menu-pop') }`);
-  check(newOne.chat && !!wasAt.chat && newOne.id === wasAt.id && newOne.n === wasOpen && !newOne.menu, "a press on it is a new chat in the place of the one that is open, as on every other device", { newOne, wasAt, wasOpen });
+  check(newOne.chat && !!wasAt.chat && newOne.id !== wasAt.id && newOne.n === wasOpen + 1 && !newOne.menu && (await ws(phone, `return m.workspace.panes['${wasAt.id}']?.content.sessionId`)) === wasAt.chat, "a press on it is a new chat on a page of its own, the one that was open stays", { newOne, wasAt, wasOpen });
   await ws(phone, `m.closePane()`);
   await sleep(500);
   b = await visBox(phone, `.pane .head-new`);

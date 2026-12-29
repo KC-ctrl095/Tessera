@@ -1,8 +1,25 @@
 **Get it:** [Windows](https://github.com/KC-ctrl095/Tessera/releases/latest/download/tessera-desktop-windows-x86_64-setup.exe) · [Android](https://github.com/KC-ctrl095/Tessera/releases/latest/download/tessera-android-arm64.apk) · Linux and Mac: one line in a terminal, under **Install** below.
 
-## What's new in 0.3.1
+## What's new in 0.3.2
 
-The same Tessera, faster and lighter everywhere. Nothing new to learn, and nothing was taken away. The short version is here. The [changelog](https://github.com/KC-ctrl095/Tessera/blob/main/CHANGELOG.md) explains every change.
+A small version. It repairs what went wrong and changes nothing else. Some of the repairs are about security, so please take it. The [changelog](https://github.com/KC-ctrl095/Tessera/blob/main/CHANGELOG.md) explains every change.
+
+- **Security: a tap in a page that an agent shows can't allow a command.** On a phone, **Allow once** on a card below it could come under your finger just then and take the tap.
+- **Security: what a project's Claude skills start is shown** before you allow its setup, also where its files hid it. And deleting by way of a linked folder asks first.
+- **An agent that wants to change a file outside the chat's folder asks**, also through a link or with `..` in the path. Before, it was refused without asking you, so you couldn't allow it.
+- **A press on a chat never takes another one away.** It opens beside those that are open, or alone in front of them where there is no room.
+- **Back closes what was opened last**, never the chat beside it, and it no longer brings back every chat you closed, one by one.
+- **Writing on a tablet:** while its keyboard is open, the chat you write in has all the height that is left.
+- **A chat stays where you were reading** while another one is in front of it.
+- **What you send stays in view.** On an unfolded phone with its keyboard open, or in a small tile, the chat could be empty until the answer began.
+- **An answer is followed again from its last line on.** Scrolled down to it by hand, a phone's chat mostly stood still while the answer went on below.
+- **A press on a card counts**, also when a new line moves the card away at that very moment.
+- **A picture in the message box opens by a click**, right up to its X.
+- **Search finds what is there, the first time too.** On a slow disk the first search after a start could say "No results" although there were many.
+
+## What 0.3.1 brought
+
+The same Tessera, faster and lighter everywhere. This is for you if you come from 0.3.0 or an older version.
 
 - **Phones: take this one soon.** A message that waited for the network kept the phone's processor at full speed until it was sent, and whoever had never touched a notification setting got no alerts once the app was away for a while. Both are repaired.
 - **A chat that waits for long work says so, and goes on.** While a training or a download runs for hours, the list and the chat say what it waits for and when it looks again. When the work is over, it goes on by itself.
@@ -17,7 +34,7 @@ The same Tessera, faster and lighter everywhere. Nothing new to learn, and nothi
 
 ## Install
 
-**You have 0.3.0?** Open **Settings → Updates** and press **Update**. That is all.
+**You have 0.3.0 or 0.3.1?** Open **Settings → Updates** and press **Update**. That is all.
 
 **Coming from 0.2.0 or 0.1.0?** Install this version once more as below. Your chats and settings stay. From then on it is one press.
 

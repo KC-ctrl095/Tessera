@@ -6,8 +6,7 @@ import { createStore } from "solid-js/store";
 import { api, call, setState } from "./store";
 import { argsObject } from "./tools";
 import { toastError } from "./ui";
-import { ownRow } from "./util";
-import { askServerToShowBeside, focusPane, openBoard, paneShowingBoard, workspace } from "./workspace";
+import { focusPane, openBoard, workspace } from "./workspace";
 
 export type BoardKind = BoardContent["type"];
 
@@ -45,34 +44,21 @@ export function pageTitle(raw: string): string {
 }
 
 /**
- * Show something beside a chat yourself (a web page, an image, notes): the
- * server puts its tile next to the chat's, and the agent can look at it.
- * Resolves with the board, or null when it was refused.
+ * Show something beside a chat yourself (a web page, an image, notes): in a
+ * tile where the person is, and the agent can look at it. Resolves with the
+ * board, or null when it was refused.
  */
 export async function showBesideChat(sessionId: string, title: string, content: BoardContent): Promise<Whiteboard | null> {
   let b: Whiteboard;
-  // Before asking: the server's tile can arrive before its reply does.
-  askServerToShowBeside(sessionId);
   try {
-    b = await api.createBoard(sessionId, title.trim(), content, ownRow());
+    // (Its tile is opened here, as everything that is pressed: the server adds none.)
+    b = await api.createBoard(sessionId, title.trim(), content, true);
   } catch (e) {
     toastError(e, "It couldn't be shown");
     return null;
   }
   setState("boards", b.id, b);
-  // The server adds the tile to the shared layout (it usually arrives with the
-  // reply); when it didn't, or the chat's tile isn't shared (a phone's never is), open one here.
-  const reveal = (tries: number) => {
-    const tile = paneShowingBoard(b.id);
-    if (tile) {
-      // One tile at a time on phones: go to it, or it would appear off screen.
-      if (workspace.mode() === "mobile") focusPane(tile);
-      return;
-    }
-    if (tries > 0) setTimeout(() => reveal(tries - 1), 300);
-    else openBoard(b.id);
-  };
-  setTimeout(() => reveal(ownRow() ? 0 : 4), 60);
+  openBoard(b.id);
   return b;
 }
 

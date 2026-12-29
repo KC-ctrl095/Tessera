@@ -3,13 +3,16 @@ import { For, Match, Show, Switch, batch, createComputed, createEffect, createMe
 import { Dynamic } from "solid-js/web";
 import { liveDrag, press, tileParts, type Landing } from "../lib/dragState";
 import { requestClosePane } from "../lib/actions";
+import { keyboard } from "../lib/frameMemory";
 import { prefs } from "../lib/prefs";
 import { stateWords } from "../lib/chatState";
 import { gapBefore, partAt, rowOf, shiftTo } from "../lib/row";
-import { botById, state } from "../lib/store";
+import { botById, chatInfo, isBusy, state } from "../lib/store";
+import { isDesktopApp } from "../lib/native";
 import { overviewOpen, setDrawerOpen, setOverviewOpen } from "../lib/ui";
 import { clamp, reducedMotion, touchUi } from "../lib/util";
 import {
+  READ,
   equalizeDivider,
   focusBeside,
   focusPane,
@@ -40,7 +43,6 @@ import { Icon } from "./icons";
 import { StateSign } from "./StateLine";
 import { ALT, TopBar } from "./TopBar";
 import { PaneContext } from "./PaneContext";
-import { useBackToClose } from "./primitives";
 import { onDemand, type OnDemand } from "../lib/onDemand";
 
 /** A note tile (and its styles): loaded with the first note shown, or soon after start when there are notes. */
@@ -55,6 +57,9 @@ const MIN_PANE_PX = 240;
 const TABS_H = 34;
 
 const EPS = 1e-4;
+
+/** Something one writes in, maybe in a page an agent shows: on a touch screen its keyboard comes up for it. */
+const takesText = (el: Element | null) => !!el?.matches('textarea, input, [contenteditable="true"], iframe');
 
 export function Workspace(props: { drawer: boolean }) {
   let area!: HTMLDivElement;
@@ -74,6 +79,8 @@ export function Workspace(props: { drawer: boolean }) {
   const monocle = () => tiled() && workspace.layoutKind() === "monocle" && multi() && !workspace.maximized();
   /** A foldable's whole screen for one tile at a time (the button in its header); the same again: two side by side. */
   const solo = createMemo(() => mode() === "dual" && multi() && !!workspace.maximized());
+  /** Elsewhere: one tile in front of the others, over the whole mosaic. */
+  const front = createMemo(() => tiled() && multi() && !!workspace.maximized());
   const visibleCount = () => (mode() === "mobile" || solo() ? 1 : mode() === "dual" ? clamp(count(), 1, 2) : count());
   const gap = () => (mode() === "mobile" ? 0 : prefs.gaps);
 
@@ -104,6 +111,24 @@ export function Workspace(props: { drawer: boolean }) {
     was = { vis, at };
     setPage(at);
   });
+  // A keyboard on the screen takes the lower part of it while somebody writes. The mosaic stays laid out for the whole (a chat
+  // pressed now has its place there too), and a tile that is too low to be read then has all the height that is left for as
+  // long as it is written in: what is above or below it waits behind it.
+  /** The height that is left over the keyboard. 0: none is up. */
+  const [left, setLeft] = createSignal(0);
+  const [writing, setWriting] = createSignal<string>();
+  const tall = createMemo(() => {
+    const id = writing(), all = workspace.geometry().panes, r = id && id === workspace.focused() && !workspace.maximized() && all.get(id);
+    if (!left() || !r || r.h > 1 - EPS || r.h * left() >= READ.h) return;
+    let { x, w } = r;
+    // (What it would cover in part waits behind it as well.)
+    for (let had = 0; had !== w; ) {
+      had = w;
+      for (const o of all.values()) if (o.x < x + w - EPS && o.x + o.w > x + EPS) [x, w] = [Math.min(x, o.x), Math.max(x + w, o.x + o.w) - Math.min(x, o.x)];
+    }
+    return { id, x, y: 0, w, h: 1 };
+  });
+  const behind = (r: Rect) => { const t = tall(); return !!t && r.x > t.x - EPS && r.x + r.w < t.x + t.w + EPS; };
   // One tile takes the whole screen at once. The others get their new width when it has covered them, not in full view.
   const [covered, setCovered] = createSignal(true);
   let covering: ReturnType<typeof setTimeout> | undefined;
@@ -120,18 +145,40 @@ export function Workspace(props: { drawer: boolean }) {
   }));
 
   onMount(() => {
-    const ro = new ResizeObserver(() => {
-      workspace.setAreaSize({ w: area.clientWidth, h: area.clientHeight });
-    });
+    // Not while a finger is on the screen: what it presses must not move away before it is lifted and the press is told of.
+    let held = false;
+    const field = () => { const el = document.activeElement; if (!held && takesText(el)) setWriting(el!.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId); };
+    /** What the system keeps of the screen for itself (`bars`). Its keyboard is what takes a good deal more while somebody writes
+     *  (`keys`), and it can come back seconds after the screen was turned: no clock says which it is. (A window made lower with
+     *  the focus in a field is taken for it as well. That does no harm, and it ends with the focus.) */
+    let bars = 0, keys = 0;
+    const measure = () => {
+      const off = Math.max(0, screen.height - window.innerHeight), w = area.clientWidth, h = area.clientHeight, all = size(), el = document.activeElement;
+      if (off < bars + 100 || !(touchUi() && !isDesktopApp && takesText(el))) bars = off;
+      keyboard.takes = keys = off - bars;
+      if (keys && el?.tagName === "IFRAME") field();
+      const high = h + (tiled() ? keys : 0);
+      batch(() => { setLeft(tiled() && keys ? h : 0); workspace.setAreaSize({ w, h: keys && Math.abs(high - all.h) < 3 ? all.h : high }); });
+    };
+    const ro = new ResizeObserver(measure);
     ro.observe(area);
-    onCleanup(() => ro.disconnect());
+    const lifted = () => setTimeout(() => { held = false; field(); }, 60);
+    const ear = new AbortController(), on = { capture: true, signal: ear.signal };
+    document.addEventListener("focusin", field, on);
+    document.addEventListener("pointerdown", () => { held = true; }, on);
+    document.addEventListener("pointerup", lifted, on);
+    document.addEventListener("pointercancel", lifted, on);
+    // (The window itself can have got lower meanwhile. And the new size of a turned screen can be known a moment later than the page's.)
+    document.addEventListener("focusout", () => { if (keys) setTimeout(measure, 600); }, on);
+    screen.orientation?.addEventListener("change", () => setTimeout(measure, 300), on);
+    onCleanup(() => { ro.disconnect(); ear.abort(); });
   });
 
   // ── tile geometry ──────────────────────────────────────────────────────
   const tileRect = (id: string): Rect => {
-    const max = workspace.maximized();
+    const max = workspace.maximized(), t = tall();
     if (max === id) return { x: 0, y: 0, w: 1, h: 1 };
-    return workspace.geometry().panes.get(id) ?? { x: 0, y: 0, w: 1, h: 1 };
+    return (t?.id === id ? t : workspace.geometry().panes.get(id)) ?? { x: 0, y: 0, w: 1, h: 1 };
   };
 
   /** Inset a fractional rect by the gap: full gap on outer edges, half between tiles. */
@@ -157,7 +204,7 @@ export function Workspace(props: { drawer: boolean }) {
   const pxRect = (id: string): Rect => fracPx(tileRect(id));
   /** A part of the mosaic (fractions) in pixels, with the gaps tiles there would have. */
   const fracPx = (r: Rect): Rect => {
-    const a = size();
+    const a = { w: size().w, h: left() || size().h };
     const g = gap();
     const h = g / 2;
     const l = r.x <= EPS ? g : h;
@@ -190,7 +237,7 @@ export function Workspace(props: { drawer: boolean }) {
     if (m === "tile") for (const id of ids) rects.set(id, pxRect(id));
     else if (m === "dual") for (const id of ids) rects.set(id, rowRect(id));
     const was = last;
-    const now = (last = { rects, key: `${act}|${m}|${Math.round(a.w)}x${Math.round(a.h)}`, active: act, full, shift: tiled() ? 0 : shift(), first: start() });
+    const now = (last = { rects, key: `${act}|${m}|${Math.round(a.w)}x${Math.round(a.h)}|${left()}`, active: act, full, shift: tiled() ? 0 : shift(), first: start() });
     const { rects: prev } = was, next = rects;
     const sameFrame = now.key === was.key;
     const dir = Math.sign(act - was.active);
@@ -272,10 +319,11 @@ export function Workspace(props: { drawer: boolean }) {
   const paneStyle = (id: string) => {
     if (!onActive(id)) return { display: "none" };
     if (tiled()) {
-      const max = workspace.maximized();
-      const hidden = (!!max && max !== id) || (monocle() && workspace.focused() !== id);
+      const max = workspace.maximized(), r = tileRect(id);
+      const hidden = !within(id, 0) || (tall()?.id !== id && behind(r));
       return {
-        ...insetStyle(tileRect(id)),
+        ...insetStyle(r),
+        "content-visibility": drawn(id) ? undefined : ("hidden" as const),
         visibility: hidden ? ("hidden" as const) : undefined,
         "pointer-events": hidden ? ("none" as const) : undefined,
         "z-index": max === id ? 4 : undefined,
@@ -287,6 +335,7 @@ export function Workspace(props: { drawer: boolean }) {
       top: `${g}px`,
       width: `${r.w}px`,
       height: `calc(100% - ${g * 2}px)`,
+      "content-visibility": drawn(id) ? undefined : ("hidden" as const),
       // It grows over its neighbour.
       "z-index": solo() && workspace.maximized() === id ? 4 : undefined,
     };
@@ -309,20 +358,53 @@ export function Workspace(props: { drawer: boolean }) {
   const [gliding, setGliding] = createSignal(false);
   const sliding = () => swiping() || gliding();
   let stopGlide: (() => void) | undefined;
-  const turn = () => {
+  /** The first and the last page it was at since it stood still: these and all between them pass by. */
+  let passes: [number, number] | undefined;
+  const turn = (from = start()) => {
     stopGlide?.();
-    if (tiled() || reducedMotion()) return;
+    if (tiled() || reducedMotion()) return void (passes = undefined);
+    passes = [Math.min(from, passes?.[0] ?? from), Math.max(from, passes?.[1] ?? from)];
     setGliding(true);
-    stopGlide = afterMotion(track, "transition", "transform", "--t-slow", () => setGliding(false));
+    stopGlide = afterMotion(track, "transition", "transform", "--t-slow", () => {
+      passes = undefined;
+      setGliding(false);
+    });
   };
   onCleanup(() => stopGlide?.());
-  let shown = "";
+  let shown = "", at = 0;
   createComputed(() => {
     const frame = `${workspace.active()}|${mode()}|${visibleCount()}|${Math.round(size().w)}|`;
     const now = frame + (order()[start()] ?? "");
-    if (now !== shown && shown.startsWith(frame)) turn();
+    if (now !== shown && shown.startsWith(frame)) turn(at);
     shown = now;
+    at = start();
   });
+  /** Nothing moves, and hasn't for a moment (one too long isn't seen, one too short is). */
+  const [still, setStill] = createSignal(true);
+  let calming: ReturnType<typeof setTimeout> | undefined;
+  createComputed(on(() => [sliding() || !covered(), front()], ([moves]) => {
+    clearTimeout(calming);
+    setStill(false);
+    if (!moves) calming = setTimeout(() => setStill(true), motionMs("--t-slow") + 400);
+  }, { defer: true }));
+  onCleanup(() => clearTimeout(calming));
+  /** Its chat is at work, so its page changes all the time. */
+  const busy = (id: string) => {
+    const c = workspace.panes[id]?.content;
+    return c?.type === "chat" && isBusy(chatInfo(c.sessionId));
+  };
+  /**
+   * What cannot be seen is not laid out and drawn: it costs nothing then, however many tiles are open and at work. In a tiling
+   * that is what the one in front covers. In a row it is all but the pages that pass by and those beside them, for a finger can
+   * bring them at any moment (as wide as the screen it can drag a pair). One at work beside a page that stands still is drawn
+   * as soon as that moves: drawn all the time it takes the frames from who reads and scrolls here (on a slow phone, with three
+   * at work, 138 in seven seconds instead of 317).
+   */
+  const drawn = (id: string) => {
+    if (tiled()) return !still() || within(id, 0);
+    const i = order().indexOf(id), s = start(), vis = visibleCount(), [a, b] = (gliding() && passes) || [s, s], pad = !still() ? vis : busy(id) ? 0 : 1;
+    return (i >= Math.min(a, s) - pad && i < Math.max(b, s) + vis + pad) || liveDrag()?.tileId === id;
+  };
   // Pointer events can arrive faster than frames: apply the latest position once per frame.
   let dragRaf = 0;
   let dragPending = 0;
@@ -390,20 +472,6 @@ export function Workspace(props: { drawer: boolean }) {
     };
     if (!reducedMotion()) glide = requestAnimationFrame(step);
   };
-
-  // On a touch screen the system's back gives the other tiles back (after a restart it leaves the app, as always).
-  let releaseBack: (() => void) | undefined;
-  createEffect(on(() => (mode() === "mobile" || !multi() ? null : workspace.maximized()), (full) => {
-    if (full) releaseBack ??= useBackToClose(() => {
-      releaseBack = undefined;
-      toggleMaximize(workspace.maximized());
-    });
-    else {
-      const done = releaseBack;
-      releaseBack = undefined;
-      done?.();
-    }
-  }, { defer: true }));
 
   // Two fingers pinching in (phones, foldables) open the Mosaic overview. Spread on one of two tiles, they give it
   // the whole screen, and pinching gives it back.
@@ -731,7 +799,9 @@ export function Workspace(props: { drawer: boolean }) {
   /** Whether a tile can be seen now (hidden ones pause what they render, e.g. whiteboards). While the row moves, or a
       tile grows over its neighbour, the ones beside the page are in view too. */
   const onScreen = (id: string) => !overviewOpen() && within(id, sliding() || !covered() ? 1 : 0);
-  createEffect(() => setSeenPanes(order().filter(onScreen).join(" ")));
+  // (One behind the tile that is written in is on the screen as far as its place goes, but nobody sees it.)
+  const covers = (id: string) => { const r = tall()?.id !== id && workspace.geometry().panes.get(id); return !!r && behind(r); };
+  createEffect(() => setSeenPanes(order().filter((id) => onScreen(id) && !(tiled() && covers(id))).join(" ")));
   createComputed(() => setShownPanes(order().filter((id) => within(id, 0)).join(" ")));
 
   // Only phones need the drawer button in a tile header (elsewhere the top bar has one).
@@ -739,12 +809,14 @@ export function Workspace(props: { drawer: boolean }) {
 
   // Both layouts read the same carousel window. On an unfolded phone its position belongs in the bar,
   // not in another row above the tiles. A phone has no bar.
-  const inPage = (i: number) => i >= start() && i < start() + visibleCount();
-  // With a mouse each mark leads to its tile; a finger swipes, and the marks are one picture.
-  const pages = () => count() > visibleCount() && (
-    <div class="ws-dots" role={touchUi() ? "img" : "group"} aria-label={mode() === "dual" ? `Tiles ${start() + 1} and ${start() + 2} of ${count()}` : `Tile ${start() + 1} of ${count()}`}>
+  const inPage = (i: number) => (front() ? order()[i] === workspace.maximized() : i >= start() && i < start() + visibleCount());
+  // With a mouse each mark leads to its tile; a finger swipes, and the marks are one picture. (Behind a tile that stands in
+  // front of the others there is nothing to swipe to: a finger presses the marks there.)
+  const picture = () => touchUi() && !front();
+  const pages = () => (front() || count() > visibleCount()) && (
+    <div class="ws-dots" role={picture() ? "img" : "group"} aria-label={visibleCount() === 2 && !front() ? `Tiles ${start() + 1} and ${start() + 2} of ${count()}` : `Tile ${order().findIndex((_, i) => inPage(i)) + 1} of ${count()}`}>
       <For each={order()}>
-        {(id, i) => <button type="button" disabled={touchUi()} classList={{ on: inPage(i()) }} data-state={paneCard(id).now?.kind} aria-label={paneCard(id).title} data-tip={paneCard(id).title} onClick={() => focusBeside(id)} />}
+        {(id, i) => <button type="button" disabled={picture()} classList={{ on: inPage(i()) }} data-state={paneCard(id).now?.kind} aria-label={paneCard(id).title} data-tip={paneCard(id).title} onClick={() => focusBeside(id)} />}
       </For>
     </div>
   );
@@ -858,7 +930,7 @@ export function Workspace(props: { drawer: boolean }) {
         </Show>
       </div>
 
-      <Show when={tiled() && multi() && !workspace.maximized() && !monocle()}>
+      <Show when={tiled() && multi() && !workspace.maximized() && !monocle() && !tall()}>
         <For each={dividerIds()}>
           {(id) => <Divider geom={() => dividerMap().get(id)} gap={gap()} area={() => area} onResizing={setResizing} />}
         </For>

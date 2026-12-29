@@ -519,6 +519,7 @@ const coverScrollbars = isDesktopApp && /Linux/.test(navigator.userAgent);
 interface Layer {
   close: () => unknown;
   idle?: () => boolean;
+  under?: boolean;
 }
 let pile: Layer[] = [];
 /** What presses of Back find to close, the next one last. */
@@ -588,11 +589,13 @@ if ((pages = page())) go(0);
  * While an overlay (sheet, dialog, drawer, overview) is open, Back closes it
  * instead of leaving the app. `close` returns `true` when it only went a step
  * back and stays open. While the layer is `idle` Back goes on to what lies
- * under it. Returns a function to call when the overlay closes by other means.
+ * under it. `under`: no overlay, but a step in the chats: whatever lies over
+ * them closes first, also when it was open before. Returns a function to call
+ * when the overlay closes by other means.
  */
-export function useBackToClose(close: () => unknown, idle?: () => boolean): () => void {
-  const layer = { close, idle };
-  pile.push(layer);
+export function useBackToClose(close: () => unknown, idle?: () => boolean, under = false): () => void {
+  const layer = { close, idle, under };
+  pile.splice(under ? pile.findLastIndex((l) => l.under) + 1 : pile.length, 0, layer);
   layersChanged();
   return () => drop(layer);
 }

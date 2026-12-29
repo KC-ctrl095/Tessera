@@ -208,6 +208,9 @@ run(async () => {
   check(ml.includes("Open in a tile") && !ml.some((x) => /^(Save|Download)/.test(x)) && ml.includes("Copy into shared notes"), "its menu opens it and makes a note", ml);
   await p.clickText(".menu-item", "Open in a tile");
   check(!!(await waitFor(async () => (await fileTiles(p)).find((x) => x.name === "todo.txt" && x.text?.includes("call the bank")))), "…Open in a tile shows its text");
+  // (The fifth tile stands alone in front of the others: closed, the chat is in view again.)
+  await p.eval(`__mod('lib/workspace.ts').then(m => { const x = Object.values(m.workspace.panes).find(x => x.content.type === 'file' && x.content.file.name === 'todo.txt'); if (x) m.closePane(x.id); })`);
+  await sleep(300);
 
   // A new window: the app's own page with just the file (no external page, no app started).
   console.log("— a new window");

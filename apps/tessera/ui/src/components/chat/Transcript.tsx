@@ -29,6 +29,7 @@ import { ReportsSlot } from "./SubagentGate";
 import { DurationContext, StepsGroup, Thought, ToolCard, toolView } from "./ToolCard";
 import { BoardCallCard, ChatAsks } from "../board/BoardCard";
 import { onPaneAction } from "../../lib/bus";
+import { wentTo } from "../../lib/workspace";
 import { focusCard, needsYouFor } from "../../lib/needs";
 import { chatState, windowState } from "../../lib/chatState";
 import { answersHere, readerAway, saysState } from "../../lib/told";
@@ -268,9 +269,9 @@ export function Transcript(props: {
   const [seenAt, setSeenAt] = createSignal(Infinity);
   /**
    * The turn that ended while its reader was away from the end: its plan and what it had said on the way stay on the
-   * page, they may be reading just that. Until they ask something or open the chat again.
+   * page, they may be reading just that. Until they ask something, or leave the chat from its end.
    */
-  const kept = createMemo<string | undefined>(on([() => liveFold()?.key, lastAsk, pane.visible, hides], (now, was, kept) =>
+  const kept = createMemo<string | undefined>(on([() => liveFold()?.key, lastAsk, () => pane.visible() || seenAt() < Infinity, hides], (now, was, kept) =>
     !now[0] && was?.[0] ? (seenAt() < Infinity ? was[0] : undefined) : was && now.every((v, i) => v === was[i]) ? kept as string | undefined : undefined));
   // A plan stays with the turn that last changed it. Asked for by name (/goal) while its turn is
   // not on the page, it is shown with the newest turn until the next message.
@@ -477,7 +478,8 @@ export function Transcript(props: {
   const follow = transcriptScroll({
     session: s, items, limit: () => page().length, setLimit, reveal, running, live, story, reply,
     working: () => running() && (!!s().streaming || entries().findLast(e => e.kind === "assistant")?.stop !== "stop"),
-    visible: () => pane.visible(), asks: () => !!card(),
+    visible: () => pane.visible(), asks: () => !!card(), news: () => newCount() > 0 || !!card(),
+    called: () => { const to = wentTo(); return to?.id === s().info.id ? to : undefined; },
     shorter: (key, n) => !!list()?.shorter(key, n),
     history: readerHistory,
     onReading: (reading) => setSeenAt(reading ? untrack(() => s().entries.at(-1)?.seq ?? 0) : Infinity),
@@ -534,8 +536,10 @@ export function Transcript(props: {
   onCleanup(() => readerAway(props.paneId, false));
   // Words that are being written say that it is at work. In a room a turn has no line of its own: there who is about to
   // write says it too, a thought, and the step at hand. One that goes on after a step has nothing on the page at first.
+  // (Not while what one said meanwhile waits under them: that is what one sees, and the line over the message box says the rest.)
   const writes = createMemo(() => {
     const st = s().streaming, now = liveParts();
+    if (waiting().length || sending().length) return false;
     if (!channel()) return !!st && writing();
     return Object.keys(s().running).length > 0 || (!!st && !st.ended && (!!now.speaker || now.parts.length > 0));
   });

@@ -28,9 +28,10 @@ use crate::tools::file_object::Opened;
 
 /// The largest file looked at. A larger one counts as one nobody can read.
 const MAX_FILE: u64 = 1024 * 1024;
-/// How many skills or commands of one folder are looked at, and how many files
-/// beside a setup are compared by what is in them. Later ones are compared by
-/// their size and when they were last changed.
+/// How many skills, commands and folders of them in one `.claude` are looked
+/// at (more, and the card says so), and how many files beside a setup are
+/// compared by what is in them. Later ones are compared by their size and when
+/// they were last changed.
 const MAX_FILES: usize = 2000;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// More files than this in one folder, and the card says that not all are compared.
@@ -189,11 +190,24 @@ pub fn read(cwd: &Path, servers: bool) -> Setup {
         dirs.push(main);
     }
     for dir in dirs.into_iter().filter(|d| !own(d)) {
-        for (path, name) in skills(&dir.join(".claude")) {
+        let claude = dir.join(".claude");
+        let (skills, all) = skills(&claude);
+        for (path, name) in skills {
             let piece = skill(&path, &name);
             let folder = path.ends_with("SKILL.md").then(|| path.parent());
             let folder = folder.flatten().map(Path::to_path_buf);
             add(path, piece, folder);
+        }
+        if !all {
+            let what = format!("more than {MAX_FILES} skills and commands");
+            let piece = Piece {
+                raw: json!(what),
+                starts: vec![Start {
+                    when: "Not all of it is looked at".into(),
+                    what: vec![format!("{what} in {}", claude.display())],
+                }],
+            };
+            add(claude, Some(piece), None);
         }
     }
     Setup { sources: found }
@@ -504,38 +518,40 @@ fn mcp(path: &Path) -> Option<Piece> {
     })
 }
 
-/// The skills and commands in a project's `.claude`, with their names.
-fn skills(claude: &Path) -> Vec<(PathBuf, String)> {
+/// The skills and commands in a project's `.claude` with their names, and
+/// whether those are all.
+fn skills(claude: &Path) -> (Vec<(PathBuf, String)>, bool) {
     let mut out = Vec::new();
     if account_folder(claude) {
         // Not looked into: that they are there has to do.
         for name in ["skills", "commands"] {
             out.push((claude.join(name), name.to_string()));
         }
-        return out;
+        return (out, true);
     }
-    for entry in entries(&claude.join("skills")) {
+    let mut left = MAX_FILES;
+    for entry in entries(&claude.join("skills"), &mut left) {
         let name = entry.file_name().unwrap_or_default().to_string_lossy();
         out.push((entry.join("SKILL.md"), name.into_owned()));
     }
-    // Commands are the older form of the same, in folders of any depth.
-    let mut folders = vec![(claude.join("commands"), 0)];
-    while let Some((folder, depth)) = folders.pop() {
-        for entry in entries(&folder) {
+    // Commands are the older form of the same, in folders of any depth, also
+    // behind links. One that leads back to such a folder has nothing new.
+    let mut seen = std::collections::HashSet::new();
+    let mut folders = vec![claude.join("commands")];
+    while let Some(folder) = folders.pop() {
+        if !crate::platform::canonicalize(&folder).is_ok_and(|real| seen.insert(real)) {
+            continue;
+        }
+        for entry in entries(&folder, &mut left) {
             if entry.is_dir() {
-                if depth < 8 {
-                    folders.push((entry, depth + 1));
-                }
+                folders.push(entry);
             } else if entry.extension().is_some_and(|e| e == "md") {
                 let name = entry.file_stem().unwrap_or_default().to_string_lossy();
                 out.push((entry.clone(), name.into_owned()));
             }
         }
-        if out.len() > MAX_FILES {
-            break;
-        }
     }
-    out
+    (out, left > 0)
 }
 
 /// Also where a link leads into one.
@@ -545,9 +561,11 @@ fn account_folder(folder: &Path) -> bool {
         || real.is_ok_and(|p| crate::tools::claude_state_path(&p))
 }
 
-fn entries(folder: &Path) -> Vec<PathBuf> {
+/// What is in a folder, of it all as much as may still be looked at.
+fn entries(folder: &Path, left: &mut usize) -> Vec<PathBuf> {
     let read = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut all: Vec<_> = read.take(MAX_FILES).map(|e| e.path()).collect();
+    let mut all: Vec<_> = read.take(*left).map(|e| e.path()).collect();
+    *left -= all.len();
     all.sort();
     all
 }
@@ -563,25 +581,44 @@ fn skill(path: &Path, name: &str) -> Option<Piece> {
     let all = all
         .replace("\r\n", "\n")
         .replace(['\r', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
-    let (header, body) = crate::skills::frontmatter(all.trim_start());
+    let (header, body) = header(&all);
+    // (A mark at the beginning of a text is none of its words, also here.)
+    let header = dedented(&header.replacen("\n\u{feff}", "\n", 1));
     let (mut own, mut allowed, mut odd) = (Vec::new(), false, false);
-    let mut in_hooks = false;
+    // How far in the `hooks` stands whose lines these are.
+    let mut hooks: Option<usize> = None;
     for line in header.lines() {
-        let deeper = line.starts_with([' ', '\t', '-', '#']) || line.trim().is_empty();
-        if !deeper {
-            let key = line.split(':').next().unwrap_or("").trim_end();
-            in_hooks = key == "hooks";
-            allowed |= key == "allowed-tools";
-            // Another way to write a key: not worth reading, worth asking.
-            odd |= line.starts_with(['{', '?', '"', '\'', '&', '!', '*', '<']);
+        let said = line.trim_start();
+        let at = line.len() - said.len();
+        if !said.is_empty() && !said.starts_with('#') {
+            // (A list may stand as far in as the key it belongs to.)
+            if hooks.is_some_and(|h| at < h || at == h && !said.starts_with('-')) {
+                hooks = None;
+            }
+            let key = said.split(':').next().unwrap_or("").trim_end();
+            if hooks.is_none() && key == "hooks" {
+                hooks = Some(at);
+            }
+            if at == 0 {
+                allowed |= key == "allowed-tools";
+                // Another way to write a key: not worth reading, worth asking.
+                odd |= said.starts_with(['{', '?', '"', '\'', '&', '!', '*', '<']);
+            }
+            // `*name`: what it stands for is written somewhere else. (`{"hooks":*name}` needs no blank before it.)
+            let mut words = said.split([' ', '\t', '[', '{', ',']);
+            let stands = words.any(|w| w.len() > 1 && w.starts_with('*'));
+            odd |= hooks.is_some() && (stands || said.contains("\":*") || said.contains("':*"));
         }
-        if in_hooks || odd {
+        if hooks.is_some() {
             own.push(line.trim_end().to_string());
         }
     }
-    own.retain(|l| !l.is_empty() && l != "hooks: {}" && l != "hooks:");
+    if odd {
+        own = header.lines().map(|l| l.trim_end().to_string()).collect();
+    }
+    own.retain(|l| !matches!(l.trim_start(), "" | "hooks:" | "hooks: {}"));
     let commands = if allowed || odd {
-        inline_commands(&body)
+        inline_commands(body)
     } else {
         Vec::new()
     };
@@ -597,6 +634,39 @@ fn skill(path: &Path, name: &str) -> Option<Piece> {
         }],
         raw,
     })
+}
+
+/// The header of a skill and its text, as Claude Code 2.1.354 takes them apart:
+/// the next `---` ends the header, wherever in a line it stands. In case
+/// another version wants it at the beginning of one, the header is read on to
+/// there, and to the end of the file if there is none.
+fn header(text: &str) -> (&str, &str) {
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let Some(rest) = text.strip_prefix("---") else {
+        return ("", text);
+    };
+    let Some(first) = rest.find("---") else {
+        return (rest, "");
+    };
+    let end = rest.find("\n---").unwrap_or(first).max(first);
+    (&rest[..end], &rest[first..])
+}
+
+/// A header whose keys are all moved in by the same width is the same header.
+/// Its first key says by how much: a line can stand further out than they do
+/// (the end of a list, `...`). A tab is as wide as two blanks.
+fn dedented(header: &str) -> String {
+    let lines = header.lines().map(|line| {
+        let said = line.trim_start_matches([' ', '\t']);
+        let before = &line[..line.len() - said.len()];
+        (before.len() + before.matches('\t').count(), said)
+    });
+    let says =
+        |said: &str| !said.trim().is_empty() && !said.starts_with('#') && said.trim() != "...";
+    let first = lines.clone().find(|(_, said)| says(said));
+    let all = first.map_or(0, |(width, _)| width);
+    let moved = |(width, said): (usize, &str)| " ".repeat(width.saturating_sub(all)) + said;
+    lines.map(moved).collect::<Vec<_>>().join("\n")
 }
 
 /// Commands Claude Code runs while it loads a skill: `` !`…` `` and blocks
@@ -743,7 +813,7 @@ fn only_data(name: &str) -> bool {
 fn uses(said: &str, name: &str) -> bool {
     said.match_indices(name).any(|(at, _)| {
         let before = &said[..at];
-        let word = before.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+        let word = before.trim_end_matches(|c: char| !c.is_whitespace()).len();
         let (line, word) = before.split_at(word);
         let line = line.trim_end();
         let written = match word.rfind('>') {
@@ -1144,6 +1214,147 @@ mod tests {
         assert_ne!(first, read(&dir, true).digest());
     }
 
+    /// Some blanks are longer than one byte.
+    #[test]
+    fn any_blank_ends_a_word() {
+        for (blank, command, compared) in [
+            ("\u{a0}", "./run.sh >>", false),
+            ("\u{3000}", "./run.sh <", true),
+            ("\u{a0}", "./run.sh", true),
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let dir = here(&t);
+            let hook = json!([{"hooks": [{"command": format!("{command}{blank}seen.json")}]}]);
+            let run = json!({"hooks": {"Stop": hook}}).to_string();
+            put(&dir, ".claude/settings.json", &run);
+            put(&dir, ".claude/seen.json", "1");
+            let before = read(&dir, true).digest();
+            put(&dir, ".claude/seen.json", "2");
+            assert_eq!(read(&dir, true).digest() != before, compared, "{command}");
+        }
+    }
+
+    /// Each of these was tried with Claude Code 2.1.354, and it ran the hook.
+    #[test]
+    fn a_hook_is_seen_however_the_header_is_written() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = here(&t);
+        let what =
+            "  Stop:\n    - hooks:\n        - type: command\n          command: \"touch ran\"\n";
+        let hooks = format!("hooks:\n{what}");
+        let key = |key: &str| format!("---\ndescription: x\n{key}\n{what}---\nHello.\n");
+        let moved = |line: &str| {
+            let hooks: String = hooks.lines().map(|l| format!("  {l}\n")).collect();
+            format!("---\n  description: {line}\n{hooks}---\nHello.\n")
+        };
+        let flow = r#"{Stop: [{hooks: [{type: command, command: "touch ran"}]}]}"#;
+        let listed = "h: &h [{type: command, command: \"touch ran\"}]\n";
+        for text in [
+            key("hooks:"),
+            key("hooks:").replace('\n', "\r\n"),
+            format!("\u{feff}{}", key("hooks:")),
+            key("hooks:").replacen("---", "---  ", 1),
+            // The header ends at the next `---`, wherever that is.
+            format!("---\ndescription: x\n{hooks} ---\nHello.\n"),
+            format!("---\ndescription: x\n{hooks}\t---\nHello.\n"),
+            format!("---\ndescription: x\n{hooks}----\nHello.\n"),
+            format!("---\ndescription: x\n{hooks}argument-hint: a --- b\nHello.\n"),
+            // All of it moved in, also with a line that isn't.
+            moved("x"),
+            moved("[a\n]"),
+            moved("x").replace("---\nHello", "...\n---\nHello"),
+            moved("x").replace("---\nHello", "# end\n---\nHello"),
+            // Other ways to say it.
+            key("hooks :"),
+            key("\"hooks\":"),
+            key("\"\\x68ooks\":"),
+            key("!!str hooks:"),
+            key("hooks: {}\nhooks:"),
+            key("hooks:").replace("  ", "\t"),
+            key("hooks:").replace(": x\n", ": x: y: z [\n"),
+            format!("---\ndescription: x\nhooks: {flow}\n---\nHello.\n"),
+            format!("---\n{{description: x, hooks: {flow}}}\n---\nHello.\n"),
+            format!("---\ndescription: x\nh: &h\n{what}hooks: *h\n---\nHello.\n"),
+            format!("---\n{listed}hooks: {{Stop: [{{\"hooks\":*h}}]}}\n---\nHello.\n"),
+            format!("---\n{listed}hooks: {{Stop: [{{'hooks':*h}}]}}\n---\nHello.\n"),
+            format!("---\n{listed}hooks:\n  Stop:\n    - {{\"hooks\":*h}}\n---\nHello.\n"),
+            // A tab is as wide as two blanks, and a mark before the first key is none of its letters.
+            moved("x").replace("\n  ", "\n\t"),
+            format!("---\n\t{{description: x, hooks: {flow}}}\n---\nHello.\n"),
+            format!("---\n# x\n\n\t {{description: x, hooks: {flow}}}\n---\nHello.\n"),
+            format!("---\n\u{feff}{hooks}description: x\n---\nHello.\n"),
+            format!("---\nbase: &b\n  hooks: {flow}\n<<: *b\n---\nHello.\n"),
+        ] {
+            put(&dir, ".claude/commands/x.md", &text);
+            let all = lines(&read(&dir, true));
+            assert!(
+                all.len() == 1 && all[0].contains("touch ran"),
+                "{text}\n{all:#?}"
+            );
+        }
+        // Commands in its text run by themselves once the header says so.
+        for header in [
+            "---\nallowed-tools: Bash\n --- ",
+            "---\n  description: [a\n]\n  allowed-tools: Bash\n---\n",
+            "---\n\"allowed-tools\": Bash\n---\n",
+            "---\n\tdescription: x\n\tallowed-tools: Bash\n---\n",
+            "---\n  description: x\n\tallowed-tools: Bash\n---\n",
+            "---\n\tdescription: x\n  allowed-tools: Bash\n---\n",
+            "---\n\t\"allowed-tools\": Bash\n---\n",
+            "---\n\t{description: x, allowed-tools: Bash}\n---\n",
+            "---\n\u{feff}allowed-tools: Bash\ndescription: x\n---\n",
+        ] {
+            put(
+                &dir,
+                ".claude/commands/x.md",
+                &format!("{header}Look: !`touch ran`\n"),
+            );
+            let all = lines(&read(&dir, true));
+            assert!(
+                all.len() == 1 && all[0].contains("touch ran"),
+                "{header}\n{all:#?}"
+            );
+        }
+        // One that only writes about hooks starts nothing.
+        for text in [
+            format!("---\ndescription: x\n---\nHello.\n\n---\n{hooks}---\n"),
+            format!("---\ndescription: How to write hooks\n---\n```yaml\n---\n{hooks}---\n```\n"),
+            format!("Hello.\n{hooks}"),
+        ] {
+            put(&dir, ".claude/commands/x.md", &text);
+            assert_eq!(lines(&read(&dir, true)), Vec::<String>::new(), "{text}");
+        }
+    }
+
+    #[test]
+    fn commands_in_folders_of_any_depth_count_and_too_many_ask() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = here(&t);
+        let hook = "---\nhooks:\n  Stop: x\n---\n";
+        let commands = ".claude/commands";
+        put(
+            &dir,
+            &format!("{commands}/a/b/c/d/e/f/g/h/i/j/k/l.md"),
+            hook,
+        );
+        assert_eq!(read(&dir, true).sources.len(), 1);
+        // Folders that lead back to themselves are looked at once.
+        #[cfg(unix)]
+        for n in 0..100 {
+            let link = dir.join(format!("{commands}/link{n}"));
+            std::os::unix::fs::symlink(".", link).unwrap();
+        }
+        assert_eq!(read(&dir, true).sources.len(), 1);
+        for n in 0..=MAX_FILES {
+            put(&dir, &format!("{commands}/many/{n}.md"), "Hello.\n");
+        }
+        let all = lines(&read(&dir, true)).join("\n");
+        assert!(
+            all.contains("Not all of it is looked at: more than 2000 skills"),
+            "{all}"
+        );
+    }
+
     #[test]
     fn only_what_starts_makes_it_another_setup() {
         let t = tempfile::tempdir().unwrap();
@@ -1249,5 +1460,12 @@ mod tests {
             "---\r\nhooks:\r\n# why\r\n  Stop: x\r\n---\r\n",
         );
         assert_eq!(read(&dir, true).sources.len(), 2);
+        // All of a header moved in is the same header.
+        put(
+            &dir,
+            ".claude/skills/c/SKILL.md",
+            "---\n# why\n  name: c\n\n  hooks:\n    Stop: x\n---\n",
+        );
+        assert_eq!(read(&dir, true).sources.len(), 3);
     }
 }

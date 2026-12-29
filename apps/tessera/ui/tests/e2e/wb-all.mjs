@@ -171,15 +171,18 @@ run(async () => {
       // Only an explicit request reopens the tile. Test its own lifetime and menu too.
       const reopened = await p.eval(`__mod('lib/workspace.ts').then(m => m.openBoard('wb_seed7home'))`);
       check(await p.waitFor(homeFrame(reopened)), "opening a board explicitly still restores its tile");
-      // pause off screen: another mosaic → no frame; back → frame again
-      const before = await p.eval(`document.querySelectorAll('.board-iframe').length`);
+      // Another mosaic: at most three pages stay as they are (lib/keptPages.ts), the one that stood in front among them.
+      // (It stands alone in front of the crowd. What is behind it rests by then.)
+      await sleep(1600);
+      const pages = `document.querySelectorAll('.board-frame iframe').length`;
+      await p.eval(`${homeFrame(reopened)}.dataset.mine = 1`);
       await p.eval(`__mod('lib/workspace.ts').then(m => m.switchWorkspace(3))`);
       await sleep(1400);
-      const hidden = await p.eval(`document.querySelectorAll('.board-iframe').length`);
+      const hidden = await p.eval(pages);
       await p.eval(`__mod('lib/workspace.ts').then(m => m.switchWorkspace(0))`);
       await sleep(1600);
-      const back = await p.eval(`document.querySelectorAll('.board-iframe').length`);
-      check(before > 0 && hidden === 0 && back === before, `frames unload off screen and come back (${before} → ${hidden} → ${back})`);
+      const same = await p.eval(`${homeFrame(reopened)}?.dataset.mine === '1'`);
+      check(hidden > 0 && hidden <= 3 && same, "out of sight at most three pages stay, and the one in front is the same as before", { hidden, same });
       // delete from the tile menu
       const hid = await p.eval(`__mod('lib/workspace.ts').then(m => m.paneShowingBoard('wb_seed7home'))`);
       await p.click(`[data-pane-id="${hid}"] :is([aria-label="Whiteboard options"], .title-menu)`);
@@ -229,10 +232,10 @@ run(async () => {
         await sleep(1500);
         await p.shot(`${SHOTS}/wb-ask-signature-${label}-${theme}.png`);
         if (theme === "dark") {
-          // off-page frames pause: the topology tile is not the current page now
+          // The topology is out of sight now: of such pages at most three stay as they are (out-of-sight-pages has the rest).
           await sleep(1200);
-          const live = await p.eval(`[...document.querySelectorAll('.pane')].filter(e => e.querySelector('.board-iframe')).map(e => e.querySelector('.board-head :is(.title-static, .title-text)')?.textContent)`);
-          check(!live.includes("Home network"), "phone: the hidden page's frame is paused", live);
+          const away = await p.eval(`[...document.querySelectorAll('.pane')].filter((e) => e.dataset.paneId !== '${spid}' && e.querySelector('.board-frame iframe')).length`);
+          check(away <= 3, "phone: at most three pages out of sight stay", away);
         }
       } else {
         await sleep(2500);

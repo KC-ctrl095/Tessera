@@ -20,7 +20,7 @@ import { ahead, when } from "../lib/when";
 import { openBot, openSession, type OpenOpts } from "../lib/workspace";
 import { BotAvatar, botColor, botState } from "./bots";
 import { openBotProfile } from "./BotEditor";
-import { FoundText, SOME, Still, around, createFinder, fileLines, hitTitle, hitWhen } from "./Found";
+import { FoundText, SOME, Still, UNREAD, around, createFinder, fileLines, hitTitle, hitWhen } from "./Found";
 import { Icon } from "./icons";
 import { longPress, openMenu, type MenuItem } from "./primitives";
 import type { FoundCounts, SidebarTab } from "./Sidebar";
@@ -32,7 +32,6 @@ export { NotesList } from "./notes/NotesList";
 
 type Shared = {
   closeDrawer: () => void;
-  placement: () => OpenOpts;
   /** The whole section, under a line that says how many there are: not among search results. */
   head?: boolean;
 };
@@ -71,7 +70,7 @@ export function BotsView(props: Shared & {
   otherPlace: (go: (opts: OpenOpts) => unknown) => MenuItem;
 }) {
   const botMenu = (b: Bot): MenuItem[] => [
-    { label: `Chat with ${b.name}`, icon: "chat", onSelect: () => (openBot(b.id, props.placement()), props.closeDrawer()) },
+    { label: `Chat with ${b.name}`, icon: "chat", onSelect: () => (openBot(b.id), props.closeDrawer()) },
     { label: "Profile", icon: "user", onSelect: () => openBotProfile(b.id) },
     props.otherPlace((o) => openBot(b.id, o)),
     { label: "Start a fresh chat", icon: "compose", onSelect: () => (openBot(b.id, { newPane: true, fresh: true }), props.closeDrawer()) },
@@ -110,12 +109,12 @@ export function BotsView(props: Shared & {
           type="button"
           class="srow-main"
           onClick={() => {
-            openBot(p.b.id, props.placement());
+            openBot(p.b.id);
             props.closeDrawer();
           }}
           onAuxClick={(e) => {
             if (e.button !== 1) return;
-            openBot(p.b.id, props.placement());
+            openBot(p.b.id);
             props.closeDrawer();
           }}
           title={stateWords(now()) || `${p.b.name}, ${p.b.role}`}
@@ -174,7 +173,7 @@ export function JobsView(props: Shared & {
 }) {
   /** To the chat of a run, and there to what waits for the person. */
   const openRun = (id: string) => {
-    const pane = openSession(id, props.placement());
+    const pane = openSession(id);
     if (chatState(id)?.kind === "needs") focusTile(pane);
     props.closeDrawer();
   };
@@ -305,7 +304,7 @@ export function SearchView(props: Omit<Parameters<typeof BotsView>[0], "head" | 
     props.closeDrawer();
   };
   const openHit = (sessionId: string, seq?: number, find?: string) => {
-    const pane = openSession(sessionId, props.placement());
+    const pane = openSession(sessionId);
     if (pane && seq) setJumpTarget({ paneId: pane, sessionId, seq, find });
   };
   const Messages = (p: { label: string; items: SearchHit[] }) => (
@@ -325,13 +324,13 @@ export function SearchView(props: Omit<Parameters<typeof BotsView>[0], "head" | 
     chats: () => <Group id="chats" label="Chats" items={found.chats()}>{sessions}</Group>,
     bots: () => (
       <Group id="bots" label="Bots" items={found.bots()}>
-        {(list) => <BotsView bots={list()} variant={props.variant} focusedSession={props.focusedSession} otherPlace={props.otherPlace} closeDrawer={props.closeDrawer} placement={props.placement} />}
+        {(list) => <BotsView bots={list()} variant={props.variant} focusedSession={props.focusedSession} otherPlace={props.otherPlace} closeDrawer={props.closeDrawer} />}
       </Group>
     ),
     channels: () => <Group id="channels" label="Channels" items={found.channels()}>{sessions}</Group>,
     jobs: () => (
       <Group id="jobs" label="Scheduled" items={found.jobs()}>
-        {(list) => <JobsView jobs={list()} jobFailed={props.jobFailed} closeDrawer={props.closeDrawer} placement={props.placement} />}
+        {(list) => <JobsView jobs={list()} jobFailed={props.jobFailed} closeDrawer={props.closeDrawer} />}
       </Group>
     ),
     notes: () => (
@@ -376,8 +375,8 @@ export function SearchView(props: Omit<Parameters<typeof BotsView>[0], "head" | 
     <>
       <For each={order()}>{(id) => groups[id]()}</For>
       <Messages label={SOME} items={found.some()} />
-      <Show when={nothing()}>
-        <p class="sb-empty">Nothing matches “{props.query}”.</p>
+      <Show when={nothing() || found.failed()}>
+        <p class="sb-empty">{found.failed() ? UNREAD : `Nothing matches “${props.query}”.`}</p>
       </Show>
     </>
   );

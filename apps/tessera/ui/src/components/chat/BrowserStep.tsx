@@ -4,7 +4,7 @@ import { watchTab, watchedBoard } from "../../lib/boards";
 import { state, type SessionState } from "../../lib/store";
 import { argsObject } from "../../lib/tools";
 import type { StepItem } from "../../lib/transcript";
-import { openBoard, paneShowingBoard, workspace } from "../../lib/workspace";
+import { inSight, openBoard, paneShowingBoard } from "../../lib/workspace";
 import { Icon } from "../icons";
 import { toolView, type ToolView } from "./ToolCard";
 
@@ -147,7 +147,7 @@ function browserBoard(session: SessionState, view: ToolView): { id: string; onSc
     mine.sort((x, y) => y.updated_at - x.updated_at)[0];
   if (!b) return null;
   const pane = paneShowingBoard(b.id);
-  return { id: b.id, onScreen: !!pane && workspace.paneWorkspace(pane) === workspace.active() };
+  return { id: b.id, onScreen: inSight(pane) };
 }
 
 /** The id of the chat's most recent browser step (`done`: the latest that finished in a tab). */

@@ -7,10 +7,13 @@ import { SHOTS, check, device, finish, mock, run, signIn, sleep, wsClient } from
 const ws = (p, js) => p.eval(`__mod('lib/workspace.ts').then(m => { ${js} })`);
 const CTRL = 2, SHIFT = 8;
 const ctrlF = (p) => p.key("f", "KeyF", CTRL, 70);
-const says = (p) => p.eval(`document.querySelector('.find-count')?.textContent ?? null`);
+/** The tile one is in: each has a bar and marks of its own. */
+const TILE = `document.querySelector('.pane.focused')`;
+const says = (p) => p.eval(`${TILE}.querySelector('.find-count')?.textContent ?? null`);
 /** What is marked, and whether the one that stands out can be read where the page is. */
 const marks = (p) => p.eval(`(() => {
-  const all = [...(CSS.highlights.get('find') ?? [])], now = [...(CSS.highlights.get('find-at') ?? [])][0];
+  const here = (name) => [...(CSS.highlights.get(name) ?? [])].filter((r) => ${TILE}.contains(r.startContainer));
+  const all = here('find'), now = here('find-at')[0];
   const box = now?.startContainer.parentElement.closest('.transcript, .file-md, .cm-scroller'), page = box?.getBoundingClientRect(), r = now?.getBoundingClientRect();
   // (The way back to the end of a chat lies over the end of what one sees of it.)
   const end = box?.parentElement.querySelector(':scope > .jump-latest')?.getBoundingClientRect().top ?? page?.bottom;
@@ -19,7 +22,7 @@ const marks = (p) => p.eval(`(() => {
 })()`);
 /** Where the bar stands, and what of it cannot be pressed. */
 const bar = (p) => p.eval(`(() => {
-  const b = document.querySelector('.find-bar'), pane = b?.closest('.pane'), head = pane?.querySelector('.pane-head').getBoundingClientRect(), r = b?.getBoundingClientRect();
+  const pane = ${TILE}, b = pane.querySelector('.find-bar'), head = pane.querySelector('.pane-head').getBoundingClientRect(), r = b?.getBoundingClientRect();
   if (!b) return null;
   const covered = [...b.querySelectorAll('button, input')].filter((e) => e.offsetWidth && !b.contains(document.elementFromPoint(e.getBoundingClientRect().left + e.offsetWidth / 2, e.getBoundingClientRect().top + e.offsetHeight / 2))).map((e) => e.ariaLabel);
   return { inHead: Math.abs(r.top - head.top) < 1 && Math.abs(r.left - head.left) < 1 && Math.abs(r.width - head.width) < 1 && r.height <= head.height + 1, covered, small: [...b.querySelectorAll('button')].filter((e) => e.offsetWidth && e.offsetHeight < 44).length,
@@ -142,10 +145,10 @@ run(async () => {
   await seed("ses_find_shelves", "Shelves", step("make list", "List the shelves", shelves(210, "[211/400] the spare crank-wheel")), step("make tidy", "Tidy up", "Moved the gooseneck\n[exit 0 · 2.0s]", { diff: "--- a/shelves.md\n+++ b/shelves.md\n@@ -1 +1 @@\n-one\n+two" }));
   /** Where a hit led: the word that stands out, its step, what the bar says, and the steps that are open. */
   const led = async (p) => {
-    await p.waitFor(`document.querySelector('.find-bar')`, 4000).catch(() => {});
+    await p.waitFor(`${TILE}.querySelector('.find-bar')`, 4000).catch(() => {});
     await sleep(600);
     const { now, seen, step } = await marks(p);
-    return { now, seen, step: step && /List the shelves/.test(step), says: await says(p), typed: await p.eval(`document.querySelector('.find-field input')?.value`), open: await p.eval(`document.querySelectorAll('.pane.focused .tool.open').length`) };
+    return { now, seen, step: step && /List the shelves/.test(step), says: await says(p), typed: await p.eval(`${TILE}.querySelector('.find-field input')?.value`), open: await p.eval(`document.querySelectorAll('.pane.focused .tool.open').length`) };
   };
   const right = (at, words, says) => at.now === words && at.seen && at.step && at.typed === words && at.says === says && at.open === 1;
   const search = async (words) => {
@@ -178,6 +181,14 @@ run(async () => {
   check(right(at, "winch-handle", "1 of 1+") || right(at, "winch-handle", "1 of 1"), "one far back in another chat as well", at);
   await p.key("Escape", "Escape", 0, 27);
   await sleep(300);
+  // The chat before stands beside it, its bar with it.
+  await ws(p, `m.openSession('ses_find_shelves')`);
+  await sleep(300);
+  at = await led(p);
+  check(at.now === "crank-wheel" && at.typed === "crank-wheel" && at.says === "1 of 1", "…and the bar and the marks of the chat beside it are as they were", at);
+  await p.click(".pane.focused .find-close");
+  // (A second press at the same spot at once is taken for the end of a double one.)
+  await sleep(500);
   await search("gooseneck");
   await p.waitFor(`document.querySelector('.pane.focused .flash')`);
   check(!(await bar(p)), "words the page doesn't have lead to the message, as every other hit does", await bar(p));

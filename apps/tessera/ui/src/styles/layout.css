@@ -141,9 +141,10 @@
   align-items: center;
   border-radius: var(--r);
 }
-.srow:hover,
-.srow:focus-within {
-  background: var(--hover);
+/* (On a touch screen both stay with the row a finger was on last.) */
+@media (hover: hover) {
+  .srow:hover,
+  .srow:focus-within { background: var(--hover); }
 }
 .srow.active {
   background: var(--active);

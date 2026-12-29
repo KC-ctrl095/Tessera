@@ -369,6 +369,8 @@ run(async () => {
   check(/^The cellar password is •••/.test(named[0]) && !named.some((n) => n.includes(SHELF)), "but the chat's name has dots, wherever it stands", named);
   await say(p, 'ask me for a login');
   await p.waitFor(`document.querySelector('${pane} .need-card.login')`, 15000).catch(() => {});
+  // (With its turn over: the line under the answer comes then, and the card goes down by that.)
+  await idle(p);
   await sleep(500);
   check(await p.eval(`!!document.querySelector('${pane} .need-card.login')`), 'the card for a login is there');
   await p.click(`${pane} .need-card .sv:nth-child(2) input`);

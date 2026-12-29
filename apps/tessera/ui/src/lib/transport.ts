@@ -89,6 +89,12 @@ export class RpcError extends Error {
   }
 }
 
+/** No answer is not a no. */
+export const unanswered = (e: unknown) => {
+  const { code, reason } = (e ?? {}) as { code?: string; reason?: string };
+  return code === "not_sent" || code === "transport" || code === "busy" || reason === "connection";
+};
+
 export interface Transport {
   connect(): Promise<void>;
   /** Scoped requests don't wait for reconnect. Check ownership just before dispatch. */

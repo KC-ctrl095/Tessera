@@ -1,8 +1,8 @@
 {
   "budgets": {
-    "static": { "KiB": 589, "files": 2, "measured": 598476 },
-    "paired": { "KiB": 649, "files": 3, "measured": 659579 },
-    "settled": { "KiB": 942, "files": 8, "measured": 956258 },
+    "static": { "KiB": 593, "files": 2, "measured": 606017 },
+    "paired": { "KiB": 653, "files": 3, "measured": 667120 },
+    "settled": { "KiB": 947, "files": 8, "measured": 968480 },
     "styles": { "KiB": 179, "measured": 182310 },
     "reason": "In script files and KiB, the page's inline script included; at most 1% above what was measured. static: the page and all it needs, which is a native start (the app and its libraries). paired: a browser at /web/, which waits for lib/e2e too before a chat can show. settled: with what the app fetches by itself a moment later, but for the few that LEFT_OUT names in the test. styles: the page's style sheets, which the first picture waits for. Onboarding, Setup and FileWindow are reported, not gated."
   },

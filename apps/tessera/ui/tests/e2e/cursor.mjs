@@ -48,14 +48,14 @@ run(async () => {
   await ws(p, `m.openSession('ses_7d3a91e5c4b2', { pane: m.workspace.focused() })`);
   await sleep(700);
   const A = await active(p);
-  await palette(p, "websocket", CTRL);
+  await palette(p, "websocket");
   const B = await active(p);
-  check(B !== A && (await tiles(p)).length === 2, "Ctrl+Enter opens it in a new tile", await tiles(p));
+  check(B !== A && (await tiles(p)).length === 2, "Enter opens it in a tile of its own", await tiles(p));
   await seen(p, "box", "…whose message box has the cursor");
   await type(p, "to the new one");
   check((await draft(p, B)) === "to the new one" && !(await draft(p, A)), "…so what is typed is for that chat, not for the one before", [await draft(p, A), await draft(p, B)]);
-  await palette(p, "RFC 9110");
-  check((await active(p)) === B, "Enter opens it in the same tile");
+  await palette(p, "RFC 9110", CTRL);
+  check((await active(p)) === B && (await tiles(p)).length === 2, "Ctrl+Enter opens it in the same tile", await tiles(p));
   await seen(p, "box", "…with the cursor in its box");
   await type(p, "same");
   check((await draft(p, B)) === "same", "…and what is typed stands there", await draft(p, B));
@@ -140,8 +140,8 @@ run(async () => {
   await p.key("n", "KeyN", CTRL, 78);
   await sleep(500);
   await seen(p, "box", "a new chat has it");
-  // It took the first chat's place: that one back, and beside it the one that goes.
-  await ws(p, `m.openSession('ses_7d3a91e5c4b2', { pane: '${A}' }); m.openSession('ses_2b7e91c04d5a', { beside: true })`);
+  // It stands beside the first chat, and nobody has used it: the one that goes takes its place.
+  await ws(p, `m.openSession('ses_2b7e91c04d5a')`);
   await sleep(500);
   await p.click(".sidebar input");
   await p.type("pla");

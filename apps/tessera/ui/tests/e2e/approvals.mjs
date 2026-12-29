@@ -231,8 +231,8 @@ run(async () => {
   await p.waitFor(`!document.querySelector('${CARD}')`, 5000).catch(() => {});
   check(!(await ws.rpc('get_session', { session_id: typed })).result.approvals.length, 'N on the card says no');
 
-  // With the keyboard on a card Alt+U goes on to the next chat that waits, in this place. A key right behind it was for what
-  // stood here: what has only just come can't have been read, and is answered by a key pressed a moment later.
+  // With the keyboard on a card Alt+U goes on to the next chat that waits, in a tile of its own beside this one. A key right
+  // behind it was for what stood here: what has only just come can't have been read, and is answered by a key pressed a moment later.
   const other = await chat('Waits elsewhere', 'delete the old previews please');
   await p.waitFor(`document.querySelector('${CARD} [data-answer="deny"]')`, 15000);
   const here = await chat('Waits here', 'delete the old previews please');
@@ -249,7 +249,7 @@ run(async () => {
   await p.key('y');
   await sleep(300);
   const after = await shown();
-  check(after.chat === other && after.on && after.tiles === before.tiles, 'Alt+U brings the other one into this place, with the keyboard on its card', { before, after });
+  check(after.chat === other && after.on && after.tiles === before.tiles + 1, 'Alt+U brings the other one beside it, with the keyboard on its card', { before, after });
   check(await waits(other) === 1 && await waits(here) === 1, 'a Y pressed as that card came allows nothing', [await waits(other), await waits(here)]);
   await sleep(700);
   await p.key('n');

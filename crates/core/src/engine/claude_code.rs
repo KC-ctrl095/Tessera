@@ -6138,10 +6138,14 @@ impl Inner {
         if cc::credential_target(tool, input, &ctx.cwd) {
             return Policy::Deny("Claude Code's native tool cannot safely return credential files. Use Tessera's bridged `read` (mcp__tessera__read), or bridged `grep` for a folder search; Tessera redacts known secrets before returning the result.".into());
         }
-        if let Some(path) = args.get("path").and_then(Value::as_str)
-            && let Risk::Block { reason } = crate::tools::path_risk(&ctx.resolve(path), &ctx)
-        {
-            return Policy::Deny(reason);
+        if let Some(path) = args.get("path").and_then(Value::as_str) {
+            let path = ctx.resolve(path);
+            if let Risk::Block { reason } = crate::tools::path_risk(&path, &ctx) {
+                return Policy::Deny(reason);
+            }
+            if crate::tools::two_places(&path) {
+                return Policy::Deny(crate::tools::TWO_PLACES.into());
+            }
         }
         // These built-ins do not exclude protected descendants as Tessera's
         // search walkers do. Refuse an unsafe search root rather than leak it.
@@ -7236,6 +7240,7 @@ impl Proc {
     /// Close its input and let it end (killed if it doesn't within a few
     /// seconds), and with it everything it started: what it wrote to stderr
     /// last, and how it ended.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     async fn close(mut self) -> Ended {
         #[cfg(target_os = "linux")]
         {

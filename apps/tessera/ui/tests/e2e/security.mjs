@@ -190,7 +190,8 @@ run(async () => {
       await p.eval(`window.dispatchEvent(new MessageEvent('message', { source: ${reader}.contentWindow, origin: location.origin, data: ${dismiss} }))`);
       await sleep(150);
       check(await p.eval(`document.activeElement === ${reader}`), `neither another board nor a different origin closes the focused reader (${way})`);
-      await p.key('Escape', 'Escape', 0, 27);
+      // (Drawn a second time the page goes with this key, and with it sometimes the browser's word that the key was pressed.)
+      await Promise.race([p.key('Escape', 'Escape', 0, 27), sleep(3000)]);
       check(await p.waitFor(`!${reader} && document.activeElement === ${opener}`).catch(() => false), `Escape in that frame returns to its own button (${way})`);
     }
     const pending = await (await fetch(MOCK + '/__mock/boards')).json();

@@ -160,6 +160,15 @@ const CLEAN_PAGES: i64 = 64;
 
 /// How long a search may look, once it is its turn.
 const LOOKS: Duration = Duration::from_millis(1250);
+/// How much later its answer may come. A look ends between two messages, and on
+/// a slow disk each may be a place of its own: whoever stops waiting together
+/// with the look never gets what it found.
+const LATE: Duration = Duration::from_secs(2);
+/// With as many chats as are shown, a person's search counts on for this long.
+const COUNTS: Duration = Duration::from_millis(400);
+/// What commands printed is looked through for so long at least, where nobody
+/// said the words: finding that out may have taken all the time there was.
+const PRINTED: Duration = Duration::from_millis(600);
 /// How long it waits for its turn: a step of cleaning an old index, or one of
 /// emptying the log, may take that long on a slow disk.
 const WAITS: Duration = Duration::from_secs(4);
@@ -363,6 +372,11 @@ struct Query {
     deadline: Instant,
 }
 
+// A slow disk, for the tests: how long a look stands still whenever it is
+// asked whether its time is up.
+#[cfg(test)]
+thread_local!(static SLOW: Cell<Duration> = const { Cell::new(Duration::ZERO) });
+
 enum Request {
     /// There is a first new message, enough of them, or a log to be emptied.
     Index,
@@ -396,6 +410,9 @@ pub(super) struct Reader {
     /// How many messages were read on.
     #[cfg(test)]
     pub(super) read_on: Arc<AtomicUsize>,
+    /// A slow disk (`SLOW`), in microseconds.
+    #[cfg(test)]
+    pub(super) slow: Arc<AtomicUsize>,
 }
 
 /// The store closes: nobody waits for what is still read.
@@ -463,6 +480,10 @@ impl Reader {
         let read_on = Arc::new(AtomicUsize::new(0));
         #[cfg(test)]
         let messages = read_on.clone();
+        #[cfg(test)]
+        let slow = Arc::new(AtomicUsize::new(0));
+        #[cfg(test)]
+        let slowed = slow.clone();
         thread::Builder::new()
             .name("history-search".into())
             .spawn(move || {
@@ -518,6 +539,8 @@ impl Reader {
                             let conn = reader.lock();
                             let _ = reply.send(None);
                             query.deadline = Instant::now() + LOOKS;
+                            #[cfg(test)]
+                            SLOW.set(Duration::from_micros(slowed.load(Ordering::Acquire) as u64));
                             let result = query.run(&conn);
                             let _ = conn.progress_handler(0, None::<fn() -> bool>);
                             more |= log.load(Ordering::Acquire)
@@ -611,6 +634,8 @@ impl Reader {
             looked: Default::default(),
             #[cfg(test)]
             read_on,
+            #[cfg(test)]
+            slow,
         })
     }
 
@@ -691,7 +716,7 @@ impl Reader {
         let mut until = turn;
         loop {
             match result.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                Ok(None) => until = Instant::now() + LOOKS,
+                Ok(None) => until = Instant::now() + LOOKS + LATE,
                 Ok(Some(result)) => return result,
                 Err(mpsc::RecvTimeoutError::Timeout) => return Ok(Results::timeout()),
                 Err(e) => return Err(e.into()),
@@ -732,14 +757,21 @@ impl Store {
         if words.is_empty() {
             return Ok(Vec::new());
         }
+        let deadline = Instant::now() + LOOKS;
         let found = self.search.search(Query {
             words,
             session: None,
             since: 0,
             limit,
             chats: true,
-            deadline: Instant::now() + LOOKS,
+            deadline,
         })?;
+        // Its time was up before the first one: that isn't "nothing there". (Two thousand that only have the words in what
+        // a tool was called with are looked at in time, and then there is nothing.)
+        anyhow::ensure!(
+            !found.cut_short || !found.hits.is_empty() || Instant::now() < deadline,
+            "The messages couldn't be searched in time. Try again."
+        );
         Ok(found.hits.into_iter().map(|(hit, _)| hit).collect())
     }
 
@@ -1374,11 +1406,13 @@ fn any_of(words: &[Word]) -> Ask {
 /// The chats a person's search found so far.
 #[derive(Default)]
 struct Chats {
-    /// None: a harness helper's page, nowhere to go to.
+    /// None: nowhere to go to (a harness helper's page, or one that can't be read).
     list: Vec<Option<Chat>>,
     at: HashMap<String, usize>,
     /// How many messages have each word.
     often: [usize; MOST_WORDS],
+    /// How many of the chats have the words.
+    with: usize,
     /// There is more than could be looked at.
     cut_short: bool,
     /// The first message that was too many. The rest is older.
@@ -1688,7 +1722,8 @@ impl Query {
         // Many a word only looks like the other spelling ("further"): nobody waits long for that, least of all where
         // there is something.
         let until = match typed {
-            true => self.deadline,
+            true if look.said => self.deadline,
+            true => self.deadline.max(start + PRINTED),
             false if had == 0 => self.deadline.min(start + look.told.get()),
             false => self
                 .deadline
@@ -1698,7 +1733,14 @@ impl Query {
             found.cut_short |= typed;
             return Ok(());
         }
-        conn.progress_handler(1000, Some(move || Instant::now() >= until))?;
+        #[cfg(test)]
+        let slow = SLOW.get();
+        let is_over = move || {
+            #[cfg(test)]
+            thread::sleep(slow);
+            Instant::now() >= until
+        };
+        conn.progress_handler(1000, Some(is_over))?;
         let what = if look.said {
             "e.kind IN ('user','assistant') AND s.list_kind != 'subagent'"
         } else {
@@ -1714,6 +1756,11 @@ impl Query {
         ))?;
         let mut rows = stmt.query(params![ask.fts, look.from])?;
         for n in 0.. {
+            // (The newest ones are there. It would only count what else they have.)
+            if look.every && found.with >= self.limit as usize && start.elapsed() >= COUNTS {
+                found.cut_short |= typed;
+                break;
+            }
             let row = match rows.next() {
                 Ok(Some(row)) if n == look.most => {
                     found.cut_short |= typed;
@@ -1735,9 +1782,10 @@ impl Query {
             let at = match found.at.get(id) {
                 Some(at) => *at,
                 None => {
-                    let info: SessionInfo = serde_json::from_str(row.get_ref(5)?.as_str()?)?;
-                    // A harness helper's page is nowhere to go to.
-                    found.list.push((!info.internal).then(|| Chat {
+                    let info = serde_json::from_str(row.get_ref(5)?.as_str()?).ok();
+                    // A harness helper's page is nowhere to go to, nor is a chat that can't be read.
+                    let info = info.filter(|info: &SessionInfo| !info.internal);
+                    found.list.push(info.map(|info| Chat {
                         held: lone_digits_away(look.words, held(look.words, &info.title)),
                         best: 0,
                         hit: SearchHit {
@@ -1755,10 +1803,10 @@ impl Query {
             let Some(chat) = &mut found.list[at] else {
                 continue;
             };
-            let entry = decode_entry(seq, ts, row.get_ref(3)?.as_str()?)?;
-            if tessera_proto::is_protocol_entry(&entry) {
+            let entry = decode_entry(seq, ts, row.get_ref(3)?.as_str()?).ok();
+            let Some(entry) = entry.filter(|e| !tessera_proto::is_protocol_entry(e)) else {
                 continue;
-            }
+            };
             let (text, marks) = unmark(row.get_ref(4)?.as_str()?);
             let Some((snippet, here)) = sentence(&text, &marks, &entry.body, look.words) else {
                 continue;
@@ -1784,6 +1832,7 @@ impl Query {
             }
             // The newest one, but one with more of the words beats it.
             if says > best || says == best && chat.hit.ts.is_none_or(|had| ts > had) {
+                found.with += usize::from(chat.best == 0);
                 chat.best = here;
                 chat.hit.seq = seq;
                 chat.hit.ts = Some(ts);

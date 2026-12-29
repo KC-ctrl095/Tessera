@@ -23,6 +23,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
+  // Back goes to the page first. Tauri itself listens for it in the first activity only: in one Android had made anew
+  // (another font or display size) the first press left the app.
+  override val handleBackNavigation: Boolean = true
+
   override fun onCreate(savedInstanceState: Bundle?) {
     // Before the window library sees the intent, here and below.
     ShareTarget.receive(this, intent, savedInstanceState != null)

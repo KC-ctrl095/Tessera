@@ -51,11 +51,12 @@ run(async () => {
     await p.shot(`${SHOTS}/phone-fixes-new-${theme}.png`);
     /** What the tile on the screen shows, and how many there are. */
     const stands = () => ws(p, `const id = m.workspace.focused(); return JSON.stringify({ id, chat: m.workspace.panes[id].content.sessionId, n: m.workspace.order().length })`);
-    const before = await stands(), fresh = JSON.stringify({ ...JSON.parse(before), chat: null });
+    const before = await stands();
     b = await p.eval(`(() => { const e = [...document.querySelectorAll('.menu-pop .menu-item')].find((x) => x.querySelector('.menu-label')?.textContent === 'Chat'); const r = e.getBoundingClientRect(); return { cx: r.x + r.width / 2, cy: r.y + r.height / 2 }; })()`);
     await p.tap(b.cx, b.cy);
     await sleep(700);
-    check(JSON.parse(before).chat === SID && (await stands()) === fresh, `${theme}: Chat makes a new chat in the place of the one that is open`, { before, now: await stands() });
+    const fresh = await stands(), [was, now] = [before, fresh].map((x) => JSON.parse(x));
+    check(was.chat === SID && now.chat === null && now.id !== was.id && now.n === was.n + 1, `${theme}: Chat makes a new chat on a page of its own, the one that is open stays`, { was, now });
     // Its sheet (the title), once it has slid into view: Back puts it away, and closing has one place, the X beside it.
     await sleep(600);
     b = await vis(p, ".pane.focused .title-menu");

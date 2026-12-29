@@ -27,7 +27,7 @@ const prelude=`import {batch,createMemo,createSignal,createRoot} from 'solid-js'
 ${declaration('arrEq')}
 const [drafts,setDrafts]=createStore({});let draftsChanged=false;const saveDrafts=()=>{};const draftListeners=new Set();const privateDrafts=new Set();const state={sessions:{},starting:{}};
 const [panes,setPanes]=createStore({});const [active,setActive]=createSignal(0);const list=createRoot(()=>[makeWs(),makeWs()]);
-const ws={panes,setPanes,list,active,setActive,serverKey:()=> 'server',cur:()=>list[active()]};const workspace={focused:()=>ws.cur().focused()};
+const ws={panes,setPanes,list,active,setActive,serverKey:()=> 'server',cur:()=>list[active()],mode:()=>'tile'};const look=()=>{},passOn=()=>{};const workspace={focused:()=>ws.cur().focused()};
 const wsOf=id=>list.find(w=>w.order().includes(id));const WORKSPACES=2;const placeholders=new Set(),tileExtra=new Map(),remoteMeta=[{},{}];
 let sequence=0;const uid=prefix=>prefix+(++sequence);const commit=()=>{};const editing=()=>undefined,setEditing=()=>{};const document={activeElement:null};
 const toast=()=>{};const focusComposer=()=>{};const focusPane=id=>wsOf(id)?.setFocused(id);const MAX_PANES=9;const put=(root,id,near)=>insertAt(root,near,id,'h');const clamp=(n,lo,hi)=>Math.min(hi,Math.max(lo,n));

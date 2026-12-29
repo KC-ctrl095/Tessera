@@ -174,12 +174,15 @@ async function reader(p, label, mobile) {
   const after = await p.eval(`(() => { const t = document.querySelector('${T}'); return { top: t.scrollTop, sh: t.scrollHeight, live: ${live}, away: ${away} }; })()`);
   check(after.live && after.away && after.sh > before.sh + (mobile ? 20 : 100) && Math.abs(after.top - before.top) <= 1,
     `${label}: real ${mobile ? 'touch drag' : 'wheel up'} mid-stream stays put through bursts`, { before, after });
-  // Native scroll back to the end, never a programmatic scrollTop assignment.
-  for (let k = 0; k < 35 && await p.eval(away); k++) {
+  // Native scroll back to the end, never a programmatic scrollTop assignment. (With its last line in view there is no way
+  // back to offer, and the end can still be to come.)
+  for (let k = 0; k < 35 && await p.eval(`${away} || ${gap} > 2`); k++) {
     if (mobile) await stroke(p); else await wheel(p, 3000);
     await sleep(220);
   }
   await p.waitFor(`!${away} && ${gap} <= 2`, 8000);
+  // (A stroke counts as over 140 ms after the page's last move. Nothing touches the page before that.)
+  await sleep(200);
   await pinned(p, label, 'user scroll back to bottom resumes streaming follow', () => sleep(700));
   if (mobile) await drag(p, 100); else await wheel(p, -300);
   await p.waitFor(away);
@@ -274,21 +277,33 @@ run(async () => {
         check(all.every(x => x <= 2), `${label}: splitting a tile pins both independent transcripts`, all);
       }
       await p.eval(`__mod('lib/workspace.ts').then(m => m.focusPane('${originalPane}'))`);
-      if (mobile) {
-        await drag(p, 150); await p.waitFor(away);
-        await p.eval(`__mod('lib/workspace.ts').then(m => m.openSession('${other.id}', { beside: true }))`);
-        // An unfolded phone shows two tiles at once; a third actually hides the first.
-        if (w >= 600) await p.eval(`__mod('lib/workspace.ts').then(m => m.newChat({ beside: true }))`);
+      let beside = false;
+      const hideAndShow = async () => {
+        if (mobile) {
+          await p.eval(`__mod('lib/workspace.ts').then(m => m.openSession('${other.id}', { beside: true }))`);
+          // An unfolded phone shows two tiles at once; a third actually hides the first.
+          if (w >= 600) await p.eval(`__mod('lib/workspace.ts').then(m => ${beside ? `m.focusPane(m.workspace.order().at(-1))` : 'm.newChat({ beside: true })'})`);
+          beside = true;
+          await sleep(350);
+          await p.eval(`__mod('lib/workspace.ts').then(m => m.focusPane('${originalPane}'))`);
+        } else {
+          await p.eval(`__mod('lib/workspace.ts').then(m => { const id = m.paneShowing('${other.id}'); m.focusPane(id); m.toggleMaximize(id); })`);
+          await sleep(350);
+          await p.eval(`__mod('lib/workspace.ts').then(m => { m.toggleMaximize(m.workspace.focused()); m.focusPane('${originalPane}'); })`);
+        }
         await sleep(350);
-        await p.eval(`__mod('lib/workspace.ts').then(m => m.focusPane('${originalPane}'))`);
-      } else {
-        await wheel(p, -350); await p.waitFor(away);
-        await p.eval(`__mod('lib/workspace.ts').then(m => { const id = m.paneShowing('${other.id}'); m.focusPane(id); m.toggleMaximize(id); })`);
-        await sleep(350);
-        await p.eval(`__mod('lib/workspace.ts').then(m => { m.toggleMaximize(m.workspace.focused()); m.focusPane('${originalPane}'); })`);
-      }
-      await sleep(350);
-      check(await p.eval(gap) <= 2 && !await p.eval(away), `${label}: reopening a retained hidden tile starts at bottom`);
+      };
+      // (The first time makes room for the others beside it.)
+      await hideAndShow();
+      if (mobile) await drag(p, 150); else await wheel(p, -350);
+      await p.waitFor(away); await sleep(300);
+      // (What is written goes on under it meanwhile.)
+      const top = `document.querySelector('${T}').scrollTop`, read = await p.eval(top);
+      await hideAndShow();
+      check(Math.abs(await p.eval(top) - read) <= 1 && await p.eval(away), `${label}: a retained hidden tile comes back where one read (${await p.eval(top)}, was ${read})`);
+      await p.eval(`document.querySelector('.pane.focused .jump-latest').click()`); await p.waitFor(`!${away}`);
+      await hideAndShow();
+      check(await p.eval(gap) <= 2 && !await p.eval(away), `${label}: …and at its end when that was followed`);
       // Real scroll away, then replace and reopen that pane: fresh transcript must start attached.
       if (mobile) await drag(p, 150); else await wheel(p, -350);
       await p.waitFor(away);

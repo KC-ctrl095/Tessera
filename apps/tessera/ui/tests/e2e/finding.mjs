@@ -13,7 +13,7 @@ run(async () => {
     const side = phone ? ".drawer-layer.open .sidebar" : ".sidebar:not(.drawer)";
     await mock("/__mock/reset");
     await mock("/__mock/mosaics/reset");
-    const ws = await wsClient(`Finding ${shape}`);
+    let ws = await wsClient(`Finding ${shape}`);
     const rpc = async (method, params) => { const r = await ws.rpc(method, params); if (r.error) throw new Error(`${method}: ${q(r.error)}`); return r.result; };
     /** A chat in which the person said `texts`. */
     const chat = async (title, ...texts) => {
@@ -191,10 +191,11 @@ run(async () => {
     // ── search everything ──
     await rpc("set_memory", { target: "personal", content: "Birthday is in March.\n§\nPrefers the verticutter from the neighbour." });
     await rpc("save_note", { title: "Shed", content: `# Shed\n\n${"Shelves and boxes. ".repeat(40)}\n\n- The **verticutter** hangs on the left.` });
+    const type = (text) => p.eval(`(() => { const i = document.querySelector('${side} .sb-search input'); i.focus(); i.value = ${q(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     const find = async (text) => {
-      await p.eval(`(() => { const i = document.querySelector('${side} .sb-search input'); i.focus(); i.value = ${q(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await type(text);
       await sleep(300);
-      await p.waitFor(`!document.querySelector('${side} :is(.sb-search .spinner, .nrow-loading)')`, 6000);
+      await p.waitFor(`!document.querySelector('${side} :is(.sb-search .tess, .nrow-loading)')`, 6000);
       await sleep(200);
       return p.eval(`Object.fromEntries([...document.querySelectorAll('${side} [data-group]')].map((g) => [g.dataset.group, [...g.querySelectorAll('li')].map((l) => ({
         title: l.querySelector('.srow-title, .hit-title')?.textContent, more: l.querySelector('.srow-meta, .hit-when')?.textContent ?? '', text: l.querySelector('.hit-snippet, .nrow-preview')?.textContent ?? '',
@@ -220,6 +221,26 @@ run(async () => {
     check(got.settings?.[0]?.title === "Appearance", `${shape}: a page of Settings is found by its name`, got.settings);
     got = await find("zzqx vvkj");
     check(!Object.keys(got).length && await p.eval(`document.querySelector('${side} .sb-scroll .sb-empty').textContent === 'Nothing matches “zzqx vvkj”.'`), `${shape}: nothing found is one line`);
+
+    // ── no answer isn't "nothing found" ──
+    await mock("/__mock/search-pace", { ms: 1500 });
+    await type("verticutter");
+    await sleep(900);
+    await mock("/__mock/drop");
+    await mock("/__mock/search-pace", {});
+    ws = await wsClient(`Finding ${shape}`);
+    const back = await p.waitFor(`document.querySelectorAll('${side} [data-group="messages"] li').length === 2`, 9000).then(() => true, () => false);
+    check(back, `${shape}: an answer that was lost with the connection is asked for once more, by itself`, await p.eval(`document.querySelector('${side} .sb-scroll').innerText.slice(0, 200)`));
+    await mock("/__mock/search-pace", { fail: true });
+    const UNREAD = "The messages couldn't be searched just now.", under = () => p.eval(`document.querySelector('${side} .sb-scroll .sb-empty')?.textContent ?? ''`);
+    got = await find("verticutter zzqx");
+    check(!Object.keys(got).length && await under() === UNREAD, `${shape}: where the server can't look, it doesn't say that nothing matches`, { got, under: await under() });
+    got = await find("scarify");
+    check(got.chats?.length === 1 && await under() === UNREAD, `${shape}: …and what a name found stands above that`, { got, under: await under() });
+    await shot("unread");
+    await mock("/__mock/search-pace", {});
+    got = await find("scarify the lawn");
+    check(got.chats?.length === 1 && !(await under()), `${shape}: the next search is a normal one again`, { got, under: await under() });
 
     // ── some of the words, another spelling, a file's own name ──
     await chat("Shed roof", "The roof leaks, so it is urgent.", "Something for the soil. The Rüstzeug hangs there.");
@@ -287,7 +308,7 @@ run(async () => {
         if (!(await p.eval(`!!document.querySelector('.palette')`))) { await p.key("k", "KeyK", 2, 75); await p.waitFor(`document.querySelector('.palette input')`); }
         await p.eval(`(() => { const i = document.querySelector('.palette input'); i.value = ${q(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
         await sleep(300);
-        await p.waitFor(`!document.querySelector('.palette .spinner')`, 6000);
+        await p.waitFor(`!document.querySelector('.palette input ~ .tess')`, 6000);
         await sleep(200);
         return p.eval(`[...document.querySelectorAll('.palette-group')].map((g) => ({ title: g.querySelector('.menu-heading').textContent, rows: [...g.querySelectorAll('.palette-item')].map((r) => ({ name: r.querySelector('.palette-label, .hit-title').textContent, sub: r.querySelector('.palette-sub, .hit-when')?.textContent ?? '', text: r.querySelector('.hit-snippet')?.textContent ?? '', bold: r.querySelectorAll('mark').length })) }))`);
       };
@@ -308,6 +329,19 @@ run(async () => {
       check(k.find((g) => g.title === "Messages")?.rows.some((r) => r.name === "Shed roof" && r.bold === 1), "Ctrl+K: the other spelling counts there too", k);
       k = await palette("lawn-prices");
       check(k.some((g) => g.rows.some((r) => r.name === "lawn-prices-2026.csv" && r.text === "Here is the file")), "Ctrl+K: a file by its name", k);
+      const line = () => p.eval(`document.querySelector('.palette-list .empty-state')?.textContent ?? ''`);
+      await palette("");
+      await mock("/__mock/search-pace", { ms: 1200 });
+      const going = palette("zzqx vvkj");
+      await sleep(900);
+      const meanwhile = await line();
+      await going;
+      check(meanwhile === "Searching…" && await line() === "No results", "Ctrl+K: while it looks it doesn't say yet that there is nothing", [meanwhile, await line()]);
+      await shot("palette-nothing");
+      await mock("/__mock/search-pace", { fail: true });
+      await palette("zzqx");
+      check(await line() === UNREAD, "Ctrl+K: where the server can't look, it says so", await line());
+      await mock("/__mock/search-pace", {});
       k = await palette("greenhouse");
       check(k[0].title === "Chats" && !k.some((g) => g.rows.some((r) => !/greenhouse/i.test(r.name + r.text))), "Ctrl+K: letters scattered through other names don't count while a name holds the word", k);
       k = await palette("vrtcttr");

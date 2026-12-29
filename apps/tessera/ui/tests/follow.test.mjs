@@ -240,6 +240,19 @@ test("a scroll that is told before the page's word is the reader's too, and one 
   assert.equal(follow.following, true);
 });
 
+test('down to the end and straight up again: the turn is the reader\'s, also where only the browser saw it', () => {
+  // More sideways than up, which is no scroll of the chat's for itself, or over a page.
+  for (const turn of [({ el }) => el.dispatchEvent(Object.assign(new Event('wheel'), { deltaX: -200, deltaY: -100 })), ({ follow }) => follow.hand()]) {
+    const t = transcript(24), { follow, el, wheel, scroll, settle } = t;
+    wheel(100);
+    turn(t);
+    el.scrollTop = 800;
+    scroll(); settle();
+    assert.equal(follow.following, false);
+    assert.equal(el.scrollTop, 800);
+  }
+});
+
 test("a page's word alone holds nothing up", () => {
   const { follow, el, scroll } = transcript(24);
   follow.hand();

@@ -30,6 +30,7 @@ import { VisualPlacement, type Placement } from "../../lib/visuals";
 import { needBoardContent } from "../../lib/visualCalls";
 import type { Placed } from "../../lib/visualPlaces";
 import { agentFrame, boardNote, calling } from "../../lib/agentFrames";
+import { keepPage } from "../../lib/keptPages";
 import { useVoice } from "../../lib/voice-host";
 import { READABLE, filled, laidOutAt, layoutFor, widthNeed, type Drawing, type Size } from "../../lib/visualFit";
 import { Enlarge, FigureView, fillView } from "./FullView";
@@ -178,21 +179,27 @@ export function InlineVisual(props: { callId: string; place?: string; board?: Wh
       ask();
       return;
     }
-    let off: ReturnType<typeof setTimeout> | undefined;
+    let end = () => {};
+    const go = () => setLive(false);
     const stop = watchNear(box, (n) => {
       setNear(n);
-      clearTimeout(off);
+      end();
       if (n) {
         setLive(true);
-        ask();
-      } else off = setTimeout(() => setLive(false), KEEP_MS);
+        return ask();
+      }
+      const off = setTimeout(go, KEEP_MS);
+      end = () => clearTimeout(off);
+    }, undefined, () => {
+      end();
+      if (live() && kind() === "html") end = keepPage(go, tappedAt > 0);
     });
     const unwatch = watchCap(box, setCap);
     decide();
     onCleanup(() => {
       stop();
       unwatch();
-      clearTimeout(off);
+      end();
     });
   });
   // A board that comes after the slot (a tool row that was being written) gets its frame then.

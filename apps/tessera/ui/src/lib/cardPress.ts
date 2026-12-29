@@ -35,6 +35,23 @@ const all = () => cards.forEach((_, card) => tooEarly(card));
 /** It counts from now: pressed too early or beside the buttons, or another app was in front of it. */
 const again = (card: HTMLElement) => { cards.get(card)!.since = performance.now(); };
 
+/** The button a finger or the mouse went down on, and whether that was too early. A new line above the card can push it away
+ *  before they let go: the browser gives such a press to what lies there by then, or to nobody. It was meant for this button,
+ *  and for no other that comes under it. */
+let held: { button: HTMLElement; early: boolean; id: number; x: number; y: number } | undefined;
+const stays = (e: MouseEvent, h: { x: number; y: number }) => Math.hypot(e.clientX - h.x, e.clientY - h.y) < 8;
+addEventListener("pointerup", (e) => {
+  const h = held;
+  // What the browser makes of it comes next, or never: the finger scrolled.
+  setTimeout(() => { if (held === h) held = undefined; }, 300);
+  if (h?.id !== e.pointerId || h.early || !h.button.isConnected || !h.button.matches(":enabled") || !stays(e, h) || h.button.contains(document.elementFromPoint(e.clientX, e.clientY))) return;
+  const others = (c: MouseEvent) => { if (c.isTrusted && stays(c, h)) { c.preventDefault(); c.stopImmediatePropagation(); } };
+  addEventListener("click", others, true);
+  setTimeout(() => removeEventListener("click", others, true), 300);
+  h.button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, clientX: h.x, clientY: h.y }));
+}, true);
+// (Let go somewhere the page doesn't see: the next press is another one.)
+for (const over of ["pointercancel", "pointerdown"]) addEventListener(over, () => { held = undefined; }, true);
 addEventListener("scroll", all, { capture: true, passive: true });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) cards.forEach((_, card) => again(card)); });
 let timer: ReturnType<typeof setInterval> | undefined;
@@ -43,15 +60,17 @@ let timer: ReturnType<typeof setInterval> | undefined;
 export function pressable(card: HTMLElement) {
   tooEarly(card);
   timer ??= setInterval(all, LOOK_MS);
-  let early: boolean | undefined;
   card.addEventListener("pointerdown", (e) => {
+    const early = tooEarly(card), on = e.target as Element, button = on.closest<HTMLElement>("button");
     // (What the answer is written or drawn into is no way to the buttons.)
-    if ((early = tooEarly(card)) || !(e.target as Element).closest("button, input, textarea, canvas")) again(card);
+    if (early || !on.closest("button, input, textarea, canvas")) again(card);
+    held = button && !e.button ? { button, early, id: e.pointerId, x: e.clientX, y: e.clientY } : undefined;
   }, true);
   card.addEventListener("click", (e) => {
-    const no = early ?? tooEarly(card);
-    early = undefined;
-    if (!e.detail || !no || !(e.target as Element).closest("button:not(.need-details)")) return;
+    const h = held, button = (e.target as Element).closest("button:not(.need-details)");
+    held = undefined;
+    // (What began on one answer is for no other one, however the two came to change places.)
+    if (!e.detail || !button || !(h ? h.button !== button || h.early : tooEarly(card))) return;
     again(card);
     card.setAttribute("data-early", "");
     setTimeout(all, REST_MS);

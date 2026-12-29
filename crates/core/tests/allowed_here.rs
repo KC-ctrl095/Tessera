@@ -686,3 +686,66 @@ async fn a_yes_for_a_folder_names_it() {
         }
     }
 }
+
+/// A way out of the chat's folder is one however it is written.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_way_out_through_the_folder_above_asks() {
+    let h = ready().await;
+    let s = h.session().await;
+    let other = tempfile::tempdir().unwrap();
+    let other = other.path().canonicalize().unwrap();
+    let work = h.work.canonicalize().unwrap();
+    let up = "../".repeat(work.components().count() - 1);
+    let below_root = other.strip_prefix("/").unwrap().display().to_string();
+    for (way, asks) in [
+        (format!("{up}{below_root}/a.txt"), true),
+        (format!("nothing/../{up}{below_root}/b.txt"), true),
+        (format!("{}/{up}{below_root}/c.txt", work.display()), true),
+        ("new/../d.txt".into(), false),
+        ("e.txt".into(), false),
+    ] {
+        let one = json!({"path": way, "content": "x"});
+        let card = calls(&h, &s.id, "write", one).await;
+        assert_eq!(card.is_some(), asks, "{way}: {card:?}");
+        if let Some(card) = card {
+            assert!(
+                card.reason.contains("outside this chat's folder"),
+                "{way}: {card:?}"
+            );
+            answer(&h, &s.id, &card, ApprovalDecision::Deny).await;
+        }
+        h.settle(&s.id).await;
+    }
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+}
+
+/// What lies behind a link that leads out of the chat's folder is outside: it
+/// asks, and a yes counts. A link that stays in there is no way out.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_behind_a_link_out_of_the_folder_asks_and_a_yes_works() {
+    let h = ready().await;
+    let s = h.session().await;
+    let other = tempfile::tempdir().unwrap();
+    let link = |to: &std::path::Path, name: &str| {
+        std::os::unix::fs::symlink(to, h.work.join(name)).unwrap();
+    };
+    link(other.path(), "shared");
+    std::fs::create_dir(h.work.join("own")).unwrap();
+    link("own".as_ref(), "same");
+    let one = json!({"path": "shared/a.txt", "content": "x"});
+    let card = calls(&h, &s.id, "write", one).await.expect("it asks");
+    assert!(
+        card.reason.contains("outside this chat's folder"),
+        "{card:?}"
+    );
+    answer(&h, &s.id, &card, ApprovalDecision::Allow).await;
+    h.settle(&s.id).await;
+    let there = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    assert_eq!(there(other.path().join("a.txt")), "x");
+    let one = json!({"path": "same/b.txt", "content": "y"});
+    assert!(calls(&h, &s.id, "write", one).await.is_none());
+    h.settle(&s.id).await;
+    assert_eq!(there(h.work.join("own/b.txt")), "y");
+}

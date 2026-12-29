@@ -162,6 +162,8 @@ interface PersistedV2 {
   meta?: RemoteMeta[];
   /** Shared mosaics with no free slot here (see `overflow`). */
   overflow?: Mosaic[];
+  /** Its tiles in the order in which they were looked at (see `looked`). */
+  looked?: string[];
 }
 
 /** The server's layout as last agreed: the base of the three-way merge. */
@@ -562,6 +564,7 @@ const persist = debounce((strict = false) => {
     placeholders: [...placeholders].filter((id) => ws.panes[id]),
     meta: remoteMeta.map((m) => ({ ...m })),
     overflow,
+    looked,
     active: ws.active(),
     workspaces: ws.list.map((w) => ({
       root: w.root(),
@@ -661,7 +664,8 @@ function readSaved(serverId: string): PersistedV2 | null {
         })
       : undefined;
     const over = Array.isArray(r.overflow) ? r.overflow.filter((m) => m && typeof m.id === "string" && Array.isArray(m.tiles)) : [];
-    return { v: 2, active: clamp(Number(r.active) || 0, 0, WORKSPACES - 1), workspaces, panes, sync, placeholders: held, meta, overflow: over };
+    const looked = Array.isArray(r.looked) ? r.looked.filter((id) => typeof id === "string") : [];
+    return { v: 2, active: clamp(Number(r.active) || 0, 0, WORKSPACES - 1), workspaces, panes, sync, placeholders: held, meta, overflow: over, looked };
   }
   // Migrate v1: its single tree becomes workspace 1.
   const v1 = raw as PersistedV1;
@@ -685,6 +689,7 @@ export function loadWorkspace(serverId: string) {
   persist.flush();
   const saved = readSaved(serverId);
   syncState = saved?.sync ?? null;
+  looked = saved?.looked ?? [];
   placeholders.clear();
   for (const id of saved?.placeholders ?? []) placeholders.add(id);
   // Mosaic ids and names as the server knows them (a mosaic keeps its identity
@@ -890,7 +895,7 @@ function treeShape(n: unknown, depth = 0): n is LayoutNode {
 const put = (root: LayoutNode | null, id: string, near: string | null, there = false, kind: LayoutKind = "dwindle"): LayoutNode =>
   kind !== "dwindle" || ws.mode() !== "tile"
     ? insertAt(root, near, id, "h", true)
-    : (there && untrack(tileParts.get)?.beside(root, id, near, ws.areaSize())) || added(root, id, near, ws.areaSize());
+    : (there && untrack(tileParts.get)?.beside(root, id, near, ws.areaSize())) || added(root, id, near, ws.areaSize(), READ);
 
 /**
  * Fit a stored split tree to the actual tiles. Other clients (the terminal)
@@ -946,17 +951,19 @@ export function importMosaics(mosaics: Mosaic[], known = true) {
   // One board, one tile (and one note, one tile): two arrive when this device
   // opened one while the server was adding its own (a slow connection, a
   // merge). The one already here wins; the other goes from the layout on our
-  // next push.
-  const thing = (t: MosaicTile) => (typeof t.board_id === "string" ? `b:${t.board_id}` : typeof t.note_id === "string" ? `n:${t.note_id}` : null);
+  // next push. So does a chat's second tile in the same mosaic, opened on two
+  // devices at one moment: there the first one stays, the same on each of them
+  // (or the one that is being written in).
+  const typing = typingPane();
+  const thing = (t: MosaicTile, m: Mosaic) =>
+    typeof t.board_id === "string" ? `b:${t.board_id}` : typeof t.note_id === "string" ? `n:${t.note_id}` : typeof t.session_id === "string" ? `c:${m.id}:${t.session_id}` : "";
   const winner = new Map<string, string>();
   for (const m of mosaics)
     for (const t of m.tiles) {
-      const k = thing(t);
-      if (!k) continue;
-      const cur = winner.get(k);
-      if (!cur || (!ws.panes[cur] && ws.panes[t.id])) winner.set(k, t.id);
+      const k = thing(t, m), cur = winner.get(k);
+      if (k && (!cur || (t.session_id ? t.id === typing : !ws.panes[cur] && ws.panes[t.id]))) winner.set(k, t.id);
     }
-  mosaics = mosaics.map((m) => ({ ...m, tiles: m.tiles.filter((t) => winner.get(thing(t) ?? "") === undefined || winner.get(thing(t)!) === t.id) }));
+  mosaics = mosaics.map((m) => ({ ...m, tiles: m.tiles.filter((t) => (winner.get(thing(t, m)) ?? t.id) === t.id) }));
   const slots = new Map<number, Mosaic>();
   const rest: Mosaic[] = [];
   const placed = new Set<Mosaic>();
@@ -983,7 +990,6 @@ export function importMosaics(mosaics: Mosaic[], known = true) {
   }
   // No room here (mosaics kept on this device fill the slots): keep them as they are.
   overflow = unplaced;
-  const typing = typingPane();
   const incoming = claimed;
   const onStart = (id: string, m?: Mosaic) => known && (ws.mode() === "mobile" || !m?.tiles.length) && id === ws.cur().focused() && placeholders.has(id);
   const before = new Set(Object.keys(ws.panes));
@@ -1053,7 +1059,12 @@ export function importMosaics(mosaics: Mosaic[], known = true) {
         if (typeof g.mfact === "number") w.setMfact(g.mfact);
         if (g.weights && typeof g.weights === "object") w.setWeights(g.weights as Record<string, number>);
         const f = w.focused();
-        if (!f || !live.includes(f)) w.setFocused(typeof g.focused === "string" && live.includes(g.focused) ? g.focused : live[0] ?? null);
+        if (!f || !live.includes(f)) {
+          // (The chat I am in, in the tile another device opened for it.)
+          const chat = sessionOf(ws.panes[f ?? ""]), its = chat && live.find((id) => sessionOf(ws.panes[id]) === chat);
+          w.setFocused(its || (typeof g.focused === "string" && live.includes(g.focused) ? g.focused : live[0] ?? null));
+          if (its && w.maximized() === f) w.setMaximized(its);
+        }
         if (w.maximized() && !live.includes(w.maximized()!)) passOn(w);
       });
       ws.setPanes(
@@ -1077,6 +1088,7 @@ export function importMosaics(mosaics: Mosaic[], known = true) {
   } finally {
     applyingRemote = false;
   }
+  for (const id of Object.keys(ws.panes)) if (!before.has(id)) look(id);
   forgetEmptyLocal();
   // Whiteboards that just arrived belong beside their chat (see placeBesideChat).
   const fresh = Object.values(ws.panes).filter((p) => (p.content.type === "whiteboard" || p.content.type === "note") && !before.has(p.id));
@@ -1088,8 +1100,8 @@ export function importMosaics(mosaics: Mosaic[], known = true) {
  * end of the first mosaic when it can't find one (the chat started a moment
  * ago on this device). When the chat is in the mosaic on screen and the
  * board landed in another one, move the board beside the chat — a normal
- * layout change that syncs. Only for what an agent put up (or this device
- * just asked for): a tile the user made is where its device put it.
+ * layout change that syncs. Only for what an agent put up: a tile the user
+ * made is where its device put it.
  */
 function placeBesideChat(id: string, retry = true, arrived?: Map<number, boolean>) {
   const c = ws.panes[id]?.content;
@@ -1102,11 +1114,11 @@ function placeBesideChat(id: string, retry = true, arrived?: Map<number, boolean
     return;
   }
   if (!b.session_id || Date.now() - b.created_at > 2 * 60_000) return; // only ones just put up, by a chat
-  // What the user made was placed by the device they made it on (a web view
-  // spawned in a mosaic of its own, a note): no other device moves it, however
-  // its chat happens to be open there. Only a page this device just asked the
-  // server to put beside a chat (/show) is moved here, like an agent's.
-  if (b.by_user && (askedToShow.get(b.session_id) ?? 0) < Date.now()) return;
+  // What the user made or opened is where their device put it (a web view
+  // spawned in a mosaic of its own, a page they asked for, one opened from its
+  // card: a device's tiles are called p_…): no other device moves it, however
+  // its chat happens to be open there.
+  if (b.by_user || id.startsWith("p_")) return;
   const info = state.sessions[b.session_id]?.info;
   const root = info?.kind === "subagent" && info.parent_id ? info.parent_id : b.session_id;
   const chat = paneShowing(root);
@@ -1140,12 +1152,6 @@ function placeBesideChat(id: string, retry = true, arrived?: Map<number, boolean
     return;
   }
   commit();
-}
-
-/** Chats this device just asked the server to put a page beside (session id → until when), see placeBesideChat. */
-const askedToShow = new Map<string, number>();
-export function askServerToShowBeside(sessionId: string) {
-  askedToShow.set(sessionId, Date.now() + 20_000);
 }
 
 /** Boards made from a tile spawned on this device (board id → that tile), until the server has that tile. */
@@ -1315,8 +1321,27 @@ export const forgetGhost = (g: Ghost) => setGhosts((l) => l.filter((x) => x !== 
 
 const wsOf = (paneId: string) => ws.list[ws.owner().get(paneId) ?? -1];
 
-/** The tile that had the whole screen is gone. On a foldable the one that comes up takes it, so it stays one at a time; elsewhere the others are back. */
-const passOn = (w: WsSig) => w.setMaximized(ws.mode() !== "tile" && w.order().length > 1 ? w.focused() : null);
+/** Tiles that have stood side by side before the person's eyes, however small. */
+const stoodSo = new Set<string>();
+createRoot(() => createComputed(() => {
+  if (ws.mode() === "tile" && !ws.cur().maximized()) for (const id of ws.cur().order()) stoodSo.add(id);
+}));
+
+/**
+ * The tile that had the whole screen is gone. The others are back if they stood side by side before, or can be read so.
+ * Else the one that was looked at before it comes up the same way. (On a foldable the next one does: one at a time.)
+ */
+const passOn = (w: WsSig) => {
+  const all = w.order();
+  if (sideBySide(w)) return void w.setMaximized(null);
+  if (ws.mode() === "tile") w.setFocused(looked.findLast((id) => all.includes(id)) ?? w.focused());
+  w.setMaximized(all.length > 1 ? w.focused() : null);
+};
+/** Its tiles can stand so: they did before, or can be read. */
+export const sideBySide = (w = ws.cur()) => {
+  const all = w.order(), kind = w.layout(), area = ws.areaSize();
+  return ws.mode() === "tile" && (kind === "monocle" || all.every((id) => stoodSo.has(id)) || roomy(computeGeometry(kind, standing(w), all, w.mfact(), w.weights(), area), { panes: new Map(), dividers: [] }, area, READ));
+};
 
 /**
  * Every time a tile is gone to, also the one that is active already: the keyboard goes there too (lib/hoverType.ts).
@@ -1341,54 +1366,54 @@ export function focusPane(id: string, quiet = false) {
 /** The tree as it stands on the screen: what changes it goes on from what is seen. */
 const standing = (w: WsSig) => (ws.mode() === "tile" ? forScreen(w.root(), ws.areaSize()) : w.root());
 
-/** Where nine tiles stand already: the one a new one takes the place of, the one that is looked at. It is only closed, Back
-    returns it. (Never a private chat, which ends when it is closed.) */
-export const givesWay = (w: WsSig): string | undefined =>
-  w.order().length < MAX_PANES ? undefined : [w.focused()!, ...w.order()].find((id) => !isPrivatePane(id));
+/** Which tiles were looked at, the last one last. (One that comes from another device: when it came.) */
+let looked: string[] = [];
+const look = (id: string) => { looked = [...looked.filter((x) => x !== id && ws.panes[x]), id]; };
+createRoot(() => createComputed(() => {
+  const id = ws.cur().focused();
+  if (id) untrack(() => look(id));
+}));
 
-/** So much room is left to each when a press opens beside: to the first two, then to all of them. A chat that is squeezed in isn't found by who pressed it. */
-const PAIR = { w: 900, h: 440 }, EACH = { w: 640, h: 440 };
-/** So wide a screen has room for all nine. */
-const ALL = 4 * PAIR.w;
+/** Where nine tiles stand already, one makes room for one more: a new chat nobody has used, else the one looked at the longest
+    ago, and that comes back with "Reopen closed tile". Never the one in front or the one it goes beside (`near`), a private
+    chat, which ends when it is closed, one with something begun in it or one that waits for the person: if there is no other,
+    one more stands there. */
+export const givesWay = (w: WsSig, near?: string | null): string | undefined =>
+  w.order().length < MAX_PANES ? undefined
+    : w.order().find(isUnusedPane)
+      ?? w.order().filter((id) => id !== w.focused() && id !== near && !isPrivatePane(id) && !holds(draftIdentity(id)) && paneState(id)?.kind !== "needs").sort((a, b) => looked.indexOf(a) - looked.indexOf(b))[0];
 
-/** The tiling with one more tile (`id`), where a press opens it beside the others. Nowhere: it takes the place of the one that is looked at. */
-function withRoom(w: WsSig, id: string): LayoutNode | undefined {
-  if (ws.mode() !== "tile") return;
-  const area = ws.areaSize(), kind = w.layout(), near = w.focused(), root = standing(w);
-  // (One behind the other they need none.)
-  if (area.w >= ALL || kind === "monocle") return put(root, id, near, false, kind);
-  if (w.order().length >= MAX_PANES) return;
-  const least = w.order().length < 2 || w.maximized() ? PAIR : EACH;
-  const tree = kind === "dwindle" ? added(root, id, near, area, least === EACH ? EACH : undefined) : put(root, id, near, false, kind);
-  const at = (n: LayoutNode | null) => computeGeometry(kind, n, leaves(n), w.mfact(), w.weights(), area);
-  return roomy(at(tree), at(root), area, least) ? tree : undefined;
-}
-/** A press on a chat opens it beside the others here. */
-export const hasRoom = () => !!withRoom(ws.cur(), "");
+/** So much room a chat needs to be read: a phone's width, and half of what a tablet's own bars leave of its height. */
+export const READ = { w: 400, h: 330 };
 
 /**
- * Open a new tile on the active workspace. It goes where all of them keep the
- * best shape (lib/arrange.ts); `zone` places it on that side of `target` (the
- * focused tile) instead, "beside" on whichever side of it has more room, and
- * `at` is the tiling with it.
+ * Open a new tile on the active workspace: whatever a press opens comes here, and nothing that stands there goes for it.
+ * It goes where all of them keep the best shape (lib/arrange.ts); `zone` places it on that side of `target` (the focused
+ * tile) instead, "beside" on whichever side of it has more room. Where they would get too small to be read it stands alone
+ * in front of the others, as one whose header was pressed twice: on this device only, the rest is the same everywhere.
+ * `small`: side by side all the same, the person asked for that (so does a side of its own).
  */
 export function openPane(
   content: PaneContent = { type: "chat", sessionId: null },
   target: string | null = workspace.focused(),
   zone?: DropZone | "beside",
   identityPane?: string,
-  at?: LayoutNode,
+  small?: boolean,
 ): string {
-  const w = ws.cur();
-  const out = givesWay(w);
+  const w = ws.cur(), n = w.order().length, kind = w.layout(), tiled = ws.mode() === "tile";
+  const out = givesWay(w, target);
   const pane: Pane = { id: identityPane ?? uid('p_'), content };
-  const root = standing(w), beside = zone === "beside";
+  const root = standing(w), side = zone !== "beside" && zone !== "center" ? zone : undefined;
+  const tree = side ? insertAt(root, target, pane.id, side) : out && tiled ? insertAt(root, out, pane.id, "h", true) : put(root, pane.id, target, zone === "beside", kind);
+  const at = (t: LayoutNode | null) => computeGeometry(kind, t, leaves(t), w.mfact(), w.weights(), ws.areaSize());
+  // (One behind the other they need no room.)
+  const alone = n > 0 && tiled && kind !== "monocle" && !roomy(at(out ? removeLeaf(tree, out) : tree), at(root), ws.areaSize(), READ);
   batch(() => {
     ws.setPanes(pane.id, pane);
-    w.setRoot(out ? insertAt(root, out, pane.id, "h", true) : zone && !beside && zone !== "center" ? insertAt(root, target, pane.id, zone) : at ?? put(root, pane.id, target, beside, w.layout()));
+    w.setRoot(tree);
     w.setFocused(pane.id);
-    // One at a time on a foldable: the new one comes up the same way.
-    w.setMaximized((m) => (m && ws.mode() !== "tile" ? pane.id : null));
+    // One over the whole screen already: the new one comes up the same way.
+    w.setMaximized((m) => (!(tiled && (side || small)) && (alone || (m && n > 1)) ? pane.id : null));
     if (out) {
       w.setWeights((m) => (m[out] ? { ...m, [pane.id]: m[out] } : m));
       closePane(out, true, false);
@@ -1501,7 +1526,9 @@ export function moveToWorkspace(id: string | null, index: number, follow = true)
     const moved = arriving(to, from, id);
     to.setRoot((root) => put(root, moved, to.focused()));
     to.setFocused(moved);
+    look(moved);
     to.setMaximized(null);
+    if (ws.mode() === "tile") passOn(to);
     if (follow) ws.setActive(index);
   });
   if (!follow) toast({ level: "info", message: `Moved to “${workspace.titleOf(index)}”`, timeout: 1800 });
@@ -1829,6 +1856,7 @@ export function paneShowing(sessionId: string): string | null {
 
 /** The tiles that can be seen now, as components/Workspace.tsx has them: not one behind another or beside a phone's page. */
 export const [seenPanes, setSeenPanes] = createSignal("");
+export const inSight = (id: string | null) => !!id && seenPanes().split(" ").includes(id);
 /** The same once every movement has ended (lib/trail.ts asks what a step took off the screen). */
 export const [shownPanes, setShownPanes] = createSignal("");
 /** Under way: a change that is no step for Back (another device's, a new chat that becomes its chat, a move sideways). */
@@ -1847,23 +1875,25 @@ export const focusBeside = (id: string) => quietly(() => focusPane(id));
 export const chatsOnScreen = () => seenPanes().split(" ").map((id) => sessionOf(ws.panes[id]));
 export const onScreen = (sessionId: string): boolean => chatsOnScreen().includes(sessionId);
 
-/** A tile nobody has used yet: a new chat with nothing typed. */
+/** A tile nobody has used yet: a new chat with nothing typed, and no first message on its way. */
 export function isUnusedPane(id: string | null): boolean {
-  const c = id ? ws.panes[id]?.content : undefined;
-  return !!c && c.type === 'chat' && !c.sessionId && !getDraft(id!) && !memoryDrafts().some(d => d.identity === draftIdentity(id!) && (d.attachments.length || d.preparing));
+  const pane = id ? ws.panes[id] : undefined, c = pane?.content;
+  return !!c && c.type === 'chat' && !c.sessionId && !getDraft(id!) && !memoryDrafts().some(d => d.identity === draftIdentity(id!) && (d.attachments.length || d.preparing))
+    && !Object.values(state.starting).some(({ start }) => start.paneId === id && start.revision === paneReplacement(pane!));
 }
 
+/** Where something is opened. With nothing said it gets a tile of its own (`openPane`), or that of a new chat nobody has used. */
 export interface OpenOpts {
-  /** In a tile of its own where there is room for it, else in place of the focused one. */
+  /** (What is done anyway.) */
   newPane?: boolean;
-  /** In a tile of its own in any case: the person asked for that. */
+  /** Side by side with the others, however small they get: the person asked for that. */
   beside?: boolean;
+  /** In the tile that is looked at: the person asked for that. What stood there comes back with "Reopen closed tile". */
+  here?: boolean;
   /** Replace this tile's content. */
   pane?: string;
   /** Split `pane` (or the focused tile) on this side. */
   zone?: DropZone;
-  /** What it takes the place of comes back with "Reopen closed tile". */
-  undo?: boolean;
 }
 
 /** Pressed with Ctrl (Cmd) or the middle button. */
@@ -1871,26 +1901,18 @@ const apart = () => {
   const e = window.event as MouseEvent | undefined;
   return e?.type === "auxclick" || (e?.type === "click" && (e.ctrlKey || e.metaKey));
 };
-const isNew = (c: PaneContent) => c.type === "chat" && !c.sessionId;
 
 /** Put `content` on screen according to `opts`; returns the tile used. */
-export function place(content: PaneContent, opts: OpenOpts): string {
+export function place(content: PaneContent, opts: OpenOpts = {}): string {
   const w = ws.cur(), target = opts.pane ?? w.focused();
-  if (!target || (opts.zone && opts.zone !== "center")) return openPane(content, target, opts.zone);
-  let { undo } = opts;
-  if (!opts.pane) {
-    const beside = opts.beside || apart();
-    if ((opts.newPane || beside) && !isUnusedPane(target)) {
-      const id = uid("p_"), at = beside ? undefined : withRoom(w, id);
-      // (One new chat after another: what is begun in the first stays in its tile. A phone has a page for the next one.)
-      const again = isNew(content) && isNew(ws.panes[target].content);
-      if (beside || at || (again && ws.mode() === "mobile")) return openPane(content, target, undefined, id, at);
-      undo = !again;
-    }
-  }
-  if (undo) keeper?.(target, w, true);
-  setPaneContent(target, content);
-  focusPane(target);
+  if (!target || (opts.zone && opts.zone !== "center") || !(opts.pane || opts.here || isUnusedPane(target)))
+    return openPane(content, target, opts.zone, undefined, opts.beside || apart());
+  if (opts.here) keeper?.(target, w, true);
+  // (One change: Back knows then what stood in a tile I wasn't in.)
+  batch(() => {
+    setPaneContent(target, content);
+    focusPane(target);
+  });
   return target;
 }
 
@@ -1900,8 +1922,7 @@ export const [wentTo, setWentTo] = createSignal<{ id: string }>();
 
 /**
  * Open a session. If a tile already shows it, focus that tile (switching
- * workspace if needed); otherwise replace the focused tile's content, or
- * open a new tile with `newPane` / `zone`.
+ * workspace if needed); otherwise it is placed as `opts` says.
  */
 export function openSession(sessionId: string, opts: OpenOpts = {}): string | null {
   setWentTo({ id: sessionId });
@@ -1963,12 +1984,12 @@ export function openBoard(boardId: string, opts: OpenOpts = {}): string | null {
   const chat = b ? paneShowing(b.session_id) : null;
   const content: PaneContent = { type: "whiteboard", boardId };
   if (!opts.pane && !opts.zone) return openBeside(content, chat);
-  return place(content, { newPane: true, ...opts });
+  return place(content, opts);
 }
 
 /** A tile of its own, beside the one it belongs to (its chat, the chat it was branched from) when that is in this mosaic. */
 export function openBeside(content: PaneContent, pane: string | null): string {
-  if (!pane || ws.owner().get(pane) !== ws.active()) return place(content, { beside: true });
+  if (!pane || isUnusedPane(pane) || ws.owner().get(pane) !== ws.active()) return place(content);
   return openPane(content, pane, "beside");
 }
 

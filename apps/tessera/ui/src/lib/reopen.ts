@@ -141,7 +141,8 @@ export function bringBack(t: Closed) {
     w.setRoot((root) => putBack(root, t.root, id));
     if (t.weight) w.setWeights((m) => ({ ...m, [id]: t.weight! }));
     w.setMaximized((m) => (t.max || (m && tiling.mode() !== "tile") ? id : null));
+    // (One change: Back knows then what stood in front.)
+    focusPane(id);
   });
-  focusPane(id);
   if (makesRoom) closePane(start, false);
 }

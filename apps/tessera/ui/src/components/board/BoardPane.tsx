@@ -35,6 +35,7 @@ import { AskPanel } from "./AskPanel";
 import { AnsweredLine } from "./AnsweredLine";
 import { lookedAt } from "../../lib/look";
 import { guardPage, markLoading, needsTap } from "../../lib/visualFrame";
+import { keepPage } from "../../lib/keptPages";
 import { ImageViewer } from "./ImageViewer";
 
 import { WebViewSlot } from "./WebViewSlot";
@@ -350,9 +351,8 @@ function ImageView(props: { board: Whiteboard }) {
 }
 
 /**
- * A sandboxed frame that only exists while its tile is on screen (a hidden
- * tile stops rendering; it reloads when shown again). Nothing is read from
- * the frame but whether the person pressed there when the keyboard goes to it.
+ * A sandboxed frame that is loaded when its tile is first seen, and stays for a while when that is out of sight
+ * (lib/keptPages.ts). Nothing is read from the frame but whether the person pressed there when the keyboard goes to it.
  */
 function Frame(props: {
   key: string;
@@ -367,18 +367,13 @@ function Frame(props: {
   const held = () => needsTap(props.version) && asked() !== props.version;
   const [open, setLive] = createSignal(props.visible() && !calling());
   const live = () => open() && !held();
-  let hideTimer: ReturnType<typeof setTimeout> | undefined;
-  createEffect(() => {
-    if (props.visible() || calling()) {
-      clearTimeout(hideTimer);
-      setLive(!calling());
-    } else {
-      // A short grace period: swiping past a tile shouldn't reload it.
-      clearTimeout(hideTimer);
-      hideTimer = setTimeout(() => setLive(false), 900);
-    }
-  });
-  onCleanup(() => clearTimeout(hideTimer));
+  // (Told only when one of them changes: since when it is out of sight decides which one goes.)
+  createEffect(on([createMemo(props.visible), calling, createMemo(() => props.key)], ([visible, call, key], was) => {
+    if (visible || call) return void setLive(!call);
+    // Made anew by the agent meanwhile, it is loaded when it is seen.
+    if (was && was[2] !== key) return void setLive(false);
+    if (live()) onCleanup(keepPage(() => setLive(false)));
+  }));
 
   const [retry, setRetry] = createSignal(0);
   const [src] = createResource(

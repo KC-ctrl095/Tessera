@@ -533,7 +533,8 @@ fn a_search_waits_for_a_chat_that_writes() {
         let conn = s.conn.lock();
         let asks = scope.spawn(|| {
             let start = std::time::Instant::now();
-            (s.find_chats("fence", 5).unwrap().len(), start.elapsed())
+            let found = s.find_chats("fence", 5).map_or(0, |hits| hits.len());
+            (found, start.elapsed())
         });
         std::thread::sleep(std::time::Duration::from_millis(300));
         drop(conn);
@@ -572,6 +573,156 @@ fn a_search_that_was_cut_off_reads_on_while_nobody_waits() {
     assert_eq!(s.find_chats("fence", 5).unwrap()[0].count, None);
     wait_for("read on", || read_on.load(Acquire) > 0);
     assert_eq!(read_on.load(Acquire), 5_000);
+}
+
+/// Chats with this many messages each that say "gate", or commands that printed
+/// it, as an older Tessera left them: nobody has listed yet who said what.
+fn gates(s: &Store, chats: usize, messages: usize, kind: &str) {
+    let result = match kind {
+        "tool_result" => r#""call_id":"c","tool":"bash","is_error":false,"#,
+        _ => "",
+    };
+    let said = r#"[{"type":"text","text":"The gate is shut"}]"#;
+    let body = format!(r#"{{"kind":"{kind}",{result}"content":{said}}}"#);
+    for chat in 0..chats {
+        s.put_session(&info(&format!("gate{chat}")), &SessionInternal::default())
+            .unwrap();
+        s.conn
+            .lock()
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+                 INSERT INTO entries(session_id, seq, ts, kind, body, text)
+                     SELECT 'gate' || ?1, i, ?1 * 100000 + i, ?3, ?4, 'The gate is shut' FROM n",
+                rusqlite::params![chat, messages, kind, body],
+            )
+            .unwrap();
+    }
+    s.conn
+        .lock()
+        .execute_batch(
+            "INSERT INTO entries_fts(entries_fts) VALUES ('rebuild');
+             UPDATE meta SET value = (SELECT max(id) FROM entries) WHERE key = 'fts_upto';",
+        )
+        .unwrap();
+}
+
+/// A look stands still that long whenever it is asked whether its time is up:
+/// every few messages.
+fn slow_disk(s: &Store, stands: std::time::Duration) {
+    let slow = &s.search.slow;
+    slow.store(
+        stands.as_micros() as usize,
+        std::sync::atomic::Ordering::Release,
+    );
+}
+
+#[test]
+fn a_search_whose_time_is_up_still_shows_what_it_found() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(&dir.path().join("test.db")).unwrap();
+    // One chat is all there is, and to count its messages takes far too long.
+    gates(&s, 1, 5_000, "user");
+    slow_disk(&s, Duration::from_millis(60));
+    let hits = s.find_chats("gate", 5).unwrap();
+    assert_eq!(hits.len(), 1, "a slow disk isn't an empty one");
+    assert_eq!((hits[0].seq, hits[0].count), (5_000, None));
+}
+
+#[test]
+fn a_search_whose_time_is_up_before_the_first_one_is_no_answer() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(&dir.path().join("test.db")).unwrap();
+    // Said once, long ago. What stands before it never counts.
+    s.put_session(&info("beds"), &SessionInternal::default())
+        .unwrap();
+    s.append("beds", said("The gate is shut")).unwrap();
+    gates(&s, 1, 12_000, "note");
+    slow_disk(&s, Duration::from_millis(60));
+    let found = s.find_chats("gate", 5);
+    assert!(found.is_err(), "nothing found, it says: {found:?}");
+    slow_disk(&s, Duration::ZERO);
+    assert_eq!(s.find_chats("gate", 5).unwrap()[0].session_id, "beds");
+    assert_eq!(s.find_chats("pond", 5).unwrap(), []);
+}
+
+/// More of them than are looked at: "try again" would find no more.
+#[test]
+fn a_word_that_only_tools_were_called_with_is_found_nowhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(&dir.path().join("test.db")).unwrap();
+    gates(&s, 1, 2_500, "assistant");
+    let call = EntryBody::Assistant {
+        content: vec![AssistantPart::ToolCall {
+            id: "c".into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({"command": "echo The gate is shut"}),
+        }],
+        model: info("beds").model,
+        usage: Usage::default(),
+        stop: StopReason::ToolUse,
+        error: None,
+        author: None,
+    };
+    let body = serde_json::to_string(&call).unwrap();
+    let changed = s.conn.lock().execute("UPDATE entries SET body = ?1", [body]);
+    assert_eq!(changed.unwrap(), 2_500);
+    assert_eq!(s.find_chats("gate", 5).unwrap(), []);
+}
+
+/// A message or a chat of another version, or a damaged one.
+#[test]
+fn what_cannot_be_read_is_left_out_and_the_rest_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(&dir.path().join("test.db")).unwrap();
+    gates(&s, 3, 2, "user");
+    let found = || {
+        let hits = s.find_chats("gate", 5).unwrap().into_iter();
+        hits.map(|h| (h.session_id, h.seq)).collect::<Vec<_>>()
+    };
+    let chat = |id: &str, seq| (id.to_owned(), seq);
+    let all = [chat("gate2", 2), chat("gate1", 2), chat("gate0", 2)];
+    assert_eq!(found(), all);
+    let unread = "UPDATE entries SET body = '{\"from\":\"tomorrow\"}' WHERE session_id = 'gate2' AND seq = 2";
+    s.conn.lock().execute(unread, []).unwrap();
+    let older = [chat("gate2", 1), chat("gate1", 2), chat("gate0", 2)];
+    assert_eq!(found(), older);
+    let unread = "UPDATE sessions SET info = json_set(info, '$.title', 5) WHERE id = 'gate1'";
+    s.conn.lock().execute(unread, []).unwrap();
+    assert_eq!(found(), [chat("gate2", 1), chat("gate0", 2)]);
+}
+
+#[test]
+fn what_commands_printed_has_its_time_too() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(&dir.path().join("test.db")).unwrap();
+    // Finding out that nobody said it takes all the time there is.
+    gates(&s, 3, 12_000, "tool_result");
+    slow_disk(&s, Duration::from_millis(60));
+    let hits = s.find_chats("gate", 5).unwrap();
+    assert!(!hits.is_empty() && hits.iter().all(|h| h.output));
+    assert_eq!(hits[0].session_id, "gate2");
+}
+
+#[test]
+fn with_enough_chats_a_search_no_longer_counts() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(&dir.path().join("test.db")).unwrap();
+    gates(&s, 40, 50, "user");
+    let ids = |hits: Vec<SearchHit>| hits.into_iter().map(|h| h.session_id).collect::<Vec<_>>();
+    let all = s.find_chats("gate", 5).unwrap();
+    assert!(all.iter().all(|h| h.count == Some(50)), "{all:?}");
+    slow_disk(&s, Duration::from_millis(60));
+    let start = Instant::now();
+    let few = s.find_chats("gate", 5).unwrap();
+    let took = start.elapsed();
+    assert!(took < Duration::from_millis(1250), "{took:?}");
+    // The same ones, without a number that wouldn't be right.
+    assert!(few.iter().all(|h| h.count.is_none()), "{few:?}");
+    assert_eq!(ids(few), ids(all));
 }
 
 #[test]

@@ -130,6 +130,155 @@ run(async () => {
         await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);
       }
 
+      // At the end of a long reply that goes on. Down to its last line is down to the end, with the empty space under that
+      // still to go: what comes next is followed. A short way up leaves it at once, also when the finger rolls back a little
+      // as it lifts.
+      await open(p, `ses_state_${name}_near`);
+      const wheel = (dy) => p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY: Math.round(dy) });
+      const writes = async (from, to) => {
+        await wall('answer', { text: Array.from({ length: to - from }, (_, i) => para(from + i)).join('') });
+        await p.waitFor(`${t}.textContent.includes('Paragraph ${to - 1}.')`);
+        await sleep(300);
+      };
+      await writes(0, 20);
+      await p.click('.pane.focused .jump-latest');
+      await p.waitFor(`${gap} <= 1 && !${ways}`);
+      await sleep(300);
+      const empty = await p.eval(foot);
+      await wheel(-300);
+      await sleep(400);
+      const far = await p.eval(ways);
+      await wheel(await p.eval(gap) - empty / 2);
+      await p.waitFor(`${gap} < ${empty}`);
+      const near = await p.eval(gap), offered = await p.eval(ways);
+      await sleep(600);
+      const back = [await p.eval(gap)];
+      await writes(20, 22);
+      back.push(await p.eval(gap));
+      check(far === 1 && near > 8 && near < empty && offered === 0 && back.every((g) => g <= 1) && await p.eval(ways) === 0, `${name}: scrolled down to the last line, ${Math.round(near)} px before the page's end, the reply is followed again`, { empty, far, near, offered, back, ways: await p.eval(ways) });
+      await wheel(-empty * 0.7);
+      await wheel(5);
+      await sleep(500);
+      const up = await p.eval(gap), stood = await p.eval(`${t}.scrollTop`);
+      await writes(22, 24);
+      check(up > 20 && up < empty && Math.abs(await p.eval(`${t}.scrollTop`) - stood) <= 1 && await p.eval(gap) > up + 100 && await p.eval(ways) === 1, `${name}: up a little and a finger's width back, it stays there and the reply goes on under it`, { up, stood, top: await p.eval(`${t}.scrollTop`), gap: await p.eval(gap), ways: await p.eval(ways) });
+      // Nor is a finger's width down the way back, for who went up and stopped there.
+      const latest = async () => {
+        if (await p.eval(ways)) await p.click('.pane.focused .jump-latest');
+        await p.waitFor(`${gap} <= 1 && !${ways}`);
+        await sleep(300);
+      };
+      await latest();
+      await wheel(-empty * 0.9);
+      await sleep(400);
+      await wheel(10);
+      await sleep(500);
+      const nudged = await p.eval(gap);
+      await writes(24, 26);
+      check(nudged > 8 && nudged < empty && await p.eval(gap) > nudged + 100, `${name}: up, and then ten pixels down, is no way back to the end (${Math.round(nudged)} px before it)`, { empty, nudged, gap: await p.eval(gap) });
+      // A finger that brought the last line into view rolls back a little as it lifts: it is there all the same.
+      if (mobile) {
+        const finger = (type, y) => p.send('Input.dispatchTouchEvent', { type, touchPoints: y === undefined ? [] : [{ x: at.x, y }] });
+        await latest();
+        await wheel(-300);
+        await sleep(400);
+        let y = at.y + 180;
+        await finger('touchStart', y);
+        for (let k = 0; k < 80 && await p.eval(gap) > empty / 2; k++) await finger('touchMove', y -= 8);
+        for (let k = 0; k < 4; k++) await finger('touchMove', ++y);
+        await sleep(200);
+        const lifted = await p.eval(gap);
+        await finger('touchEnd');
+        await sleep(600);
+        const back = [await p.eval(gap)];
+        await writes(26, 28);
+        back.push(await p.eval(gap));
+        check(lifted > 2 && lifted < empty && back.every((g) => g <= 1), `${name}: a finger's way down to the last line counts, also when it rolls back as it lifts (${Math.round(lifted)} px)`, { empty, lifted, back });
+        // Down to the end and up again without lifting, on something that scrolls by itself and stands at its own end (code,
+        // a step's output): the chat scrolls, and isn't told that the turn is its own.
+        await latest();
+        await wheel(-90);
+        await sleep(400);
+        const own = `(window.__own ??= [...${t}.querySelectorAll('.msg-assistant p')].findLast((n) => n.getBoundingClientRect().top < ${at.y}))`;
+        await p.eval(`(() => { const e = ${own}; e.style.cssText = 'height:' + e.offsetHeight + 'px;overflow-y:auto'; e.append(Object.assign(document.createElement('span'), { style: 'display:block;height:200px' })); e.scrollTop = 999; })()`);
+        await sleep(300);
+        const on = await p.eval(`(() => { const r = ${own}.getBoundingClientRect(); return { y: r.top + r.height / 2, inner: ${own}.scrollTop, gap: ${gap} }; })()`);
+        y = on.y;
+        await finger('touchStart', y);
+        for (let k = 0; k < 40 && await p.eval(gap) > 1; k++) await finger('touchMove', y -= 8);
+        const bottom = await p.eval(gap);
+        for (let k = 0; k < 20; k++) { await finger('touchMove', y += 8); await sleep(16); }
+        await sleep(200);
+        const pulled = await p.eval(gap);
+        await finger('touchEnd');
+        await sleep(600);
+        const stays = await p.eval(gap);
+        check(on.inner > 100 && on.gap > 40 && bottom <= 1 && pulled > 100 && Math.abs(stays - pulled) <= 1, `${name}: down to the end and up again with one finger, on something that scrolls by itself: the chat stays there (${Math.round(pulled)} px before its end)`, { on, bottom, pulled, stays });
+        await p.eval(`(() => { const e = ${own}; e.style.cssText = ''; e.lastChild.remove(); })()`);
+      }
+      // The browser can lose the end it had reached with a line that comes while it still scrolls: the reader didn't.
+      await latest();
+      await wheel(-200);
+      await sleep(400);
+      await p.eval(`(() => { const el = ${t}; window.__lost = 0; el.addEventListener('scroll', function at() { if (${gap} > 1) return; el.removeEventListener('scroll', at); requestAnimationFrame(() => { el.scrollTop -= 23; window.__lost = 1; }); }); })()`);
+      await wheel(400);
+      await p.waitFor('window.__lost');
+      await sleep(600);
+      const lost = [await p.eval(gap)];
+      await writes(28, 30);
+      lost.push(await p.eval(gap));
+      check(lost.every((g) => g <= 1), `${name}: scrolled down to the end, and moved up from there by the browser, the reply is followed`, lost);
+      // With nothing more to come the page is where it was left.
+      await wall('finish');
+      await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);
+      await sleep(400);
+      const under = await p.eval(`${foot} + ${gap}`);
+      await wheel(await p.eval(gap) - under / 2);
+      await sleep(600);
+      const left = await p.eval(gap);
+      check(left > 5 && left < under && await p.eval(ways) === 0, `${name}: in a chat that rests the page stays where it was scrolled to, near its end too`, { under, left, ways: await p.eval(ways) });
+
+      // A short chat's end is near its top: that is no reading of earlier messages, and the end is the end there too.
+      await open(p, `ses_state_${name}_brief`, { steps: 1, history: 0 });
+      let n = 0;
+      const over = `(${t}.scrollHeight - ${t}.clientHeight)`;
+      const lines = async (more) => {
+        const text = Array.from({ length: more }, () => `Line ${n++}.\n\n`).join('');
+        await wall('answer', { text });
+        await p.waitFor(`${t}.textContent.includes('Line ${n - 1}.')`);
+        await sleep(250);
+      };
+      while (await p.eval(over) < 90 && n < 60) await lines(n && await p.eval(over) > 0 ? 1 : 3);
+      if (await p.eval(ways)) await p.click('.pane.focused .jump-latest');
+      await sleep(400);
+      const page = await p.eval(over);
+      await wheel(-80);
+      await sleep(400);
+      const higher = await p.eval(gap);
+      await wheel(200);
+      await sleep(600);
+      const ends = [await p.eval(gap)];
+      await lines(4);
+      ends.push(await p.eval(gap));
+      check(page < 200 && higher > 40 && ends.every((g) => g <= 1), `${name}: a chat only ${Math.round(page)} px longer than the view is followed again from its end`, { page, higher, ends });
+      await wall('finish');
+      await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);
+
+      // A card that waits stays where it is once its buttons are in view: nothing moves under who reaches for them.
+      await open(p, `ses_state_${name}_card`);
+      await wall('approve', { command: 'make all' });
+      await p.waitFor(`document.querySelector('.pane.focused .need-card')`);
+      await sleep(500);
+      const below = await p.eval(`${foot} + ${gap}`);
+      await wheel(-300);
+      await sleep(400);
+      await wheel(await p.eval(gap) - below / 2);
+      await sleep(600);
+      const rest = await p.eval(gap);
+      check(rest > 2 && rest < below, `${name}: a card that waits doesn't move once it is in view (${Math.round(rest)} px before the page's end)`, { below, rest });
+      await wall('finish');
+      await p.waitFor(`!document.querySelector('.pane.focused .send-btn.stop')`);
+
       // A note stands where the answer will. One that was there when the chat was opened, or when the reader came back to
       // the end, is no part of the answer: that stops at its own first line all the same.
       for (const came of ['opened', 'back']) {

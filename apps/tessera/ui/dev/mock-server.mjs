@@ -8349,8 +8349,14 @@ const handlers = {
     rec.turn?.resolveApproval(req.id, decision);
     return null;
   },
-  // One hit for each chat, at its newest message with the words. What a tool printed only when nobody said them (store/search.rs).
   search(p) {
+    const { ms, fail } = state.searchPace ?? {}; // slow, or it can't (tests)
+    if (fail) throw new RpcError('internal', 'History search stopped');
+    const found = handlers.search_now(p);
+    return ms ? new Promise((done) => setTimeout(() => done(found), ms)) : found;
+  },
+  // One hit for each chat, at its newest message with the words. What a tool printed only when nobody said them (store/search.rs).
+  search_now(p) {
     const words = searchWords(p.query);
     const limit = Math.max(1, Math.min(100, Number(p.limit) || 30));
     if (!words.length) return [];
@@ -12802,6 +12808,7 @@ async function handleHttp(req, res) {
   // How shared files arrive (video.mjs): { ms: a piece's time, fail: the next N pieces fail, with code and message }.
   // { inside: true }: a server from before `negotiate_pictures`.
   if (p === '/__mock/pictures' && req.method === 'POST') { state.picturesInside = !!JSON.parse(await readBody(req, 1 << 16)).inside; return sendJson(res, 200, {}); }
+  if (p === '/__mock/search-pace' && req.method === 'POST') { state.searchPace = JSON.parse((await readBody(req, 1 << 16)) || '{}'); return sendJson(res, 200, state.searchPace); }
   if (p === '/__mock/file-pace' && req.method === 'POST') { state.filePace = JSON.parse((await readBody(req, 1 << 16)) || '{}'); return sendJson(res, 200, state.filePace); }
   if (p === '/__mock/file-asked' && req.method === 'GET') return sendJson(res, 200, Object.fromEntries([...(state.sharedFiles ?? [])].map(([id, x]) => [id, { offsets: x.asked ?? [], most: x.most ?? 0 }])));
   if (p === '/__mock/page-preview' && req.method === 'POST') { // PREVIEW: slow, missing, or an older server without previews

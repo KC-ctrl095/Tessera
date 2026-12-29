@@ -2358,6 +2358,12 @@ button.attachment-view { cursor: zoom-in; }
 .attachment-x:focus-visible {
   outline-offset: -2px;
 }
+/* A mouse hits the X itself: a click beside it is one on the picture. */
+@media (hover: hover) and (pointer: fine) {
+  .attachment-x { top: -1px; right: -1px; width: 32px; height: 32px; }
+  .attachment-x::before { inset: 5px; }
+  .attachment-x > .icon { inset: 10px; }
+}
 /* The files, and what there is to know of them: beside them as long as there is room, else a line below. */
 .attach-row {
   display: flex;
@@ -2465,7 +2471,9 @@ button.attachment-view { cursor: zoom-in; }
 }
 .qedit .file-chip img { width: 20px; height: 20px; object-fit: cover; }
 .qedit .file-chip-name { font-size: var(--fs-xs); }
-.qedit .file-chip button {
+.qtag-view { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; cursor: zoom-in; }
+.qtag-view::after { content: ""; position: absolute; inset: -10px 0; }
+.qedit .file-chip > button:last-child {
   flex: none;
   display: grid;
   place-items: center;
@@ -2473,7 +2481,7 @@ button.attachment-view { cursor: zoom-in; }
   height: 44px;
   margin-inline: -10px;
 }
-.qedit .file-chip button:hover { color: var(--text); }
+.qedit .file-chip > button:last-child:hover { color: var(--text); }
 .qcard.leaving {
   pointer-events: none;
 }

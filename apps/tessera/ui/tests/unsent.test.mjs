@@ -47,6 +47,7 @@ ${real('send').replace(/^export const outbox = .*$/m, 'const outbox = { get: () 
 // Written before the outbox was there: the first message since the app was opened.
 if (written) { upsertSession({ id: 'a', status: 'idle' }); setState('sessions', 'a', 'pending', [{ id: uid(), at: Date.now(), delivery: 'steer', files: [], content: [{ type: 'text', text: written }] }]); }
 ${real('keptHere').replaceAll('export ', '')}
+${/export const unanswered[^]+?\n};\n/.exec(source('transport'))[0].replace('export ', '')}
 ${real('outbox').replace('import("./noteDrafts")', 'Promise.resolve({ moveNotes() {} })')}
 export const page = {
   state, panes, tile: (content) => setPanes('tile', { id: 'tile', content }), showOther: () => setPaneContent('tile', { type: 'chat', sessionId: 'other' }),

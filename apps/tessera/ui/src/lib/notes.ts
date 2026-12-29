@@ -46,7 +46,7 @@ export function openNote(noteId: string, opts: OpenOpts = {}): string | null {
     return existing;
   }
   const content = { type: "note" as const, noteId };
-  return opts.pane || opts.zone || opts.newPane || opts.beside ? place(content, opts) : openBeside(content, workspace.focused());
+  return Object.keys(opts).length ? place(content, opts) : openBeside(content, workspace.focused());
 }
 
 /** A new, empty note, open in a tile (the tile's editor starts focused on the title). */

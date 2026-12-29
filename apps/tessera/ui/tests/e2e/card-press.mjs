@@ -258,6 +258,63 @@ run(async () => {
   };
   await written('computer', press);
 
+  // ── the card moves away under a press that is being made ─────────────────
+  // A line comes above it between pressing and letting go. The browser gives such a press to whatever lies there by then, or to nobody.
+  const said = (id) => ws.events.filter((e) => e.type === 'approval_resolved' && e.session_id === id).map((e) => e.decision).join();
+  /** Pressed on one of its answers and let go in the same place, or `slid` pixels from there. */
+  const away = async (where, down, up, answer, slid = 0, counts = !slid) => {
+    const id = await chat(`Away ${where} ${answer} ${slid}`, '<style>body{margin:0}main{height:120px}</style><main>A picture</main>', { before: long }), sel = `${CARD} [data-answer="${answer}"]`;
+    const b = await rect(sel);
+    await mock('/__mock/events', [{ session_id: id, type: 'stream_started', model: { provider: 'anthropic', model: 'claude-sonnet-5-6' } }]);
+    await down(b.x, b.y);
+    await mock('/__mock/events', [{ session_id: id, type: 'stream_delta', delta: { part: 'text', index: 0, text: 'One line.\n\nAnother one.\n\nAnd a third.\n\n' } }]);
+    await p.waitFor(`document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect().top > ${b.t + b.h}`, 3000).catch(() => {});
+    const now = await rect(sel);
+    await up(b.x + slid, b.y);
+    await sleep(600);
+    check(now.t > b.t + b.h, `${where}: the card has moved away under the press`, { before: b.t, now: now.t });
+    check(said(id) === (counts ? answer : ''), counts ? `${where}: "${answer}" pressed and let go where it was: that is the answer` : `${where}: ${slid ? `let go ${slid} px beside` : 'pressed on'} "${answer}": no answer`, { said: said(id) });
+    await refuse(id);
+  };
+  const down = (x, y) => mouse('mousePressed', x, y, { button: 'left', clickCount: 1 }), up = (x, y) => mouse('mouseReleased', x, y, { button: 'left', clickCount: 1 });
+  await away('computer', down, up, 'allow');
+  await away('computer', down, up, 'deny');
+  await away('computer', down, async (x, y) => { await mouse('mouseMoved', x, y, { button: 'left' }); await up(x, y); }, 'allow', 60);
+  // Only the first button presses: the middle one scrolls or pastes, the other one opens a menu.
+  for (const button of ['middle', 'right']) await away(`computer, the ${button} button`, (x, y) => mouse('mousePressed', x, y, { button, clickCount: 1 }), (x, y) => mouse('mouseReleased', x, y, { button, clickCount: 1 }), 'allow', 0, false);
+  await p.viewport(1440, 900, true, 1);
+  await sleep(500);
+  await away('tablet', (x, y) => touch('touchStart', x, y), () => touch('touchEnd'), 'allow');
+  await away('tablet', (x, y) => touch('touchStart', x, y), () => touch('touchEnd'), 'deny');
+  {
+    // Another finger's press in the same place, after the first one was taken away by the system, is for what lies there now.
+    const id = await chat('Taken away', '<style>body{margin:0}main{height:120px}</style><main>A picture</main>', { before: long }), b = await rect(ALLOW);
+    await mock('/__mock/events', [{ session_id: id, type: 'stream_started', model: { provider: 'anthropic', model: 'claude-sonnet-5-6' } }]);
+    await touch('touchStart', b.x, b.y);
+    await mock('/__mock/events', [{ session_id: id, type: 'stream_delta', delta: { part: 'text', index: 0, text: 'One line.\n\nAnother one.\n\nAnd a third.\n\n' } }]);
+    await p.waitFor(`document.querySelector('${ALLOW}').getBoundingClientRect().top > ${b.t + b.h}`, 3000).catch(() => {});
+    await p.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+    await sleep(100);
+    await tap(b.x, b.y);
+    await sleep(600);
+    check(said(id) === '', 'tablet: a press the system took away answers nothing, and neither does the next one there', { said: said(id) });
+    await refuse(id);
+  }
+
+  {
+    // Its answers change places just as the finger is lifted. The browser looks for what lies there only after that.
+    const id = await chat('Changed places', quiet), a = await rect(ALLOW), b = await rect(`${CARD} [data-answer="deny"]`);
+    await p.eval(`addEventListener('pointerup', () => {
+      Object.assign(document.querySelector('${ALLOW}').style, { transition: 'none', position: 'relative', zIndex: 9, transform: 'translate(${b.l - a.l}px, ${b.t - a.t}px)' });
+      window.__lies = document.elementFromPoint(${b.x}, ${b.y})?.closest('button')?.dataset.answer;
+    }, { once: true })`);
+    await tap(b.x, b.y);
+    await sleep(600);
+    const lies = await p.eval('window.__lies');
+    check(lies === 'allow' && !said(id).includes('allow'), 'tablet: a press on "Deny" is none for "Allow once" that comes to lie there', { lies, said: said(id) });
+    await refuse(id);
+  }
+
   // ── the same under a finger ─────────────────────────────────────────────
   await p.viewport(412, 915, true, 2.625);
   await sleep(500);
@@ -299,6 +356,39 @@ run(async () => {
     check(Math.abs(now.y - y) < 16 && !(await answered(id)), `phone: a page scrolls the chat between two taps ${gap} ms apart: the call under the second one isn't allowed`, { y, now: now.y });
     await tap(x, y);
     check(await answered(id), 'phone: …and tapped again after a pause, it is');
+    await refuse(id);
+  }
+  // ── a press that began somewhere else ───────────────────────────────────
+  // A finger goes down on the card that stands still, and scrolls: no press. The next tap is judged for itself. (The chat's own
+  // words stand for a page that scrolls the chat: this browser has such a page in a process of its own, and gives it the whole
+  // tap. A phone's gives it to what lies there when the finger lifts.)
+  for (const kind of ['pointerdown', 'pointerup']) {
+    const id = await chat(`Swiped away ${kind}`, '<style>body{margin:0}main{height:120px}</style><main>A picture</main>', { before: long });
+    const from = (await rect(CARD)).t + 12, b = await rect(ALLOW);
+    const at = (y) => p.eval(`(() => { const e = document.elementFromPoint(${b.x}, ${y}); return e?.closest('button') ? 'button' : e?.closest('.approval') ? 'card' : e?.closest('.md-answer') && e.tagName !== 'IFRAME' ? 'text' : ''; })()`);
+    check(await at(from) === 'card', 'the finger goes down on the card');
+    await swipe(from, from + 260, b.x);
+    await sleep(900);
+    const view = await rect(`${PANE} .transcript`);
+    for (let i = 0; i < 8 && await at(b.y) !== 'text'; i++) { await swipe(view.t + 40, view.t + 160, 400); await sleep(900); }
+    check(await at(b.y) === 'text', 'the tap begins on the chat\'s words');
+    await p.eval(`document.addEventListener('${kind}', () => { const t = document.querySelector('${PANE} .transcript'); t.scrollTop = t.scrollHeight; }, { once: true, capture: true })`);
+    await touch('touchStart', b.x, b.y);
+    await sleep(150);
+    await touch('touchEnd');
+    const now = await rect(ALLOW);
+    check((!now || Math.abs(now.y - b.y) < 16) && !(await answered(id)), `phone: a swipe that began on the card, and then one tap somewhere else, and the chat scrolls to its end at ${kind}: the call that comes under the finger isn't allowed`, { y: b.y, now: now?.y });
+    await refuse(id);
+  }
+  {
+    // It begins on the card's own words, and an answer comes under the finger before it lifts.
+    const id = await chat('Slid under it', quiet), y = (await rect(CARD)).t + 12, b = await rect(ALLOW);
+    await touch('touchStart', b.x, y);
+    await p.eval(`document.querySelector('${CARD}').style.marginTop = '${Math.round(y - b.y)}px'`);
+    await sleep(100);
+    const now = await rect(ALLOW);
+    await touch('touchEnd');
+    check(Math.abs(now.y - y) < 16 && !(await answered(id)), 'phone: a tap that began on the card\'s own words allows nothing, also when "Allow once" comes under the finger', { y, now: now.y });
     await refuse(id);
   }
   for (const [where, html, after] of [['the chat', quiet, long], ['a page', '<style>body{margin:0}main{height:1500px}</style><main>A tall page</main>', '']]) {

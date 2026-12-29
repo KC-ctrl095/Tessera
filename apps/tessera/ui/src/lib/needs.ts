@@ -5,7 +5,7 @@ import { paneAction, type PaneAction } from "./bus";
 import { chatState, stateWords, waitOf, type ChatState } from "./chatState";
 import { allNeeds, isBusy, type SessionState } from "./store";
 import { toast } from "./ui";
-import { dropFocus, focusComposer, focusPane, getDraft, openSession, paneSession, paneState, switchWorkspace, workspace } from "./workspace";
+import { dropFocus, focusComposer, focusPane, getDraft, openSession, paneSession, paneState, switchWorkspace, toggleMaximize, workspace } from "./workspace";
 
 /** What a chat that waits says of itself, the same wherever it is said: "Needs you: Delete 2 folders?". */
 export function needsYouFor(s: SessionState | undefined): string {
@@ -58,7 +58,8 @@ export const focusCard = (card: HTMLElement) => {
 export function goToMosaic(i: number) {
   const asks = workspace.orderOf(i).filter((id) => paneState(id)?.kind === "needs").sort((a, b) => (paneState(a)!.since ?? 0) - (paneState(b)!.since ?? 0));
   const next = asks[(asks.indexOf(i === workspace.active() ? workspace.focused()! : "") + 1) % asks.length];
-  if (!next) return switchWorkspace(i);
+  // (The one I am in, a tile in front of its others: all of them.)
+  if (!next) return i === workspace.active() && workspace.mode() === "tile" && workspace.maximized() ? toggleMaximize() : switchWorkspace(i);
   focusPane(next);
   focusTile(next);
 }
@@ -67,6 +68,6 @@ export function goToMosaic(i: number) {
 export function nextNeed() {
   const all = allNeeds(), at = all.findIndex((i) => i.id === paneSession(workspace.focused() ?? "")?.info.id);
   const next = all[at < 0 ? 0 : (at + (document.activeElement?.closest(".need-card") ? 1 : 0)) % all.length];
-  if (next) focusTile(openSession(next.id, { newPane: workspace.mode() !== "mobile" }), true);
+  if (next) focusTile(openSession(next.id), true);
   else toast({ level: "info", message: "Nothing waits for you", timeout: 1600 });
 }

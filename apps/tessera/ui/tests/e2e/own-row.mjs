@@ -1,8 +1,8 @@
 // A phone has its own row of open chats: what is opened there is no tile on a computer, what is closed there stays on
 // the computer, and what a computer opens doesn't come to the phone. (What is opened on a phone would soon be a wall of
 // tiles on the laptop.) It is still a phone when it folds open, and one that shared its tiles before keeps what it had.
-// With nine open, a tenth takes the place of the one looked at, on every device: nothing is refused, nothing is said,
-// and Back or Ctrl+Shift+T returns the one that made room.
+// With nine open, the one looked at the longest ago makes room for a tenth, on every device: nothing is refused, nothing
+// is said, and Back or Ctrl+Shift+T returns the one that made room.
 import { SHOTS, SPLIT, check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
 
 const ws = (p, js) => p.eval(`__mod('lib/workspace.ts').then((m) => { ${js} })`);
@@ -92,21 +92,29 @@ run(async () => {
   await ws(phone, `m.focusPane(m.paneShowing('${nine[4]}'))`);
   await sleep(600);
   check((await row(phone)).length === 9 && (await here(phone)) === nine[4], "(nine chats open, one in their middle on the screen)", await row(phone));
+  const stand = await row(phone);
   const pencil = await phone.box(".pane.focused .head-new");
   await phone.tap(pencil.cx, pencil.cy);
   await sleep(900);
-  check((await here(phone)) === "new" && (await row(phone)).length === 9 && !(await row(phone)).includes(nine[4]), "the pencil makes a new chat in the place of the one looked at", { here: await here(phone), row: await row(phone) });
+  // (The first of the nine was looked at the longest ago.)
+  const left = stand.filter((id) => id !== nine[0]);
+  check((await here(phone)) === "new" && same(await row(phone), left.toSpliced(left.indexOf(nine[4]) + 1, 0, "new")), "the pencil makes a new chat right beside the one looked at, and the one looked at the longest ago makes room", { here: await here(phone), row: await row(phone), stand });
   const words = await phone.eval(`document.querySelector('.app').innerText + ' ' + [...document.querySelectorAll('.toast')].map((e) => e.innerText).join(' ')`);
   check(!(await toasts(phone)).length && !/mosaic|\btiles?\b/i.test(words), "…without a word about tiles or mosaics", { toasts: await toasts(phone), found: words.match(/.{0,30}(mosaic|\btiles?\b).{0,30}/i)?.[0] });
+  await phone.eval(`history.back()`);
+  await sleep(900);
+  check((await here(phone)) === nine[4] && same(await row(phone), stand), "Back returns to the one looked at, and the one that made room is where it was", { here: await here(phone), row: await row(phone), stand });
+  await phone.tap(pencil.cx, pencil.cy);
+  await sleep(900);
   const box = await phone.box(".pane.focused .composer textarea");
   await phone.tap(box.cx, box.cy);
   await phone.type("A question of its own");
-  check(await phone.eval(`__mod('lib/workspace.ts').then((m) => m.getDraft(m.workspace.focused()) === 'A question of its own' && ${JSON.stringify(nine)}.every((id) => !m.paneShowing(id) || !m.getDraft(m.paneShowing(id))))`), "…and what is typed next goes into it, not into the old one");
+  check(await phone.eval(`__mod('lib/workspace.ts').then((m) => m.getDraft(m.workspace.focused()) === 'A question of its own' && ${JSON.stringify(nine)}.every((id) => !m.paneShowing(id) || !m.getDraft(m.paneShowing(id))))`), "…and what is typed next goes into the new one, not into the old one");
   await phone.shot(`${SHOTS}/own-row-tenth-phone.png`);
   await phone.eval(`document.activeElement.blur()`);
   await phone.eval(`history.back()`);
   await sleep(900);
-  check((await here(phone)) === nine[4], "Back returns to the one that made room", { here: await here(phone), row: await row(phone) });
+  check((await here(phone)) === nine[4] && (await row(phone)).includes("new"), "Back leads to the one looked at then as well, and the new one stays with its words", { here: await here(phone), row: await row(phone) });
   // Any other thing that opens a tile does the same.
   await phone.eval(`__mod('lib/notes.ts').then(async (m) => { const s = await __mod('lib/store.ts'); m.openNote(Object.keys(s.state.notes)[0], { beside: true }); })`);
   await sleep(900);
@@ -114,9 +122,10 @@ run(async () => {
   check(!phone.errors.length, "no page errors (phone)", phone.errors);
   await phone.close();
 
-  // The laptop: the same place, the others don't move, and it comes back.
+  // The laptop: the new one stands where that one stood, the others don't move, and it comes back.
   await ws(desk, `for (const id of m.workspace.order().slice(1)) m.closePane(id, false)`);
-  await open(desk, ...all.filter((x) => x !== A).slice(0, 8));
+  const [first] = await row(desk);
+  await open(desk, ...all.filter((x) => x !== first).slice(0, 8));
   await ws(desk, `m.focusPane(m.paneShowing('${all[3]}'))`);
   await sleep(700);
   const wall = await places(desk);
@@ -124,11 +133,11 @@ run(async () => {
   await desk.key("Enter", "Enter", 1, 13); // Alt+Enter
   await sleep(900);
   const then = await places(desk);
-  const moved = Object.keys(wall).filter((id) => id !== all[3] && !same(wall[id], then[id]));
-  check((await here(desk)) === "new" && !then[all[3]] && !moved.length && Object.keys(then).length === 9 && !(await toasts(desk)).length, "on the laptop the tenth stands where the one in use stood, and no other tile moves", { moved, toasts: await toasts(desk), here: await here(desk) });
+  const moved = Object.keys(wall).filter((id) => id !== first && !same(wall[id], then[id]));
+  check((await here(desk)) === "new" && !then[first] && then.chat === wall[first] && !moved.length && Object.keys(then).length === 9 && !(await toasts(desk)).length, "on the laptop the tenth stands where the one looked at the longest ago stood, and no other tile moves", { moved, toasts: await toasts(desk), here: await here(desk), first, wall, then });
   await desk.key("T", "KeyT", 2 | 8, 84);
   await sleep(900);
-  check((await here(desk)) === all[3] && same(await places(desk), wall), "Ctrl+Shift+T puts it back where it was", { was: wall, is: await places(desk) });
+  check((await here(desk)) === first && same(await places(desk), wall), "Ctrl+Shift+T puts it back where it was, for the new chat nobody has used", { was: wall, is: await places(desk) });
   check(!desk.errors.length, "no page errors (laptop)", desk.errors);
   finish();
 });

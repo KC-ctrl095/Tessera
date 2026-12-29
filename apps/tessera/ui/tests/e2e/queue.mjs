@@ -497,6 +497,10 @@ run(async () => {
       check(await until(ready), "queued edit: attachment controls loaded");
       const images = () => p.eval(`[...document.querySelectorAll('.qcard.editing img')].map(i => [i.alt, i.naturalWidth])`);
       check(await until(async () => (await images()).some(([name, width]) => name === "old.png" && width)), "queued edit: existing thumbnail loads");
+      await p.click('.qcard.editing [aria-label="View old.png"]');
+      check(await until(() => p.eval(`document.querySelector('.lightbox-view .lb-img')?.naturalWidth > 0`)), "queued edit: a press on it shows it large");
+      await p.key("Escape", "Escape", 0, 27);
+      check(await until(() => p.eval(`!document.querySelector('.lightbox-view')`)) && await p.eval(`!!document.querySelector('.qcard.editing')`), "queued edit: Escape closes the picture, and the message is still being edited");
       await p.click('.qcard.editing [aria-label="Remove old.png"]');
       await p.click('.qcard.editing .qbtn:not(.primary):not(.icon)');
       check((await queued(p))[0]?.attachments === 2, "queued edit: Cancel keeps the original files");

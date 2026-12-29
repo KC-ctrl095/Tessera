@@ -317,8 +317,11 @@ run(async () => {
   await p.type("half a thought");
   await back(p);
   const kept = await at(p);
-  // The chat before stands right beside it: to go there would change nothing, so the step before that one is undone.
-  check(kept.tiles.join() === `new,${D}` && (await typed(p)) !== null && (await p.eval(`[...document.querySelectorAll('.pane .composer textarea')].some((e) => e.value === 'half a thought')`)), "…but never one with words in its box: it stays, and Back undoes the step before", kept);
+  // The chat it was opened from stands right beside it. Back leads there and closes neither.
+  check(kept.tiles.join() === `${A},${D}` && kept.here === A && (await p.eval(`[...document.querySelectorAll('.pane .composer textarea')].some((e) => e.value === 'half a thought')`)), "…but never one with words in its box: it stays, and so does the chat beside it, where Back leads to", kept);
+  await back(p);
+  const before = await at(p);
+  check(before.tiles.join() === `new,${D}`, "…and the next one undoes the step before that", before);
   check(!p.errors.length, "no page errors (Fold)", p.errors);
   await p.close();
 

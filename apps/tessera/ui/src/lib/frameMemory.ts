@@ -8,6 +8,9 @@ import { lsGet, lsSet } from "./util";
 export const MIN_HEIGHT = 32;
 export const MAX_HEIGHT = 20000;
 
+/** What the on-screen keyboard takes of the screen now (components/Workspace.tsx). */
+export const keyboard = { takes: 0 };
+
 /**
  * The share of the chat's visible height a visual may take. It never fills the screen: the app's own
  * header and message box, and the visual's title bar with its actions, stay in sight, so a page can't

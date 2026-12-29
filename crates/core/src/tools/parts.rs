@@ -138,6 +138,7 @@ pub(crate) fn read(cmd: &str, windows: bool, here: Option<Here>) -> Parts {
         lists: Vec::new(),
         seen: false,
         still: !windows && !cmd.contains(super::policy::SHELL_SIGNS),
+        physical: false,
         unclear: false,
         loose: Vec::new(),
         parts: Parts::default(),
@@ -1664,6 +1665,8 @@ struct Reader<'a> {
     seen: bool,
     /// Every name in it stands for the same file from start to end.
     still: bool,
+    /// `set -P`: from then on each `cd` is a `cd -P`.
+    physical: bool,
     /// Only running it tells what one of its programs is.
     unclear: bool,
     /// The text that may come from: what no command here accounts for.
@@ -1871,6 +1874,10 @@ impl Reader<'_> {
         }
         self.code(first, args, cmd.piped);
         match name.as_str() {
+            "set" => {
+                let says = |a: &String| a == "physical" || a.starts_with('-') && a.contains('P');
+                self.physical |= !self.windows && args.iter().any(says);
+            }
             "cd" if args.is_empty() && !self.windows => self.cd(&["~".into()], false),
             "cd" | "pushd" | "chdir" | "set-location" | "sl" => {
                 let decided = |w: &String| {
@@ -2034,7 +2041,7 @@ impl Reader<'_> {
         let moved = self.dirs.last().is_some_and(Dir::moved);
         let named = |w: &String| {
             let w = self.expand(w);
-            match self.lexical(&w) {
+            match self.place(&w) {
                 Some(p) if moved && !w.starts_with('-') && !absolute(&w) => {
                     p.to_string_lossy().into_owned()
                 }
@@ -2282,9 +2289,12 @@ impl Reader<'_> {
     fn cd(&mut self, args: &[String], runs: bool) {
         // (`cd /d D:\x`: cmd's sign for another drive. Alone it is Git Bash's `/d`.)
         let sign = |a: &&String| self.windows && args.len() > 1 && a.eq_ignore_ascii_case("/d");
+        // `cd -P data`: to where a link leads, and a `..` goes on from there. (PowerShell's `-Path` is another word.)
+        let real = |a: &String| a.starts_with('-') && a.contains('P') && a.len() < 5;
+        let physical = self.physical || !self.windows && args.iter().any(real);
         let mut args = args.iter().filter(|a| !sign(a));
         let target = args.find(|a| !a.starts_with('-') || a.len() == 1);
-        let path = target.filter(|t| *t != "-").and_then(|t| {
+        let path = target.filter(|t| *t != "-" && !physical).and_then(|t| {
             let t = self.expand(t);
             (!unknown(&t)).then(|| self.lexical(&t)).flatten()
         });
@@ -2338,7 +2348,7 @@ impl Reader<'_> {
 
     /// The whole computer, a drive, or the home folder (or what that is in).
     fn everything(&self, word: &str) -> bool {
-        let Some(path) = self.lexical(&self.expand(word)) else {
+        let Some(path) = self.place(&self.expand(word)) else {
             return false;
         };
         let all =
@@ -2517,6 +2527,8 @@ impl Reader<'_> {
         let moved = self.dirs.last().is_some_and(Dir::moved);
         if unknown(named) {
             raw.to_string()
+        } else if let Some(path) = self.past_links(named) {
+            path.to_string_lossy().into_owned()
         } else if moved
             && !absolute(named)
             && let Some(path) = self.lexical(named)
@@ -2657,7 +2669,28 @@ impl Reader<'_> {
         out + rest
     }
 
-    /// Where `word` is, without looking: from the start folder, or absolute.
+    /// Where `word` is: from the start folder, or absolute.
+    fn place(&self, word: &str) -> Option<PathBuf> {
+        self.past_links(word).or_else(|| self.lexical(word))
+    }
+
+    /// Where a word with a `..` after a link leads: beside what the link leads
+    /// to, not beside the link. (`cd` goes by the letters, and so does Windows.)
+    fn past_links(&self, word: &str) -> Option<PathBuf> {
+        let goes_back = word.split('/').any(|step| step == "..");
+        if !goes_back || self.windows || word.len() > LONG || unknown(word) || self.looks.out() {
+            return None;
+        }
+        let dir = self.here?.cwd.join(home(self.dirs.last()?.path.as_ref()?));
+        let path = dir.join(home(Path::new(word)));
+        super::two_places(&path).then(|| match (path.parent(), path.file_name()) {
+            // (Of a link itself the place is meant, not what it leads to.)
+            (Some(folder), Some(name)) => super::canonical(folder).join(name),
+            _ => super::canonical(&path),
+        })
+    }
+
+    /// [`Self::place`] without looking, by its letters alone.
     fn lexical(&self, word: &str) -> Option<PathBuf> {
         let slashed = if self.windows {
             word.replace('\\', "/")
@@ -2680,7 +2713,7 @@ impl Reader<'_> {
         if unknown(&slashed) {
             return Class::Outside;
         }
-        let Some(path) = self.lexical(&slashed) else {
+        let Some(path) = self.place(&slashed) else {
             // An unknown folder: only its name speaks for it.
             return if rebuilt(Path::new(&slashed)) {
                 Class::Spare
@@ -2738,7 +2771,7 @@ impl Reader<'_> {
         let Some(here) = self.here.filter(|_| !unknown(word)) else {
             return false;
         };
-        let path = self.lexical(word).and_then(|p| self.full(&p));
+        let path = self.place(word).and_then(|p| self.full(&p));
         path.is_some_and(|path| {
             let project = tidy(here.project);
             let holds = match last_name(&path.to_string_lossy()) {
@@ -2756,7 +2789,7 @@ impl Reader<'_> {
         if unknown(word) {
             return None;
         }
-        let path = self.lexical(word)?;
+        let path = self.place(word)?;
         let full = self.full(&path)?;
         let gone = |e: &std::io::Error| {
             matches!(
@@ -3123,7 +3156,7 @@ fn holds(folder: &Path, of: &Path) -> bool {
 }
 
 /// `a/./b/../c` → `a/c`, by its letters alone.
-fn tidy(path: &Path) -> PathBuf {
+pub(super) fn tidy(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
@@ -3935,6 +3968,65 @@ mod tests {
         ] {
             assert_eq!(words(cmd), says, "{cmd}");
         }
+    }
+
+    /// Beside what a link leads to, not beside the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_way_back_out_of_a_linked_folder_is_outside() {
+        // (Not in a temporary folder: there nothing asks.)
+        let beside = std::env::current_exe().unwrap();
+        let dir = tempfile::tempdir_in(beside.parent().unwrap()).unwrap();
+        let base = crate::platform::canonicalize(dir.path()).unwrap();
+        let at = base.join("work");
+        for file in ["disk/data/x", "disk/old/x", "disk/build/x", "work/own/x"] {
+            let file = base.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
+        std::os::unix::fs::symlink(base.join("disk/data"), at.join("data")).unwrap();
+        let here = Some(Here {
+            cwd: &at,
+            project: &at,
+        });
+        let found = |cmd: &str| read(cmd, false, here).deletes.unwrap_or_default();
+        let old = base.join("disk/old").display().to_string();
+        for cmd in ["cd data && rm -rf ../old", "rm -rf data/../old"] {
+            let one = found(cmd);
+            assert_eq!(one.ids, ["rm-outside"], "{cmd}");
+            let says = format!("the folder {} outside this folder", crate_line(&old));
+            assert!(one.words.contains(&says), "{cmd}: {}", one.words);
+        }
+        for cmd in ["cd data && rm -rf ../build", "find data/../build -delete"] {
+            assert_eq!(found(cmd).ids, ["rm-outside"], "{cmd}");
+        }
+        assert!(
+            read("cd data && rm -rf ../../*", false, here)
+                .deletes
+                .is_some()
+        );
+        // `cd` itself goes by the letters: this is the project again.
+        assert_eq!(found("cd data && cd .. && rm -rf own").ids, ["rm-folders"]);
+        // Not where it is told otherwise: that is beside `disk/data`.
+        for cmd in [
+            "cd -P data && cd .. && rm -rf old",
+            "cd -LP data; cd ..; rm -rf old",
+            "set -P; cd data && cd .. && rm -rf old",
+            "set -eP && cd data/.. && rm -rf old",
+            "set -o physical\ncd data\ncd ..\nrm -rf old",
+        ] {
+            assert_eq!(found(cmd).ids, ["rm-outside"], "{cmd}");
+        }
+        assert_eq!(
+            found("set -e; cd data; cd ..; rm -rf old").ids,
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            found("cd data/.. && rm -rf ../work/own").ids,
+            ["rm-folders"]
+        );
+        // Nothing there: nothing to lose.
+        assert_eq!(found("cd data && rm -rf ../gone").ids, Vec::<&str>::new());
     }
 
     /// A file outside is no reason to ask, but a card that is there names it.

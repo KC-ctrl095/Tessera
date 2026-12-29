@@ -1,7 +1,7 @@
 {
   "name": "tessera-ui",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "description": "Tessera web UI (Tauri desktop/Android app and `tessera serve`)",
   "scripts": {

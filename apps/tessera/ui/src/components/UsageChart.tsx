@@ -264,7 +264,9 @@ export function UsageChart(props: {
     const w = width();
     let end = -99;
     return timeLabels(view(), unit(), (plotW() * 12) / em()).flatMap((l) => {
-      const half = l.text.length * 0.28 * em(), x = clamp(xOf(l.at), axisW() + half - 6, w - half);
+      const half = l.text.length * 0.28 * em();
+      // (Figures are wider than letters: "2027" under the last week.)
+      const x = clamp(xOf(l.at), axisW() + half - 6, w - half - (/^\d+$/.test(l.text) ? l.text.length * 0.04 * em() : 0));
       // Nothing half outside, nothing on top of the one before.
       if (xOf(l.at) < axisW() || xOf(l.at) > w + 2 || x - half < end + 6) return [];
       end = x + half;

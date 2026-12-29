@@ -80,6 +80,12 @@
   :root .topbar:has(> .ws-dots) .ws-pill.active .ws-map {
     display: none;
   }
+  /* Where the marks lead to the tiles behind the one in front, each is a button for a finger. */
+  :root .topbar .ws-dots[role="group"] button {
+    width: 36px;
+    height: 44px;
+    padding: 19px 15px;
+  }
   /* A quiet tab: the name and its tesserae, no box. With more than one mosaic, a short accent
      line under the one you're in. */
   :root .topbar .mosaic-tabs .ws-pill {

@@ -48,10 +48,10 @@ export function openPayload(p: DragPayload, opts: OpenOpts) {
   return newChat(opts);
 }
 
-/** Drop onto workspace pill `index`: switch there and open in a new tile. */
+/** Drop onto workspace pill `index`: switch there and open it. */
 export function dropOnWorkspace(p: DragPayload, index: number) {
   switchWorkspace(index);
-  openPayload(p, { beside: true });
+  openPayload(p, {});
 }
 
 /** Drop a sidebar item. A chat already on screen moves instead of opening twice. */

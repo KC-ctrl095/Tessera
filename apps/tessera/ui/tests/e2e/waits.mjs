@@ -23,9 +23,9 @@ const LINES = `(() => {
   });
   return { list: read(document.querySelector('.sidebar:not(.drawer) .srow.active')), window: read(document.querySelector('.pane.focused')) };
 })()`;
-/** The small lines where it went on by itself. */
+/** The small lines where it went on by itself. (`innerText` is empty for a part of the page that is far away and not drawn, in some versions of the browser.) */
 const WOKE = `[...document.querySelectorAll('.pane.focused .wake-head')].map((e) => { const r = e.getBoundingClientRect(), w = e.querySelector('.wake-text');
-  return { says: e.innerText.replace(/\\s+/g, ' ').trim(), press: e.tagName === 'BUTTON', open: e.getAttribute('aria-expanded'), whole: w.scrollWidth <= w.clientWidth, high: Math.round(r.height), left: Math.round(r.left), first: r.top }; })`;
+  return { says: [...e.children].map((c) => c.textContent).join(' ').replace(/\\s+/g, ' ').trim(), press: e.tagName === 'BUTTON', open: e.getAttribute('aria-expanded'), whole: w.scrollWidth <= w.clientWidth, high: Math.round(r.height), left: Math.round(r.left), first: r.top }; })`;
 
 run(async () => {
   const ws = await wsClient('Waits');

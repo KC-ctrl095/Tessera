@@ -16,7 +16,7 @@ import type { NoteVersion } from "../../proto/NoteVersion";
 import { forgetNote, infoOf, NOTE_MAX } from "../../lib/notes";
 import { agentName, backlinks, isReadOnly, markReviewed, noteFileName, reviewedUpTo, setReadOnly } from "../../lib/noteView";
 import { assetBytes, assetRefs } from "../../lib/noteAssets";
-import { noteDraft, keepNoteDraft, noteDraftSaved, discardNoteDraft, isNewNote, keptAs, noteMade, noteOpen, restoreNotes, unanswered } from "../../lib/noteDrafts";
+import { noteDraft, keepNoteDraft, noteDraftSaved, discardNoteDraft, isNewNote, keptAs, noteMade, noteOpen, restoreNotes } from "../../lib/noteDrafts";
 import { connectionGeneration } from "../../lib/connectionGeneration";
 import { noteKey, reconcile, serverTitle } from "../../lib/noteSync";
 import { keepReading } from "../../lib/readAt";
@@ -28,6 +28,7 @@ import { copyText, debounce, touchUi } from "../../lib/util";
 import { onPaneAction } from "../../lib/bus";
 import { saveBlob, saveText } from "../../lib/files";
 import { zip } from "../../lib/zip";
+import { unanswered } from "../../lib/transport";
 import { mention } from "../../lib/mention";
 import { closePane, dropFocus, focusComposer, openSession, paneShowing, registerComposer, workspace, workspaceServer } from "../../lib/workspace";
 import { when, whenIn } from "../../lib/when";
@@ -543,7 +544,7 @@ export function NoteTile(props: { paneId: string }) {
   const askAbout = () => {
     const n = note();
     if (!n?.session_id) return;
-    const chat = paneShowing(n.session_id) ?? openSession(n.session_id, { beside: true });
+    const chat = paneShowing(n.session_id) ?? openSession(n.session_id);
     if (!chat) return;
     void mention(chat, n.title || "Note", `note ${n.id}`).then(() => focusComposer(chat));
   };

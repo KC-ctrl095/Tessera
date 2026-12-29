@@ -67,6 +67,8 @@ export function watchReading(h: HistoryHost, measure: () => void): void {
   // While the page glides somewhere it is judged from there, or it would flash up over what was just opened.
   let height = 0;
   const look = () => {
+    // Out of sight nothing has a size, and nothing is seen. (Read here, it is looked at again as it comes back.)
+    if (!h.alive()) return;
     height = h.content.offsetHeight;
     const go = h.follow.ahead;
     const below = h.follow.gap() - go > 1 && end.getBoundingClientRect().top - go - 1 > h.scroller.parentElement!.getBoundingClientRect().bottom;
@@ -94,6 +96,8 @@ export function watchReading(h: HistoryHost, measure: () => void): void {
 export async function showEarlier(h: HistoryHost): Promise<void> {
   const s = h.session();
   if (!h.alive() || pending.has(h) || s.loadingOlderHistory) return;
+  // (With nothing earlier to show, being near the top is no reading further up: a short chat's end is near its top.)
+  if (h.items().length <= h.limit() && !s.hasOlderHistory) return;
   pending.add(h);
   h.follow.set(false);
   let anchors: { el: HTMLElement; top: number }[] = [];

@@ -1029,6 +1029,7 @@ wire! {
     pub struct ProviderInfo {
         pub id: String,
         pub name: String,
+        #[serde(deserialize_with = "crate::kind_or_other")]
         pub kind: ProviderKind,
         pub base_url: String,
         /// Credential present (API key or OAuth tokens).
@@ -6567,6 +6568,14 @@ fn is_true(b: &bool) -> bool {
     *b
 }
 
+/// A kind that only a newer server knows reads as an ordinary service: one
+/// unknown word must not take the whole list from this program.
+fn kind_or_other<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ProviderKind, D::Error> {
+    let said: serde::de::value::StringDeserializer<serde::de::value::Error> =
+        serde::de::IntoDeserializer::into_deserializer(String::deserialize(d)?);
+    Ok(ProviderKind::deserialize(said).unwrap_or(ProviderKind::OpenaiChat))
+}
+
 /// A field that may be `null` on purpose: present (even as `null`) is
 /// `Some`, left out is `None` (with `#[serde(default)]`).
 fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
@@ -7084,6 +7093,22 @@ mod tests {
         assert!(info.order.is_empty());
         assert_eq!(serde_json::to_value(info).unwrap(), older);
     }
+
+    /// The list of a newer server, with a kind of service this one can't know.
+    #[test]
+    fn a_service_of_an_unknown_kind_is_still_listed() {
+        let of = |kind: &str| serde_json::json!({"id": "x", "name": "X", "kind": kind, "base_url": "", "authenticated": true, "auth": "oauth", "models": []});
+        let read: Vec<ProviderInfo> =
+            serde_json::from_value(serde_json::json!([of("claude_code"), of("not_known_yet")]))
+                .unwrap();
+        assert_eq!(read[0].kind, ProviderKind::ClaudeCode);
+        assert_eq!(read[1].kind, ProviderKind::OpenaiChat);
+        // What somebody wants to add must be one we know.
+        assert!(
+            serde_json::from_value::<ProviderKind>(serde_json::json!("not_known_yet")).is_err()
+        );
+    }
+
     #[test]
     fn old_subscription_payload_defaults_new_plan_and_limit_metadata() {
         let old = serde_json::json!({

@@ -16,7 +16,7 @@ import { native } from "./native";
 import { readSecrets } from "./saved";
 import { place, startingIn, talks } from "./send";
 import { CHAT_DELETED, api, botById, chatInfo, loadSession, newSessionState, onBootstrapped, onServerReset, removeSessionLocal, serverGeneration, setState, state, unsent, upsertSession, type PendingSend, type SessionState, type StartingChat } from "./store";
-import { RpcError } from "./transport";
+import { RpcError, unanswered } from "./transport";
 import { confirmDialog, errorMessage, promptDialog, toast, toastError } from "./ui";
 import { lsGet, lsSet } from "./util";
 import { carryDraft, draftIdentity, openPane, paneReplacement, quietly, setPaneContent, workspace, workspaceServer } from "./workspace";
@@ -157,11 +157,6 @@ export function retry(chatId: string, id: string) {
 
 // ── handing over ─────────────────────────────────────────────────────────
 
-/** No answer is not a no. */
-const unanswered = (e: unknown) => {
-  const { code, reason } = (e ?? {}) as { code?: string; reason?: string };
-  return code === "not_sent" || code === "transport" || code === "busy" || reason === "connection";
-};
 /** With the next connection, or in a moment if it is not the connection's fault. */
 function later(chatId: string, id: string) {
   mark(chatId, id, { going: false, waits: true, voice: undefined });

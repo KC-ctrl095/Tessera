@@ -2,9 +2,10 @@
 // that are being written, the notice of why it stopped. The line over the message box (components/chat/Activity.tsx) has
 // the words only while none of them can be read, and each of them stands for its own kind of state alone: that the end of
 // an answer is in view says nothing of what the chat waits for now.
-import { onCleanup } from "solid-js";
+import { createEffect, createMemo, onCleanup } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { ChatState } from "./chatState";
+import { seenPanes } from "./workspace";
 
 /** What a place can say: what is needed of the person (and where that is answered), what the turn at work does or waits for,
  *  that it writes, why it stopped. */
@@ -32,8 +33,14 @@ export const covered = (page: Element) => 44 + linePlace(page);
 export function saysState(paneId: string, says: Says, el: Element, much = 0.8) {
   let there = false;
   const tell = (now: boolean) => { if (now !== there) setSeen(paneId + says, (n) => (Number(n) || 0) + ((there = now) ? 1 : -1)); };
-  // Cut off by an edge nobody can read it.
-  const io = new IntersectionObserver((e) => tell(e.at(-1)!.intersectionRatio > much), { root: el.closest(".transcript"), rootMargin: `0px 0px -${seen[paneId] ? linePlace(el) : 0}px`, threshold: much });
-  io.observe(el);
-  onCleanup(() => { io.disconnect(); tell(false); });
+  onCleanup(() => tell(false));
+  // (With its whole tile out of sight it stays as it was, and is looked at again after that: no line comes for a blink.)
+  const tileSeen = createMemo(() => seenPanes().split(" ").includes(paneId));
+  createEffect(() => {
+    if (!tileSeen()) return;
+    // Cut off by an edge nobody can read it.
+    const io = new IntersectionObserver((e) => tell(e.at(-1)!.intersectionRatio > much), { root: el.closest(".transcript"), rootMargin: `0px 0px -${seen[paneId] ? linePlace(el) : 0}px`, threshold: much });
+    io.observe(el);
+    onCleanup(() => io.disconnect());
+  });
 }

@@ -121,13 +121,6 @@ async function open(kind = 'phone', chats = 'ABCDEFGH') {
       onCleanup(() => (ui.drawerSearch.now = ui.drawerSearch.next = ''));
     });
     createEffect(on(w.wentTo, () => queueMicrotask(() => ui.setDrawerOpen(false)), { defer: true }));
-    // …and the whole screen for one of two tiles.
-    let release;
-    createEffect(on(() => (mode() === 'mobile' || order().length < 2 ? null : workspace.maximized()), (full) => {
-      if (full) release ??= useBackToClose(() => { release = undefined; w.toggleMaximize(workspace.maximized()); });
-      else { const done = release; release = undefined; done?.(); }
-    }, { defer: true }));
-    onCleanup(() => release?.());
     keepTrail();
     return off;
   });
@@ -151,14 +144,14 @@ const begin = (id, kind, value) => { words = [...words.filter((b) => b.kind !== 
 const DO = {
   here: (n) => w.openSession(chat(n), { pane: workspace.focused() }),
   beside: (n) => w.openSession(chat(n), { beside: true }),
-  // A press on a chat (a link, a notice): beside where there is room, else in place of the one that is looked at.
-  open: (n) => w.openSession(chat(n), { newPane: true }),
+  // A press on a chat (the list, a link, a notice): a tile of its own.
+  open: (n) => w.openSession(chat(n)),
   list: (n) => { ui.setDrawerOpen(true); ui.drawerSearch.now = n % 2 ? 'word' : ''; },
   // A chat picked where the list is open, and the list goes with it.
   pick: (n) => { if (workspace.mode() !== 'tile') ui.setDrawerOpen(true); DO.open(n); },
   fresh: () => w.newChat({ beside: true }),
-  new: () => w.newChat({ newPane: true }),
-  freshHere: () => w.newChat(),
+  new: () => w.newChat(),
+  freshHere: () => w.newChat({ here: true }),
   // (What is begun in a new chat goes with its tile, what is begun for a chat never.)
   close: (n) => { const id = any(workspace.order(), n); if (id) { if (!own(id)) words = words.filter((b) => !stands(b, w.draftIdentity(id))); w.closePane(id); } },
   sideways: (n) => workspace.order().length && w.focusBeside(any(workspace.order(), n)),
@@ -203,8 +196,8 @@ test('a chat that was deleted meanwhile is skipped in the same press', async () 
 test('an entry that a closed sheet left behind doesn\'t use up a press', async () => {
   await open('fold');
   await does(['here', 0], ['list']);
-  // All in the same moment: the list goes with the chat picked in it, and a sheet comes over it.
-  act('pick', 3);
+  // All in the same moment: the list goes with the chat picked in it (for the tile one looks at), and a sheet comes over it.
+  act('here', 3);
   await does(['sheet'], ['sheetGoes'], ['close']);
   assert.equal(seen(), '1(1) new', 'the start page');
   assert.equal(await press(), '1(1) D');
@@ -225,13 +218,13 @@ test('on a phone\'s start page Back leaves the app at once, also after a chat wa
 test('on a phone a chat picked in the list leads back to the list and from there out of the app, never to the chat before', async () => {
   await open('phone');
   await does(['list'], ['pick', 0], ['list'], ['pick', 1]);
-  assert.equal(seen(), '1(1) B');
-  assert.equal(await press(), '1(1) B / list ');
+  assert.equal(seen(), '1(2) B');
+  assert.equal(await press(), '1(2) B / list ');
   assert.equal(await press(), 'left');
   // Reached from another chat it leads back to that one, and that to the list.
   await open('phone');
   await does(['list', 1], ['open', 0], ['open', 1], ['open', 2]);
-  assert.equal(await press(), '1(1) B');
+  assert.equal(await press(), '1(2) B');
   assert.equal(await press(), '1(1) A');
   assert.equal(await press(), '1(1) A / list word', 'with the search it was picked in');
   // From there the same chat again, by its row or by closing the list: it still came from the list.
@@ -259,18 +252,18 @@ test('on a phone a chat picked in the list leads back to the list and from there
 test('on a phone a new chat goes back to the chat before until something is sent in it, then to the list', async () => {
   await open('phone');
   await does(['list'], ['pick', 0], ['new']);
-  assert.equal(seen(), '1(1) new');
+  assert.equal(seen(), '1(2) new');
   assert.equal(await press(), '1(1) A');
   await does(['new']);
   const id = workspace.focused();
   w.quietly(() => w.setPaneContent(id, { type: 'chat', sessionId: 'H' }));
   await still();
-  assert.equal(await press(), '1(1) H / list ');
+  assert.equal(await press(), '1(2) H / list ');
   assert.equal(await press(), 'left');
   // One stood there before: a new chat in the place of another chat is a step all the same.
   for (const kind of ['phone', 'fold', 'computer']) {
     await open(kind);
-    await does(['open', 0], ['new']);
+    await does(['open', 0], ['freshHere']);
     assert.equal(seen(), '1(1) new', kind);
     assert.equal(await press(), '1(1) A', kind);
     assert.equal(await press(), '1(1) new', kind);
@@ -293,64 +286,412 @@ test('a file or a note that a chat opened is left with one press, wherever one h
   }
 });
 
+test('so is a page an agent shows, in whatever tile it came: what was opened last goes, never the chat it stands beside', async () => {
+  for (const kind of ['phone', 'fold', 'computer']) {
+    await open(kind);
+    s.setState('boards', 'page', { id: 'page', session_id: 'A', title: 'The shelf', content: { type: 'html', html: '<p>' }, updated_at: 1 });
+    await does(['here', 0]);
+    pages.tap();
+    const tile = w.openBoard('page');
+    await still();
+    assert.deepEqual([workspace.focused(), workspace.order().length], [tile, 2], kind);
+    assert.equal(await press(), '1(1) A', kind);
+    assert.equal(await press(), '1(1) new', kind);
+    assert.equal(await press(), 'left', kind);
+  }
+  // Also where no more tiles have room beside each other.
+  await room(1276, 816, ...chats(0, 4));
+  s.setState('boards', 'page', { id: 'page', session_id: 'A', title: 'The shelf', content: { type: 'html', html: '<p>' }, updated_at: 1 });
+  pages.tap();
+  w.openBoard('page');
+  await still();
+  assert.equal(workspace.order().length, 5);
+  await press();
+  assert.equal(has(), 'ABCD');
+});
+
 /** The tiles of a computer whose chats have this much room: what they show and how large they are. */
 const room = async (width, height, ...list) => {
-  await open('computer');
+  await open('computer', 'ABCDEFGHIJKLMN');
   workspace.setAreaSize({ w: width, h: height });
   await does(...list);
 };
-const sizes = () => [...workspace.geometry().panes].map(([id, r]) => { const { w: aw, h: ah } = workspace.areaSize(); return `${shows(id)} ${Math.round(r.w * aw)}x${Math.round(r.h * ah)}`; });
+const sizes = () => [...workspace.geometry().panes].map(([id, r]) => { const { w: aw, h: ah } = workspace.areaSize(); return `${shows(id)} ${Math.round(r.w * aw)}x${Math.round(r.h * ah)}`; }).sort();
+const chats = (from, to) => Array.from({ length: to - from }, (_, k) => ['open', from + k]);
+const tileOf = (name) => workspace.order().find((id) => shows(id).startsWith(name));
+/** Every chat of the mosaic, whether it is in view or not. */
+const has = () => workspace.order().map((id) => shows(id)[0]).sort().join('');
 
-test('a press opens a chat beside the others only where all of them keep their room, else in the place of the one looked at', async () => {
-  // A laptop: one chat after the other, each over the whole width. Back and "Reopen closed tile" bring back what gave way.
-  await room(1276, 816, ['open', 0], ['open', 1]);
-  assert.deepEqual(sizes(), ['B 1276x816']);
-  assert.equal(await press(), '1(1) A');
-  await does(['open', 1]);
-  reopenTile();
+test('a press never takes the place of what stands there: beside the others while each can be read, else alone in front of them', async () => {
+  // A tablet with the list beside its chats (1316 x 822).
+  await room(1036, 770, ...chats(0, 2));
+  assert.deepEqual(sizes(), ['A 518x770', 'B 518x770']);
+  await does(...chats(2, 4));
+  assert.deepEqual(sizes(), ['A 518x385', 'B 518x385', 'C 518x385', 'D 518x385']);
+  assert.equal(workspace.maximized(), null);
+  const four = seen();
+  await does(['open', 4]);
+  assert.equal(seen(), '1(5) E', 'a fifth would leave them too small: it is added all the same and stands alone in front');
+  assert.equal(has(), 'ABCDE');
+  // Back takes it away again, and the four stand as they did.
+  assert.equal(await press(), four);
+  // To another one by its mark: that one is in front, and what is pressed next comes up the same way.
+  await does(['open', 4]);
+  w.focusBeside(tileOf('B'));
   await still();
-  assert.deepEqual(sizes(), ['A 1276x816']);
-  await does(['new']);
-  assert.deepEqual(sizes(), ['new 1276x816']);
-  // Two there on purpose stay two: the one looked at gives way.
-  await does(['open', 1], ['beside', 2], ['open', 3]);
-  assert.deepEqual(sizes(), ['B 638x816', 'D 638x816']);
-  await does(['touch', 0], ['new']);
-  assert.deepEqual(sizes(), ['new 638x816', 'D 638x816']);
-  // One of them over the whole screen: that one gives way, and it stays over the whole screen.
-  await does(['full'], ['open', 4]);
-  assert.equal(workspace.maximized(), workspace.focused());
-  assert.equal(shows(workspace.focused()), 'E');
-  // 900 px for each of two, 640 by 440 for each of more.
-  await room(1798, 1000, ['open', 0], ['open', 1]);
-  assert.deepEqual(sizes(), ['B 1798x1000']);
-  await room(1800, 1000, ['open', 0], ['open', 1]);
-  assert.deepEqual(sizes(), ['A 900x1000', 'B 900x1000']);
-  await does(['open', 2]);
-  assert.deepEqual(sizes(), ['A 900x1000', 'B 900x500', 'C 900x500']);
-  await does(['open', 3], ['open', 4]);
-  assert.deepEqual(sizes(), ['A 900x500', 'E 900x500', 'B 900x500', 'C 900x500'], 'four have it, a fifth would not');
-  await room(1800, 860, ['open', 0], ['open', 1], ['open', 2]);
-  assert.deepEqual(sizes(), ['A 900x860', 'C 900x860']);
-  // One that is small already and stays as it is doesn't count.
-  await room(2600, 1000, ['open', 0], ['open', 1]);
+  assert.equal(seen(), '1(5) B');
+  await does(['open', 5]);
+  assert.equal(seen(), '1(6) F');
+  assert.equal(has(), 'ABCDEF');
+  // Closed, the one before it is there again as it was. Its header pressed twice, all five stand side by side.
+  await does(['close', workspace.order().indexOf(tileOf('F'))]);
+  assert.equal(seen(), '1(5) B');
+  assert.equal(has(), 'ABCDE');
+  await does(['full']);
+  assert.equal(workspace.maximized(), null);
+  // A chat that is there already comes to the front, no second tile.
+  await does(['full'], ['open', 0]);
+  assert.equal(seen(), '1(5) A');
+  // The same tablet with Android's own bars above and below the app, two laptops and two larger screens.
+  for (const [width, height, side] of [[1052, 688, 4], [1176, 852, 4], [1272, 816, 6], [1656, 980, 8], [1656, 1032, 9], [4856, 1392, 9]]) {
+    await room(width, height, ...chats(0, side));
+    assert.equal(workspace.maximized(), null, `${side} at ${width}`);
+    assert.equal(workspace.order().length, side);
+    if (side < 9) await does(['open', side]);
+    assert.equal(!!workspace.maximized(), side < 9, `one more at ${width}`);
+    assert.equal(has().length, Math.min(9, side + 1));
+  }
+});
+
+test('one that is small already and stays as it is does not keep a press from opening beside the others', async () => {
+  await room(1656, 1032, ...chats(0, 2));
   w.resizeFocused('right');
   for (let k = 0; k < 12; k++) w.resizeFocused('left');
   await still();
   const small = sizes();
-  await does(['touch', 0], ['open', 2]);
-  assert.equal(sizes().length, 3, [small, sizes()].join(' then '));
+  w.focusPane(workspace.order()[small[0].split('x')[0] < small[1].split('x')[0] ? 1 : 0]);
+  await does(['open', 2]);
+  assert.equal(workspace.maximized(), null, [small, sizes()].join(' then '));
+  assert.equal(has(), 'ABC');
 });
 
-test('on a very wide screen a press opens beside, as it always did, up to nine', async () => {
-  await room(4854, 1392, ...Array.from({ length: 7 }, (_, n) => ['open', n]));
-  assert.deepEqual(sizes().map((x) => x.split(' ')[1]), Array(7).fill('693x1392'));
-  await does(['open', 7]);
-  assert.deepEqual(sizes().map((x) => x.split(' ')[1]), Array(8).fill('607x1392'));
-  await does(['new']);
-  assert.equal(workspace.order().length, 9);
-  await does(['full'], ['new']);
-  assert.equal(workspace.order().length, 9);
+test('nothing said about where, a press has a tile of its own; a new chat, a private one and a link too', async () => {
+  for (const kind of ['computer', 'fold', 'phone']) {
+    await open(kind);
+    // The start page nobody has used is used, by whatever is opened.
+    pages.tap();
+    const file = w.openBeside({ type: 'file', file: { name: 'a.txt', text: 'words' } }, workspace.focused());
+    await still();
+    assert.deepEqual(workspace.order(), [file], kind);
+    await open(kind);
+    await does(['open', 0]);
+    assert.equal(has(), 'A', kind);
+    pages.tap();
+    w.openSession('B');
+    await still();
+    assert.equal(has(), 'AB', kind);
+    pages.tap();
+    w.newChat();
+    await still();
+    assert.equal(has(), 'ABn', kind);
+    // (One nobody has used yet: that one is used.)
+    pages.tap();
+    w.newChat();
+    w.openSession('C');
+    await still();
+    assert.equal(has(), 'ABC', kind);
+    // (Its first message is on its way: somebody uses that one.)
+    pages.tap();
+    w.newChat();
+    const id = workspace.focused();
+    s.setState('starting', 'new:1', { info: { id: 'new:1' }, pending: [], start: { paneId: id, revision: w.paneReplacement(workspace.panes[id]), draft: {} } });
+    w.openSession('D');
+    await still();
+    s.setState('starting', 'new:1', undefined);
+    assert.equal(has(), 'ABCDn', kind);
+  }
+});
+
+test('a chat dropped on another tile than the one in use: what stood there comes back, and the one beside it stays', async () => {
+  for (const on of ['A', 'B', 'C']) {
+    await room(1276, 816, ...chats(0, 1), ['open', 2], ['open', 3]);
+    if (!tileOf(on)) continue;
+    const before = seen();
+    pages.tap();
+    w.openSession('E', { pane: tileOf(on), zone: 'center' });
+    await still();
+    assert.equal(has(), [...'ACDE'].filter((x) => x !== on).join(''));
+    assert.equal(await press(), before, on);
+    assert.equal(has(), 'ACD', on);
+  }
+  // With words begun in it, too. And one dropped on a file that is read: the file comes back.
+  await room(1276, 816, ['open', 0], ['type', 4], ['open', 2]);
+  pages.tap();
+  w.openSession('E', { pane: tileOf('A'), zone: 'center' });
+  await still();
+  assert.equal(await press(), '1(2) A: words 4+C');
+  assert.deepEqual(lost(), []);
+});
+
+test('into the tile one looks at only when that is asked for, and what stood there comes back', async () => {
+  for (const kind of ['computer', 'fold', 'phone']) {
+    await open(kind);
+    await does(['open', 0], ['open', 1]);
+    pages.tap();
+    w.openSession('C', { here: true });
+    await still();
+    assert.equal(has(), 'AC', kind);
+    reopenTile();
+    await still();
+    assert.equal(has(), 'AB', kind);
+  }
+});
+
+test('beside on purpose they stand side by side however small they get, and one side by side on purpose is never in front', async () => {
+  await room(1036, 770, ...chats(0, 4), ['beside', 4]);
+  assert.equal(workspace.maximized(), null);
+  assert.equal(has(), 'ABCDE');
+  await does(['open', 5]);
+  assert.equal(seen(), '1(6) F');
+  await does(['fresh']);
+  assert.equal(workspace.maximized(), null);
+  assert.equal(workspace.order().length, 7);
+  // One behind the other they need no room: the tab in front is the one.
+  await room(1036, 770, ['open', 0]);
+  w.setLayoutKind('monocle');
+  await does(...chats(1, 6));
+  assert.equal(workspace.maximized(), null);
+  assert.equal(workspace.focused(), tileOf('F'));
+  // Columns of somebody's own: two can be read, a third would leave each 345 px.
+  await room(1036, 770, ['open', 0]);
+  w.setLayoutKind('columns');
+  await does(['open', 1]);
+  assert.deepEqual(sizes(), ['A 518x770', 'B 518x770']);
+  await does(['open', 2]);
+  assert.equal(seen(), '1(3) C');
+});
+
+test('the one in front goes: the one before it comes up the same way, and the others side by side when they stood so or can be read so', async () => {
+  const shut = async () => { pages.tap(); w.closePane(workspace.focused()); await still(); return seen(); };
+  await room(1036, 770, ...chats(0, 8));
+  assert.equal(seen(), '1(8) H');
+  assert.equal(await shut(), '1(7) G');
+  assert.equal(await shut(), '1(6) F');
+  // Gone to another one sideways: from there it is the one that was looked at before.
+  w.focusBeside(tileOf('B'));
+  await still();
+  assert.equal(seen(), '1(6) B');
+  assert.equal(await shut(), '1(5) F');
+  assert.equal((await shut(), workspace.maximized()), null, 'these four can be read side by side');
+  assert.equal(has(), 'ACDE');
+  // The four that stood there before are back as they were, and with them what was small on purpose.
+  await room(1036, 770, ...chats(0, 4), ['beside', 4], ['open', 5]);
+  assert.equal(seen(), '1(6) F');
+  assert.equal((await shut(), workspace.maximized()), null);
+  assert.equal(has(), 'ABCDE');
+  // To another mosaic instead: the same here, and there it isn't a small one among small ones.
+  await room(1036, 770, ...chats(0, 7), ['mosaic', 1], ...chats(7, 13), ['mosaic', 0]);
+  assert.equal(seen(), '1(7) G');
+  w.moveToWorkspace(workspace.focused(), 1, false);
+  await still();
+  assert.equal(seen(), '1(6) F');
+  await does(['mosaic', 1]);
+  assert.equal(seen(), '2(7) G');
+  // Another device closes it.
+  const list = w.exportMosaics();
+  w.quietly(() => w.importMosaics(list.map((m) => ({ ...m, tiles: m.tiles.filter((t) => t.session_id !== 'G') })), true));
+  await still();
+  assert.equal(seen(), '2(6) M');
+  // The app opened anew.
+  await room(1036, 770, ...chats(0, 8));
+  w.loadWorkspace(`server-${runs}`);
+  await still();
+  workspace.setAreaSize({ w: 1036, h: 770 });
+  assert.equal(seen(), '1(8) H');
+  assert.match(await shut(), /^1\(7\) [A-G]$/);
+});
+
+test('a tile that something was written in stays: Back leads from it to the chat one came from, and nothing beside it is closed', async () => {
+  const at = () => shows(workspace.focused())[0], where = () => `${seen()} at ${at()}`;
+  // Sent, the chat has changed since it was opened.
+  const write = { begun: () => does(['type', 1]), sent: async (id) => { s.setState('sessions', id, 'info', 'updated_at', 99); await still(); } };
+  for (const [how, it] of Object.entries(write)) {
+    await room(1036, 770, ...chats(0, 3));
+    await it('C');
+    await press();
+    assert.deepEqual([has(), at(), workspace.maximized()], ['ABC', 'B', null], `${how}: to the second, and all three are there`);
+    await press();
+    assert.deepEqual([has(), at()], ['AC', 'A'], `${how}: nothing was written in the second, so it goes, and I am in the first`);
+    // The fifth stood alone in front of four. With it they can't be read side by side: the one I came from is in front.
+    await room(1036, 770, ...chats(0, 5));
+    await it('E');
+    assert.equal(await press(), '1(5) D', how);
+    assert.match(await press(), /^1\(4\) .+\+.+\+.+\+.+$/, `${how}: the fourth gone, four can`);
+    assert.deepEqual([has(), at()], ['ABCE', 'C']);
+  }
+  // Gone to another one by hand, there is nothing to lead back from.
+  await room(1036, 770, ...chats(0, 2), ['type', 1]);
+  w.focusBeside(tileOf('A'));
+  await still();
+  const was = where();
+  await press();
+  assert.notEqual(where(), was, 'a press does something all the same');
+  assert.equal(has().includes('B'), true, 'and never closes the one with words in it');
+});
+
+test('a closed tile opened again stands in front as the one before it did, and Back leads to that one', async () => {
+  await room(1272, 816, ...chats(0, 7));
+  assert.equal(seen(), '1(7) G');
+  await does(['close', workspace.order().indexOf(tileOf('G'))], ['open', 7]);
+  assert.equal(seen(), '1(7) H');
+  pages.tap();
+  await reopenTile();
+  await still();
+  assert.equal(seen(), '1(8) G');
+  assert.equal(await press(), '1(7) H');
+});
+
+test('one over the whole screen on purpose: what is pressed comes up the same way, and Back leads to it as it was', async () => {
+  await room(1656, 1032, ...chats(0, 3), ['full']);
+  assert.equal(seen(), '1(3) C');
+  await does(['open', 3]);
+  assert.equal(seen(), '1(4) D');
+  assert.equal(await press(), '1(3) C');
+  assert.match(await press(), /^1\(3\) .\+.\+.$/, 'then side by side again');
+});
+
+test('a phone gives each a page of its own right after the one that was looked at, an unfolded one shows both', async () => {
+  const order = () => workspace.order().map((id) => shows(id)[0]).join('');
+  for (const [kind, two] of [['phone', false], ['fold', true]]) {
+    await open(kind);
+    await does(...chats(0, 3));
+    assert.equal(order(), 'ABC', kind);
+    assert.equal(seen(), two ? '1(3) B+C' : '1(3) C');
+    await does(['sideways', 0], ['open', 3]);
+    assert.equal(order(), 'ADBC', kind);
+    assert.equal(seen(), two ? '1(4) A+D' : '1(4) D');
+    // The right one of the two on the screen: it moves over, and the new one is beside it.
+    await does(['touch', 1], ['open', 4]);
+    assert.equal(seen(), two ? '1(5) D+E' : '1(5) E');
+  }
+  // From the list of a phone: Back leads to the list and out, and the page before is still there.
+  await open('phone');
+  await does(['list'], ['pick', 0], ['list'], ['pick', 1]);
+  assert.equal(order(), 'AB');
+  assert.equal(await press(), '1(2) B / list ');
+  assert.equal(await press(), 'left');
+});
+
+test('where nine stand, the one looked at the longest ago gives way: never a private one, nor one with something begun in it', async () => {
+  for (const kind of ['computer', 'fold', 'phone']) {
+    await open(kind, 'ABCDEFGHIJKLMN');
+    await does(['open', 0], ['type', 5], ['open', 1], ['open', 2], ['attach', 6], ...chats(3, 9));
+    s.setState('sessions', 'B', 'info', 'private', true);
+    w.focusPane(tileOf('D'));
+    w.focusPane(tileOf('I'));
+    await still();
+    assert.equal(has(), 'ABCDEFGHI', kind);
+    await does(['open', 9]);
+    assert.equal(has(), 'ABCDFGHIJ', `${kind}: E, not the one in front, nor what is begun or private`);
+    if (kind !== 'computer') assert.equal(workspace.order().indexOf(tileOf('J')) - workspace.order().indexOf(tileOf('I')), 1, `${kind}: right beside the one looked at`);
+    assert.deepEqual(lost(), []);
+    // It comes back, and the next one goes.
+    reopenTile();
+    await still();
+    assert.equal(has(), 'ABCDEGHIJ', kind);
+    // A new chat nobody has used goes before any other, and Back brings back what made room for it.
+    const nine = seen();
+    await does(['new']);
+    assert.equal(has(), 'ABCDEHIJn', kind);
+    assert.equal(await press(), nine, kind);
+    assert.equal(has(), 'ABCDEGHIJ', kind);
+    await does(['new'], ['sideways', 0]);
+    reopenTile();
+    await still();
+    assert.equal(has(), 'ABCDEGHIJ', kind);
+    // The app closed and opened again knows it as well.
+    const mine = `server-${runs}`;
+    w.focusPane(tileOf('G'));
+    await still();
+    w.loadWorkspace(`${mine}-other`);
+    await still();
+    w.loadWorkspace(mine);
+    await still();
+    assert.equal(has(), 'ABCDEGHIJ', kind);
+    await does(['open', 10]);
+    assert.equal(has(), 'ABCDEGIJK', `${kind}: H, after the app was opened anew`);
+    s.setState('sessions', 'B', 'info', 'private', false);
+  }
+  // Nor one that waits for the person, nor the one it is put beside.
+  await open('computer', 'ABCDEFGHIJKLMN');
+  await does(...chats(0, 9));
+  s.setState('sessions', 'A', 'info', 'now', { needs: [{ what: 'Run a command', since: 1 }] });
+  w.openSession('J', { pane: tileOf('B'), zone: 'right' });
+  await still();
+  assert.equal(has(), 'ABDEFGHIJ', 'C, not A and B, which were looked at longer ago');
+  // Nobody may go: one more stands there then.
+  await open('phone', 'ABCDEFGHIJKLMN');
+  for (let n = 0; n < 9; n++) await does(['open', n], ['type', n]);
+  await does(['open', 9]);
+  assert.equal(has(), 'ABCDEFGHIJ');
+  assert.deepEqual(lost(), []);
+  // (That one is the next to go, not a word of the others.)
+  await does(['open', 10], ['open', 11]);
+  assert.equal(has(), 'ABCDEFGHIKL');
+});
+
+test('another device has every tile, and nothing of it stands in front there', async () => {
+  await room(1036, 770, ...chats(2, 9));
+  assert.equal(seen(), '1(7) I');
+  const shared = JSON.parse(JSON.stringify(w.exportMosaics()));
+  assert.equal(shared[0].tiles.length, 7);
+  assert.ok(!JSON.stringify(shared).includes('max'), 'who stands in front is not told to anybody');
+  await room(1656, 1032);
+  w.quietly(() => w.importMosaics(shared, false));
+  await still();
+  assert.equal(workspace.maximized(), null);
+  assert.equal(has(), 'CDEFGHI');
+  assert.equal(w.shownPanes().split(' ').length, 7);
+});
+
+test('a chat opened on two devices at one moment stands in the mosaic once, in the same tile on both, and who was in it still is', async () => {
+  // On a tablet it is alone in front. In the layout the computer's tile for it comes first.
+  const both = async (...more) => {
+    await room(1036, 770, ...chats(2, 7), ...more);
+    const mine = tileOf('G'), list = JSON.parse(JSON.stringify(w.exportMosaics()));
+    list[0].tiles.unshift({ id: `theirs-${runs}`, session_id: 'G' });
+    w.quietly(() => w.importMosaics(list, true));
+    await still();
+    assert.equal(has(), 'CDEFG');
+    assert.equal(workspace.maximized(), tileOf('G'), 'it still stands in front');
+    assert.equal(workspace.focused(), tileOf('G'));
+    return tileOf('G') === mine ? 'mine' : 'theirs';
+  };
+  assert.equal(await both(), 'theirs');
+  assert.equal(await both(['type', 5]), 'mine', 'not from under who writes in it');
+  // Side by side, one more of a chat that stands there: nothing moves.
+  await room(1656, 1032, ...chats(2, 6));
+  const list = JSON.parse(JSON.stringify(w.exportMosaics()));
+  list[0].tiles.push({ id: `theirs-${runs}`, session_id: 'D' });
+  const before = [seen(), sizes(), tileOf('D')];
+  w.quietly(() => w.importMosaics(list, true));
+  await still();
+  assert.deepEqual([seen(), sizes(), tileOf('D')], before);
+});
+
+test('what somebody opened on another device stays where they put it; what the server put up for an agent comes to its chat', async () => {
+  await open('computer', 'STUV');
+  await does(['open', 0], ['mosaic', 1], ['open', 1], ['mosaic', 0]);
+  const at = () => [0, 1].map((i) => workspace.orderOf(i).map((id) => workspace.panes[id].content.boardId ?? shows(id)[0]).join(' '));
+  for (const [id, tile, now] of [['page', `p_theirs${runs}`, ['S', 'T page']], ['plan', `01m${runs}`, ['S plan', 'T page']]]) {
+    s.setState('boards', id, { id, session_id: 'S', title: id, content: { type: 'html', html: '<p>' }, created_at: Date.now(), updated_at: Date.now() });
+    const list = JSON.parse(JSON.stringify(w.exportMosaics()));
+    list[1].tiles.push({ id: tile, board_id: id });
+    w.quietly(() => w.importMosaics(list, true));
+    await still();
+    assert.deepEqual(at(), now, id);
+  }
+  for (const id of ['page', 'plan']) s.setState('boards', id, undefined);
 });
 
 test('no mosaic is empty: closing the last tile or going to a new one shows the start page, and it is gone when one leaves', async () => {
@@ -381,10 +722,10 @@ test('what is half written for a chat stays with it: closed, or another one in i
     assert.ok(w.hasDraft('A'), 'the list says "Draft"');
     await does(['open', 1]);
     assert.equal(seen(), '1(1) B');
-    await does(['open', 0]);
+    await does(['here', 0]);
     assert.equal(seen(), '1(1) A: words 5: file 6', kind);
     // It gave way, and is opened in another tile: there they are, and only there.
-    await does(['open', 2], ['beside', 0]);
+    await does(['here', 2], ['beside', 0]);
     assert.equal(shows(workspace.focused()), 'A: words 5: file 6', kind);
     assert.equal(w.draftsOf().length, 1);
     // Closed and brought back they are there once.
@@ -412,24 +753,27 @@ test('what is half written for a chat stays with it: closed, or another one in i
 });
 
 test('what is begun in a new chat waits for the next one when another chat takes its place, and goes with its own tile', async () => {
+  // A press leaves it where it is.
   await room(1276, 816, ['type', 5], ['open', 0]);
+  assert.equal(seen(), '1(2) new: words 5+A');
+  await room(1276, 816, ['type', 5], ['here', 0]);
   assert.equal(seen(), '1(1) A');
-  await does(['new']);
+  await does(['freshHere']);
   assert.equal(seen(), '1(1) new: words 5');
-  await does(['new']);
+  await does(['freshHere']);
   assert.equal(seen(), '1(1) new: words 5', 'pressed again it is still that one');
-  await does(['open', 0], ['close']);
+  await does(['here', 0], ['close']);
   assert.equal(seen(), '1(1) new: words 5', 'the tile they were written in is gone, they are not');
   await does(['close']);
   assert.equal(seen(), '1(1) new');
   // The app opened anew has them all the same.
   for (const kind of ['computer', 'fold', 'phone']) {
     await open(kind);
-    await does(['type', 5], ['open', 0], ['type', 6], ['close']);
+    await does(['type', 5], ['here', 0], ['type', 6], ['close']);
     w.loadWorkspace(`server-${runs}`);
     await still();
     assert.equal(seen(), '1(1) new: words 5', kind);
-    await does(['open', 0]);
+    await does(['here', 0]);
     assert.equal(seen(), '1(1) A: words 6', kind);
   }
   // A private chat's words are never anywhere else.
@@ -438,7 +782,7 @@ test('what is begun in a new chat waits for the next one when another chat takes
   w.setPaneContent(id, { type: 'chat', sessionId: null, draft: { private: true } });
   w.setDraft(id, 'nobody sees this');
   await still();
-  await does(['open', 1], ['new']);
+  await does(['here', 1], ['freshHere']);
   assert.equal(seen(), '1(1) new');
   w.closePane(id);
   await still();
@@ -449,7 +793,14 @@ test('what stands on the screen already is nowhere to go back to', async () => {
   await open('fold');
   await does(['here', 0], ['beside', 1], ['here', 2], ['beside', 3], ['type', 1]);
   assert.equal(seen(), '1(3) C+D: words 1');
-  // The tile with words in it stays, and the chat it was opened from is right beside it: on to the step before that.
+  // The tile with words in it stays, and the chat it was opened from is right beside it: there, and then on to the step before that.
+  assert.deepEqual([await press(), shows(workspace.focused())], ['1(3) C+D: words 1', 'C']);
+  assert.equal(await press(), '1(3) B+D: words 1');
+  // Gone there by hand, there is nothing left to do but the step before.
+  await open('fold');
+  await does(['here', 0], ['beside', 1], ['here', 2], ['beside', 3], ['type', 1]);
+  w.focusBeside(tileOf('C'));
+  await still();
   assert.equal(await press(), '1(3) B+D: words 1');
 });
 
@@ -471,6 +822,59 @@ test('a tile goes back with nothing begun in it, in no chat it has shown', async
   assert.equal(await press(), '1(2) B');
   assert.equal(await press(), '1(2) A', 'the chat before, and the tile with the words stays');
   assert.deepEqual(lost(), []);
+});
+
+test('a tile that was closed by hand comes back by itself: what was opened from it stays', async () => {
+  for (const kind of ['fold', 'computer', 'phone']) {
+    await open(kind);
+    await does(['here', 0], ['beside', 1]);
+    pages.tap();
+    w.closePane(tileOf('A'));
+    await still();
+    assert.equal(seen(), '1(1) B', kind);
+    await press();
+    assert.equal(has(), 'AB', kind);
+  }
+});
+
+test('what lies over the chats closes first, also when something was done in them from there', async () => {
+  // (All open chats of a phone, as cards: one is closed there, or goes to another mosaic.)
+  for (const goes of [(id) => w.closePane(id), (id) => w.moveToWorkspace(id, 1, false)]) {
+    await open('phone');
+    await does(['list'], ['pick', 0], ['list'], ['pick', 1], ['list'], ['pick', 2], ['sheet']);
+    pages.tap();
+    goes(workspace.focused());
+    await still();
+    assert.equal(seen(), '1(2) B / sheet');
+    assert.equal(await press(), '1(2) B');
+    assert.notEqual(await press(), '1(2) B', 'the step comes after that');
+  }
+});
+
+test('on a phone, who closes several chats gets the last one back, and then the list', async () => {
+  await open('phone');
+  await does(['list'], ['pick', 0], ['list'], ['pick', 1], ['list'], ['pick', 2], ['list'], ['pick', 3]);
+  assert.equal(seen(), '1(4) D');
+  for (const _ of [1, 2, 3]) { pages.tap(); w.closePane(workspace.focused()); await still(); }
+  assert.equal(seen(), '1(1) A');
+  assert.equal(await press(), '1(2) B');
+  assert.equal(await press(), '1(2) B / list ');
+  assert.equal(await press(), 'left');
+  // All of them: the start page came from the list.
+  await open('phone');
+  await does(['list'], ['pick', 0], ['list'], ['pick', 1], ['list'], ['pick', 2]);
+  for (const _ of [1, 2, 3]) { pages.tap(); w.closePane(workspace.focused()); await still(); }
+  assert.equal(seen(), '1(1) new');
+  assert.equal(await press(), '1(1) new / list ');
+  assert.equal(await press(), 'left');
+  // With something begun in it the last one is no slip of the finger: it comes back.
+  await open('phone');
+  await does(['list'], ['pick', 0], ['type', 3]);
+  pages.tap();
+  w.closePane(workspace.focused());
+  await still();
+  assert.equal(seen(), '1(1) new');
+  assert.equal(await press(), '1(1) A: words 3');
 });
 
 test('a closed tile comes back with the words begun in it, a new chat too', async () => {
@@ -579,8 +983,9 @@ test('whatever was done, one press closes or undoes something, leaves the app on
     assert.deepEqual(lost(), [], `run ${run}, what was begun is still there\n${did.join('\n')}`);
     // One tap anywhere, and from there back and back.
     pages.tap();
-    for (let k = 0, was = seen(); !pages.left; k++) {
-      const open = openLayers().length, now = await press();
+    const all = () => (pages.left ? 'left' : `${seen()} at ${workspace.focused()}`);
+    for (let k = 0, was = all(); !pages.left; k++) {
+      const open = openLayers().length, now = (await press(), all());
       did.push(`Back: ${now}`);
       assert.ok(now !== was && (now === 'left') === !open && k < 40 && !lost().length, `run ${run}, ${open} to close\n${did.join('\n')}\n${lost()}`);
       was = now;

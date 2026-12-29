@@ -1020,10 +1020,10 @@ impl ChildTree {
     /// Whether anything of it still runs. (True while that is being looked at.)
     pub(crate) fn runs(&self) -> bool {
         #[cfg(target_os = "linux")]
-        let ended = (self.tree.as_ref()).and_then(|tree| Some(tree.try_lock()?.ended()));
-        #[cfg(not(target_os = "linux"))]
-        let ended = None;
-        !ended.unwrap_or(false)
+        if let Some(mut tree) = self.tree.as_ref().and_then(|tree| tree.try_lock()) {
+            return !tree.ended();
+        }
+        true
     }
     /// Something in it waits for connections. False too where that can't be seen.
     #[cfg(target_os = "linux")]

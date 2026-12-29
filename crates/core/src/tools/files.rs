@@ -99,7 +99,7 @@ pub(crate) fn authorize_file(path: &Path, ctx: &ToolCtx, write: bool) -> Result<
         return Err("This chat is read-only; the file was not changed.".into());
     }
     let risk = if write {
-        opened_write_risk(path, path, ctx)
+        opened_write_risk(path, ctx)
     } else {
         super::opened_path_risk(path, ctx)
     };
@@ -1078,7 +1078,7 @@ fn unseen_before_approval(args: &Value, ctx: &ToolCtx, detailed: bool) -> Option
     let path = ctx.resolve(args.get("path")?.as_str()?);
     let content = args.get("content")?.as_str()?;
     let opened = super::file_object::Opened::open(&path).ok()?;
-    let risk = opened_write_risk(&opened.path, &path, ctx);
+    let risk = opened_write_risk(&opened.path, ctx);
     if let Risk::Block { reason } = risk {
         return Some(reason);
     }
@@ -1144,10 +1144,10 @@ pub(crate) fn path_write_risk(path: &Path, ctx: &ToolCtx) -> Risk {
         return r;
     }
     let canon = super::canonical(path);
-    opened_write_risk(&canon, path, ctx)
+    opened_write_risk(&canon, ctx)
 }
 
-fn opened_write_risk(canon: &Path, path: &Path, ctx: &ToolCtx) -> Risk {
+fn opened_write_risk(canon: &Path, ctx: &ToolCtx) -> Risk {
     if let r @ Risk::Block { .. } = super::opened_path_risk(canon, ctx) {
         return r;
     }
@@ -1214,7 +1214,7 @@ fn opened_write_risk(canon: &Path, path: &Path, ctx: &ToolCtx) -> Risk {
     }
     let inside = match cwd_scope {
         Some(root) => canon.starts_with(root),
-        None => canon.starts_with(super::canonical(&ctx.cwd)) || path.starts_with(&ctx.cwd),
+        None => canon.starts_with(super::canonical(&ctx.cwd)),
     };
     if !inside && rule != Some(true) && access.ask_outside {
         return Risk::Ask {

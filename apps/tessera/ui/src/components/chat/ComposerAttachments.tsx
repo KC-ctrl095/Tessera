@@ -2,7 +2,7 @@ import { For, Show, createEffect, createSignal, on, onCleanup, onMount } from "s
 import { lineCount } from "../../lib/clipboard";
 import { humanBytes, type Attachment } from "../../lib/images";
 import { clock, factsLine } from "../../lib/mediaFacts";
-import { reducedMotion } from "../../lib/util";
+import { reducedMotion, touchUi } from "../../lib/util";
 import { openViewer } from "../../lib/viewer";
 import { FileIcon } from "../files/FileIcon";
 import { Icon, Spinner } from "../icons";
@@ -131,9 +131,10 @@ function AttachmentChip(props: { file: Attachment; view: () => void; remove: () 
       <Remove name={f.name} act={props.remove} />
     </div>
   }>
-    <div class="attachment" title={f.name}>
+    <div class="attachment" title={f.name.startsWith("Pasted ") ? undefined : f.name}>
       <Show when={f.kind === "image" && f.preview} fallback={<span class="attachment-view" style={f.told && "display: grid; place-items: center"}>{f.told ? <Spinner /> : still()}<Show when={f.seconds}><span class="attachment-long">{clock(f.seconds!)}</span></Show></span>}>
-        <button type="button" class="attachment-view" aria-label={`View ${f.name}`} onClick={props.view}>{still()}</button>
+        {/* The caret stays in the message: closed, one writes on. */}
+        <button type="button" class="attachment-view" aria-label={`View ${f.name}`} onMouseDown={(e) => touchUi() || e.preventDefault()} onClick={props.view}>{still()}</button>
       </Show>
       <Remove name={f.name} act={props.remove} />
     </div>

@@ -1,6 +1,5 @@
-//! The path checks ask the kernel less, and say the same as before for every
-//! path. `before` holds them as they were: each folder on the way looked up
-//! by itself.
+//! The path checks ask the kernel less, and say the same for every path as when
+//! each folder on the way is looked up by itself (`before`).
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -14,6 +13,20 @@ mod before {
     pub fn canonical(path: &Path) -> PathBuf {
         if let Ok(c) = std::fs::canonicalize(path) {
             return c;
+        }
+        // (Until Dec 2026 one with a missing part stayed as it was written,
+        // with its `..`.)
+        if path.components().any(|c| c.as_os_str() == "..") {
+            let mut out = PathBuf::new();
+            for part in path.components() {
+                match part.as_os_str().to_str() {
+                    Some(".") => continue,
+                    Some("..") => drop(out.pop()),
+                    _ => out.push(part),
+                }
+                out = std::fs::canonicalize(&out).unwrap_or(out);
+            }
+            return out;
         }
         let mut rest = Vec::new();
         let mut cur = path.to_path_buf();
@@ -707,4 +720,30 @@ fn an_ordinary_file_is_not_compared_with_each_startup_file() {
         }
     }
     assert!(at > 100 && not > 100, "{at} {not}");
+}
+
+#[test]
+fn a_way_back_out_of_a_missing_folder_is_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir_all(base.join("work/deep/er")).unwrap();
+    std::fs::create_dir(base.join("other")).unwrap();
+    symlink(base.join("work/deep/er"), base.join("work/link")).unwrap();
+    for (path, leads, two) in [
+        ("work/nothing/../../other/a", "other/a", false),
+        ("work/nothing/at/../../../other/a", "other/a", false),
+        ("work/deep/../../other/new/a", "other/new/a", false),
+        ("work/./nothing/../a", "work/a", false),
+        ("work/a", "work/a", false),
+        // Over the link and back: by its letters it is `work/a`.
+        ("work/link/../a", "work/deep/a", true),
+        ("work/nothing/../link/../a", "work/deep/a", true),
+        // Back to the same place either way.
+        ("work/deep/er/../a", "work/deep/a", false),
+    ] {
+        assert_eq!(canonical(&base.join(path)), base.join(leads), "{path}");
+        assert_eq!(two_places(&base.join(path)), two, "{path}");
+    }
+    let root = Path::new("/nothing/../../../etc/hostname-not-there");
+    assert_eq!(canonical(root), Path::new("/etc/hostname-not-there"));
 }

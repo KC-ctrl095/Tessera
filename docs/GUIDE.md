@@ -471,6 +471,9 @@ each. **Settings → Models → Helpers by default** changes that for new chats.
 
 Good on a big screen: chats, notes, files and web pages side by side.
 
+- Press a chat in the list and it opens beside those that are open. Where they
+  would get too small to read it comes up alone, and the small squares at the
+  top lead to the others.
 - Drag a chat from the list to the edge of another one, or press Alt+Enter for
   a new one beside this one. Drag a header to move a tile, and double-click it
   to see one tile alone.

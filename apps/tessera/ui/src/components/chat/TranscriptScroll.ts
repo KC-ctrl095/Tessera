@@ -62,6 +62,10 @@ export interface ScrollHost {
   live: () => boolean;
   /** A card waits for them at its end. */
   asks: () => boolean;
+  /** When the chat was last opened by its name (its row, a notification, a link): another one each time. */
+  called: () => object | undefined;
+  /** Something came at its end that they haven't seen, or waits for them there. */
+  news: () => boolean;
   /** The turn watched in this view. */
   story: () => string | undefined;
   reply: () => Reply | undefined | null;
@@ -153,6 +157,8 @@ export function transcriptScroll(host: ScrollHost): TranscriptScroll {
   let reading: { el: Element; at: number }[] = [];
   let readingHeight = 0;
   const pickReading = (target?: HTMLElement) => {
+    // (Gone out of sight while the page still coasted: the place it had by then is the one.)
+    if (!host.visible()) return;
     reading = [];
     given = Math.max(given, readingHeight = scroller.clientHeight);
     const box = scroller.getBoundingClientRect();
@@ -242,7 +248,7 @@ export function transcriptScroll(host: ScrollHost): TranscriptScroll {
       scroller.toggleAttribute("data-reading", next.mode === "reading");
       if (next.mode === "reading") {
         pickReading();
-        void host.history().then(m => { if (alive) m?.watchReading(history, measureReading); });
+        watchReading();
       } else {
         reading = [];
         scroller.removeAttribute("data-scrolls");
@@ -256,10 +262,11 @@ export function transcriptScroll(host: ScrollHost): TranscriptScroll {
     else if (effect === "release" && room) {
       // What was held goes on up. The room it had stays: giving that back would move everything in view.
       room.row = undefined;
-      if (e.type === "work" && next.mode !== "reading" && !follow.gesturing && follow.gap() > REPIN) follow.glideTo(endTop(), reducedMotion() ? 0 : 220);
+      if (e.type === "work" && next.mode !== "reading" && host.visible() && !follow.gesturing && follow.gap() > REPIN) follow.glideTo(endTop(), reducedMotion() ? 0 : 220);
     }
   };
   const attach = () => follow.attach();
+  const watchReading = () => { void host.history().then(m => { if (alive) m?.watchReading(history, measureReading); }); };
 
   /**
    * Where the view was in its tile at the last layout, and `at` what height on the screen. What comes, grows or goes
@@ -373,8 +380,8 @@ export function transcriptScroll(host: ScrollHost): TranscriptScroll {
     const start = room.row ? Math.max(0, Math.floor(placeOf(room.row) ?? at!) - low - (room.mine ? 16 : 0)) : Infinity;
     if (room.mine && (fresh || !whole)) {
       // (The turn's line comes between the two.)
-      const { lineHeight } = getComputedStyle(room.el), gap = parseFloat(getComputedStyle(content).rowGap) || 0;
-      top = Math.min(start, placeFor(top + low, room.at + room.el.offsetHeight + gap + 60, room.at, parseFloat(lineHeight) || 24, 4) - low);
+      const { lineHeight } = getComputedStyle(room.el), gap = parseFloat(getComputedStyle(content).rowGap) || 0, asked = { at: room.at, end: room.at + room.el.offsetHeight };
+      top = Math.min(start, placeFor(top + low, asked.end + gap + 60, asked, parseFloat(lineHeight) || 24, 4, true) - low);
     }
     reserve(Math.min(start, top));
     if (Math.abs(top - follow.top) > .5) follow.scrollTo(top);
@@ -394,33 +401,38 @@ export function transcriptScroll(host: ScrollHost): TranscriptScroll {
     else if (overflow && Math.abs(start - scroller.scrollTop) > .5) follow.scrollTo(start);
   };
 
-  /** How far down the page what was asked over `row` is (-1: nothing was). */
-  const askedAt = (row: Element | null) => {
+  /** How far down the page what was asked over `row` begins and ends (-1: nothing was). */
+  const askedOver = (row: Element | null) => {
     while (row && !row.querySelector(":scope > .msg-user")) {
       const over: Element | null = row.previousElementSibling;
       row = over?.matches(".item-page") ? over.lastElementChild : over;
     }
-    return row ? placeOf(row)! : -1;
+    const at = row ? placeOf(row)! : -1;
+    return { at, end: at + ((row as HTMLElement | null)?.offsetHeight ?? 0) };
   };
   /** What was asked over `row` is in view, and would not be if the page moved on by this much. */
   const takesQuestion = (row: Element, by: number) => {
-    const at = askedAt(row) - follow.top;
+    const at = askedOver(row).at - follow.top;
     return at >= 0 && at < by;
   };
 
   /**
-   * Where the view, at `was` now, stands for an answer that begins at `start` under what was asked at `asked`: with
-   * what is over it as that was when it was put there (`low`).
+   * Where the view, at `was` now, stands for an answer that begins at `start` under what was asked: with what is over
+   * it as that was when it was put there (`low`).
    * A page that still fits is not scrolled just to reserve space for unwritten lines, as long as there is room for `few`.
+   * Until the answer comes (`waits`) there is nothing in view but what was asked: it stays there in any case.
    */
-  function placeFor(was: number, start: number, asked: number, line: number, few = 0) {
+  function placeFor(was: number, start: number, asked: { at: number; end: number }, line: number, few = 0, waits = false) {
     const height = scroller.clientHeight - low;
     if (was + height - start >= (was > REPIN ? 12 : few) * line) return was;
     // Space for the copy row, the place of the line under it and an extra wrap on narrow screens.
     const top = start - height + Math.min(height, 12 * line + 68 + linePlace(content) + (scroller.clientWidth < 400 ? line : 0));
-    // What was asked stays in view if it is, unless not even the first lines would fit under that.
-    const keep = Math.max(was, asked - 16);
-    return asked >= was && top > keep && keep + height - start >= 4 * line ? keep : top;
+    // What was asked stays in view if it is, unless not even the first lines of the answer would fit under that. A question too
+    // long for both does with its last lines, if the answer begins right under them.
+    const all = Math.max(was, asked.at - 16), last = Math.max(all, asked.end - 4 * line), fits = (at: number) => at + height - start >= 4 * line;
+    const under = start - asked.end < 4 * line && asked.end - 2 * line >= was;
+    const keep = asked.at >= was && fits(all) ? all : waits || (under && fits(last)) ? last : top;
+    return Math.min(top, keep);
   }
   // Make room once, before the first line can be read. Short replies grow into this space
   // without chasing every line. An answer arriving in one burst can already need more.
@@ -430,7 +442,7 @@ export function transcriptScroll(host: ScrollHost): TranscriptScroll {
     if (!row) return;
     const was = follow.top;
     const start = Math.floor(placeOf(row)!);
-    reserve(placeFor(was, start, askedAt(row), parseFloat(getComputedStyle(row).lineHeight) || 24));
+    reserve(placeFor(was, start, askedOver(row), parseFloat(getComputedStyle(row).lineHeight) || 24));
     // The footer and prose trade places before paint. Never hide text while moving. (Heights are whole pixels, the view
     // stands between two on most phones: where it is there already, nothing moves for that.)
     const to = Math.min(start, endTop());
@@ -585,7 +597,7 @@ export function transcriptScroll(host: ScrollHost): TranscriptScroll {
   };
   /** Content or view changed size: before paint. */
   const settle = () => {
-    // Hidden tiles reopen at the end. Their off-screen sizes are not reading positions.
+    // What is out of sight has no sizes to go by: it is put right as it comes back.
     if (!host.visible()) return;
     let by = edgeMoved();
     // Who stands at the end stays there, however the tile changes (a neighbour comes or goes, the message box grows, a
@@ -638,7 +650,7 @@ export function transcriptScroll(host: ScrollHost): TranscriptScroll {
   };
   // A final fold can happen between frames, after the last streamed layout.
   // Restore it in the same checkpoint, before the shorter page can be sampled.
-  const measureReading = () => host.running() ? measure() : keepReading();
+  const measureReading = () => { if (host.visible()) host.running() ? measure() : keepReading(); };
   const watch = (el: HTMLDivElement) => {
     scroller = el;
     follow = new Follow(el, {
@@ -650,6 +662,12 @@ export function transcriptScroll(host: ScrollHost): TranscriptScroll {
       onSettle: () => {
         scroller.removeAttribute("data-scrolls");
         if (reserved > scroller.scrollTop) reserve(scroller.scrollTop);
+        // The page's last line in view is its end for them, and no way back is offered there: while more is being written they
+        // are taken through the empty space under it, and follow again. (Not from under a card they are about to press.)
+        if (host.live() && !host.asks() && follow.short <= parseFloat(getComputedStyle(content).paddingBottom)) {
+          dispatch({ type: "return" });
+          return follow.glideTo(endTop(), reducedMotion() ? 0 : 180);
+        }
         pickReading();
       },
       // Under a finger the page never gets too short for where it is: that would move it.
@@ -683,10 +701,23 @@ export function transcriptScroll(host: ScrollHost): TranscriptScroll {
     history.releaseReading?.();
     history.stopWatching?.();
   });
-  // Visited phone pages/mosaics retain their DOM. Reopening one starts at the latest,
-  // just like remounting a chat, but focusing another already-visible tile does not move it.
+  // A tile that was out of sight (behind another one, on another page, in another mosaic) kept its page. Who read further up
+  // goes on where they were. Who stood at the end finds it with all that came meanwhile, as in a chat just opened, and so
+  // does who opened the chat by its name when there is something new.
+  let left: { reads: boolean; called?: object } | undefined = host.visible() ? undefined : { reads: false };
   createEffect(on(createMemo(host.visible), (visible) => {
-    if (!visible) return;
+    const called = host.called(), was = left;
+    if (!visible) {
+      left = { reads: detached(), called };
+      return void history.releaseReading?.();
+    }
+    // (As the pages begin to glide it is back in view before anybody was told that it went.)
+    if (!was) return;
+    left = undefined;
+    if (was.reads && view.mode !== "following" && !(called && called !== was.called && host.news())) {
+      if (view.mode === "reading") watchReading();
+      return settle();
+    }
     room = null;
     edge = undefined;
     reserve(0, 0);

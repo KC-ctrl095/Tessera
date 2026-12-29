@@ -77,7 +77,8 @@ async function openWebViewInNewMosaic(p, split, q) {
     await p.click(`.topbar .tb-new-more`);
     await sleep(300);
     await p.clickText(".menu-item", "Web view");
-    await sleep(500);
+    // (The first one brings its part of the page with it: a slow computer takes longer than a moment.)
+    await p.waitFor(`document.activeElement?.classList.contains('wv-input')`, 15000);
   }
   await p.type(q);
   await p.key("Enter", "Enter");

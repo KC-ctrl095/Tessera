@@ -21,7 +21,7 @@ import { markNotesSeen, unseenNotes } from "../lib/notesSeen";
 import { updateNews } from "../lib/updateState";
 import { lsGet, lsSet, plural, startOfToday } from "../lib/util";
 import { timeOf, when } from "../lib/when";
-import { BP_TILE, hasDraft, hasRoom, onScreen, openBot, openSession, paneShowing, usedWorkspaces, workspace, type OpenOpts } from "../lib/workspace";
+import { BP_TILE, hasDraft, onScreen, openBot, openSession, paneShowing, usedWorkspaces, workspace, type OpenOpts } from "../lib/workspace";
 import { AvatarStack, BotAvatar, botBusy, botState, dmLabel, sessionLabel } from "./bots";
 import { onDemand } from "../lib/onDemand";
 import { PartError } from "./PartError";
@@ -82,9 +82,6 @@ export function revealSidebarTab(t: SidebarTab) {
 const SUB_H = 32, BESIDE = 72, LEAD = 26;
 /** A mark stands in front of its name: a bot's face, a channel's, a private chat's, a branch's. */
 const led = (s: SessionInfo) => s.kind === "channel" || s.private || (s.kind === "chat" && !!s.parent_id) || !!botById(s.bot_id);
-
-/** A chat picked here stands beside the others where there is room for it, else in the place of the one that is looked at. */
-const placement = (): OpenOpts => ({ newPane: true });
 
 /** It goes on there without the person. */
 const works = (id: string | null | undefined) => !!id && isBusy(state.sessions[id]?.info) && !needsYou(id);
@@ -369,14 +366,11 @@ export function Sidebar(props: { variant: "full" | "drawer" }) {
   };
 
   const open = (id: string) => {
-    openSession(id, placement());
+    openSession(id);
     closeDrawer();
   };
-  /** The ⋯ menu's other way to open: into the selected tile, or where a press does that, beside it (on a phone, one tile further). */
-  const otherPlace = (go: (opts: OpenOpts) => unknown): MenuItem =>
-    hasRoom()
-      ? { label: "Open in selected tile", icon: "swap", onSelect: () => (go({}), closeDrawer()) }
-      : { ...(workspace.mode() === "mobile" ? { label: "Open in a new tile", icon: "addTile" } : { label: "Open beside", icon: "splitRight" }), onSelect: () => (go({ beside: true }), closeDrawer()) };
+  /** The ⋯ menu's other way to open: a press gives it a tile of its own. */
+  const otherPlace = (go: (opts: OpenOpts) => unknown): MenuItem => ({ label: "Open in selected tile", icon: "swap", onSelect: () => (go({ here: true }), closeDrawer()) });
 
   const focused = () => {
     const f = workspace.focused();
@@ -505,7 +499,7 @@ export function Sidebar(props: { variant: "full" | "drawer" }) {
       <PartError error={extras.error()} retry={extras.retry} />
     </Show>}>{(m) => {
       const { BotsView, ChannelsView, JobsView, NoNotes, NotesList, SearchView } = m();
-      const common = { closeDrawer, placement, variant: props.variant, focusedSession, otherPlace, jobFailed };
+      const common = { closeDrawer, variant: props.variant, focusedSession, otherPlace, jobFailed };
       if (p.kind === "bots") return <BotsView {...common} head />;
       if (p.kind === "channels") return <ChannelsView {...common} channels={channels()} SessionRow={SessionRow} />;
       if (p.kind === "jobs") return <JobsView {...common} head />;
@@ -674,7 +668,7 @@ export function Rail() {
             aria-label={`Chat with ${b.name}`}
             data-tip={b.name}
             onPointerDown={(e) => dragItem(e, { kind: "bot", id: b.id }, b.name)}
-            onClick={() => openBot(b.id, placement())}
+            onClick={() => openBot(b.id)}
           >
             <BotAvatar bot={b} size={24} />
             <Show when={botState(b.id)}>{(s) => <span class="rail-busy"><StateSign of={s().kind} tab /></span>}</Show>

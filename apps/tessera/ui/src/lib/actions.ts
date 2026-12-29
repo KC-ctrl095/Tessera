@@ -15,7 +15,7 @@ import { toggleMute } from "./notificationInbox";
 import { clampThinking, thinkingOptions } from "./thinking";
 import { RpcError } from "./transport";
 import { browseDir, confirmDialog, toast, toastError } from "./ui";
-import { closePane, focusComposer, hasRoom, isPrivatePane, newChat, type NewChatDraft, openBeside, openPane, paneReplacement, paneShowing, place, setPaneContent, signInGeneration, updateChatDraft, workspace, workspaceServer } from "./workspace";
+import { closePane, focusComposer, isPrivatePane, newChat, type NewChatDraft, openBeside, paneReplacement, paneShowing, place, setPaneContent, signInGeneration, updateChatDraft, workspace, workspaceServer } from "./workspace";
 
 export interface PaneSettings {
   model: ModelRef | null;
@@ -174,7 +174,7 @@ export function newPrivateChat(opts: { pane?: string } = {}) {
     setPaneContent(opts.pane, content);
     return opts.pane;
   }
-  return hasRoom() ? openPane(content) : place(content, { newPane: true });
+  return place(content);
 }
 
 /**

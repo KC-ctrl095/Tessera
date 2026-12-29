@@ -232,6 +232,12 @@ run(async () => {
       const inside = await inView(p), [a, b] = daysNamed(column.when), want = [];
       for (let d = new Date(a); d <= b && d <= new Date(); d.setDate(d.getDate() + 1)) want.push(keyOf(d));
       const got = inside.map((c) => daysNamed(c.when)[0]).map((d) => d && keyOf(d));
+      // (On a Monday the running week is that one day: it opens to its hours, and there is nothing further in.)
+      if (want.length === 1) {
+        if (got.length !== 24 || got.some((k) => k !== want[0])) bad.push([column.when, "hours inside", got.length, got[0]]);
+        await press(p, ".usage-back");
+        continue;
+      }
       if (got.join() !== want.join()) bad.push([column.when, "days inside", got.length, want.length, got[0], want[0]]);
       if (inside.some((c) => c.w < 5)) bad.push([column.when, "thin", Math.min(...inside.map((c) => c.w))]);
       const day = inside[Math.floor(inside.length / 2)];

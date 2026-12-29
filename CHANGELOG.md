@@ -5,10 +5,105 @@ on top. The downloads are on the [releases page](../../releases).
 
 To see your version, open **Settings → Updates**, or type `tessera --version`.
 
+- [0.3.2](#032), December 29, 2026
 - [0.3.1](#031), December 27, 2026
 - [0.3.0](#030), December 25, 2026
 - [0.2.0](#020), December 6, 2026
 - [0.1.0](#010), October 26, 2026
+
+## 0.3.2
+
+December 29, 2026
+
+A small version. It repairs what went wrong and changes nothing else. Some of the
+repairs are about security, so please take it.
+
+**A press on a chat never takes another one away.** A chat you press in the list
+opens beside those that are open. Where they would get too small to read, it comes
+up alone, and the others are one press away in the bar at the top. Close it, and
+the one before it is back. On a phone it gets a page of its own. In 0.3.0 and
+0.3.1 it took the place of the chat you were in, on every tablet and phone and on
+most laptops. The same goes for notes, bots, tasks and what the search finds. To
+put a chat in the place of the one you are in, choose **Open in selected tile** in
+its menu, or press Ctrl+Enter in the search.
+
+**Back closes what was opened last.** With a page an agent showed it could close
+the chat beside it. After you dropped a chat on another tile it could close the
+neighbour, and a phone brought back every chat you had closed, one by one. After
+you changed Android's font or display size with Tessera open, one press on Back
+left the app. From a chat you wrote in, Back leads to the one you came from and
+closes nothing, and it no longer calls up the keyboard.
+
+**Writing on a tablet.** While its keyboard is open, the chat you write in has all
+the height that is left. Before, several chats shared it and none of them could be
+read. When the keyboard goes, everything stands as before.
+
+**A chat stays where you were reading** while another one is in front of it, on
+another page or in another mosaic. It used to jump to its end. A page an agent
+showed keeps what you entered in it meanwhile, and what nobody sees costs nothing.
+
+**What you send stays in view.** On an unfolded phone with its keyboard open, or
+in a small tile, the chat could be empty after you sent a message, until its
+answer began. Now your message stays, or its last lines do, and the answer begins
+under it.
+
+**An answer is followed again from its last line on.** When you scrolled back down
+until the last line came into view, the chat looked as if it was at its end. But
+it stood still while the answer went on below, on a phone nearly every time. Now
+it goes along again. A short way up still stops it at once.
+
+**A press on a card counts**, also when a new line in the chat moves the card away
+at that very moment.
+
+**A picture in the message box opens by a click**, right up to its X. A click just
+beside the X used to remove it. A picture on a message that still waits opens too,
+and after a look you go on writing where you were.
+
+**Search finds what is there, the first time too.** On a slow disk, right after a
+start, the first search for a very common word could say "No results" although
+there were many. Now it says that only when it is true. When the connection breaks
+off while you search, the search is done once more by itself. One damaged message
+no longer spoils the search for all the others.
+
+**With several devices**, a page that an agent has just put up stays in the mosaic
+where you opened it.
+
+**Usage** shows the whole year under its last week.
+
+**In a terminal**, Tessera still shows its models when it is connected to a newer
+server that knows a kind of service it doesn't know yet.
+
+### Security
+
+**A tap in an agent's page can't allow a command.** On a phone or tablet, a page
+that an agent shows in the chat could scroll the chat just while your finger was
+on it. **Allow once** on a card below could then come under your finger and take
+the tap, if you had scrolled from that card to the page with your finger on the
+card. 0.3.0 and 0.3.1 did that. Now a card takes only a press that begins on that
+very button.
+
+**What a project's Claude skills start is shown.** Before a project's own Claude
+Code setup is used, Tessera shows the commands it starts by itself and asks you. A
+skill or a command could keep its own out of that question: by the way the head of
+its file was written, by lying more than eight folders deep, or by being one of
+more than 2,000. These ways are closed, and where there are too many to look at,
+Tessera says so.
+
+**Deleting by way of a linked folder asks.** In a project with a link to a folder
+elsewhere, `cd data && rm -rf ../old` deletes the folder beside the one the link
+leads to, outside the project. Tessera took it for a folder in the project that
+isn't there, and didn't ask. Now it asks and names the real place.
+
+**Paths are judged by where they lead.** On **Default**, an agent asks before it
+changes a file outside the chat's folder. If it wrote the path with `..`, or went
+through a link that leads out of the folder, you weren't asked and the change was
+refused, so there was no way to allow it. On a Mac, a new file could get through
+with `..`. Now you are asked, and your yes counts.
+
+**A project's own Claude setup can't end the server.** A hook with a special blank
+in its command, right before the name of a data file, made the server stop when a
+chat began in that folder, and folders that link back to themselves kept a chat
+from starting. 0.3.0 and 0.3.1 did both.
 
 ## 0.3.1
 

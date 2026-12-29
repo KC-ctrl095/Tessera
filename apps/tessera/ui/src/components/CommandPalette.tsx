@@ -41,7 +41,7 @@ import {
 } from "../lib/workspace";
 import { when } from "../lib/when";
 import { BotAvatar, sessionLabel } from "./bots";
-import { FoundText, SOME, Still, around, best, createFinder, fileLines, hitTitle, hitWhen, type Place } from "./Found";
+import { FoundText, SOME, Still, UNREAD, around, best, createFinder, fileLines, hitTitle, hitWhen, type Place } from "./Found";
 import { Icon, Spinner, type IconName } from "./icons";
 import { Modal } from "./primitives";
 import { Snippet } from "./Snippet";
@@ -59,7 +59,7 @@ interface Cmd {
   /** The line that has the words: then two lines, the name above it. */
   text?: string;
   run: () => void;
-  /** Ctrl/Cmd+Enter: open in a new tile. */
+  /** Ctrl/Cmd+Enter: open in the selected tile. */
   runAlt?: () => void;
 }
 
@@ -235,8 +235,8 @@ export function CommandPalette() {
     icon: i.kind === "channel" ? (i.bot_id ? "lock" : "hash") : "chat",
     bot: i.kind === "chat" ? state.bots.find((b) => b.id === i.bot_id) : undefined,
     sub: [i.archived && "Archived", when(i.updated_at)].filter(Boolean).join(" · "),
-    run: () => openSession(i.id, { undo: true }),
-    runAlt: () => openSession(i.id, { beside: true }),
+    run: () => openSession(i.id),
+    runAlt: () => openSession(i.id, { here: true }),
   });
   const botCmd = (b: Bot): Cmd => ({
     id: "b:" + b.id,
@@ -245,7 +245,7 @@ export function CommandPalette() {
     bot: b,
     sub: `@${b.handle} · ${b.role}`,
     run: () => openBot(b.id),
-    runAlt: () => openBot(b.id, { beside: true }),
+    runAlt: () => openBot(b.id, { here: true }),
   });
   const placeCmd = (icon: IconName) => (p: Place, i: number): Cmd => ({ id: `${icon}:${i}:${p.text}`, label: around(p.text, needle()), icon, sub: p.home, run: p.open });
   const goTo = (sessionId: string, seq?: number, find?: string) => {
@@ -253,7 +253,7 @@ export function CommandPalette() {
       const pane = openSession(sessionId, opts);
       if (pane && seq) setJumpTarget({ paneId: pane, sessionId, seq, find });
     };
-    return { run: () => go({ undo: true }), runAlt: () => go({ beside: true }) };
+    return { run: () => go({}), runAlt: () => go({ here: true }) };
   };
   const hitCmd = (h: SearchHit): Cmd => ({ id: `h:${h.session_id}`, label: hitTitle(h), icon: "search", sub: hitWhen(h), text: h.snippet, ...goTo(h.session_id, h.seq, h.output ? q().trim() : undefined) });
   const fileCmd = (h: FileHit): Cmd => {
@@ -285,7 +285,7 @@ export function CommandPalette() {
       group("Chats", [...found.chats(), ...found.channels()].map(chatCmd)),
       group("Notes", found.notes().map((n) => ({
         id: "n:" + n.id, label: n.title || "Untitled note", icon: "note", sub: when(n.updated_at), text: found.noteText(n.id),
-        run: () => openNote(n.id, { newPane: true }), runAlt: () => openNote(n.id, { beside: true }),
+        run: () => openNote(n.id, { newPane: true }), runAlt: () => openNote(n.id, { here: true }),
       }))),
       group("Remembered", found.remembered().map(placeCmd("bookmark"))),
     ].filter((g) => g.items.length).sort((a, b) => b.rank - a.rank);
@@ -349,7 +349,7 @@ export function CommandPalette() {
         </Show>
       </div>
       <div class="palette-list" ref={list} role="listbox">
-        <Show when={flat().length} fallback={<div class="empty-state small"><p class="muted">No results</p></div>}>
+        <Show when={flat().length} fallback={<div class="empty-state small"><p class="muted">{found.searching() ? "Searching…" : found.failed() ? UNREAD : "No results"}</p></div>}>
           <For each={items()}>
             {(g) => (
               <div class="palette-group">
@@ -391,6 +391,7 @@ export function CommandPalette() {
               </div>
             )}
           </For>
+          <Show when={found.failed()}><div class="menu-heading">{UNREAD}</div></Show>
         </Show>
       </div>
       <div class="palette-foot" hidden={touch}>
@@ -402,7 +403,7 @@ export function CommandPalette() {
           <kbd>↵</kbd> open
         </span>
         <span>
-          <kbd>{MOD} ↵</kbd> in a new tile
+          <kbd>{MOD} ↵</kbd> in the selected tile
         </span>
         <span>
           <kbd>&gt;</kbd> commands

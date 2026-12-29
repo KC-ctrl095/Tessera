@@ -1,6 +1,6 @@
 // A tile closed by mistake comes back (Ctrl+Shift+T, Alt+Shift+W, "Reopen closed tile" in the palette): in the same
 // place, as big as it was, with what was being written in it, several one after the other. So does the chat whose tile
-// another one took with Enter in the palette. What is gone for good (a deleted chat) is passed over.
+// another one took with Ctrl+Enter in the palette. What is gone for good (a deleted chat) is passed over.
 import { check, device, finish, mock, run, signIn, sleep, wsClient } from "./cdp.mjs";
 
 const ws = (p, js) => p.eval(`__mod('lib/workspace.ts').then(m => { ${js} })`);
@@ -123,9 +123,9 @@ run(async () => {
   await p.type("not yet sent");
   const tile = await ws(p, `return m.workspace.focused()`);
   await inPalette(p, "Long transcript");
-  await p.key("Enter", "Enter", 0, 13);
+  await p.key("Enter", "Enter", CTRL, 13);
   await sleep(600);
-  check((await ws(p, `return m.workspace.panes['${tile}'].content.sessionId`)) === "ses_e0b6d4a29c1f", "(Enter in the palette puts another chat into the tile)");
+  check((await ws(p, `return m.workspace.panes['${tile}'].content.sessionId`)) === "ses_e0b6d4a29c1f", "(Ctrl+Enter in the palette puts another chat into the tile)");
   await reopen(p);
   check((await ws(p, `return m.workspace.panes['${tile}'].content.sessionId`)) === CHATS[1] && (await inBox(p)) === "not yet sent", "the one before it is back in its tile, with its words", await inBox(p));
 

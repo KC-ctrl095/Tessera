@@ -404,7 +404,7 @@ async fn a_short_clip_stuck_on_a_phrase_is_heard_again_with_the_whole_window() {
     let runs = ran();
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert!(
-        runs[0].contains("-ac 640") && !runs[1].contains("-ac"),
+        runs[0].contains(" -ac 640") && !runs[1].contains(" -ac "),
         "{runs:?}"
     );
     assert_eq!(std::fs::read_dir(v.dir.join("tmp")).unwrap().count(), 0);
@@ -590,7 +590,7 @@ async fn the_server_engines_run_without_the_servers_environment_and_leave_nothin
         .unwrap();
     assert!(!text.contains("BLANK_AUDIO"), "{text}");
     assert!(
-        text.contains("-l nl ") && text.contains("-ac 640") && text.contains("-nf"),
+        text.contains("-l nl ") && text.contains(" -ac 640") && text.contains("-nf"),
         "{text}"
     );
     assert!(

@@ -4,10 +4,11 @@
 // its measured layout or dismiss its own focused full view. The app posts
 // nothing into a frame (but in a web browser its own HTML: lib/webVisual.ts).
 import { onCleanup, onMount } from "solid-js";
-import { lsGet, lsSet } from "./util";
+import { lsGet, lsSet, touchUi } from "./util";
 import { readDrawing, type Drawing } from "./visualFit";
 export { MAX_HEIGHT, MIN_HEIGHT, SCREEN_SHARE, capFor, closedHeight, knownHeight, rememberHeight } from "./frameMemory";
-import { MAX_HEIGHT, MIN_HEIGHT, capFor } from "./frameMemory";
+import { MAX_HEIGHT, MIN_HEIGHT, capFor, keyboard } from "./frameMemory";
+import { dropFocus } from "./workspace";
 
 /** Before a visual says how tall it is (and for pages that never do). */
 export const DEFAULT_HEIGHT = 280;
@@ -147,6 +148,8 @@ let lastFocus: HTMLElement | null = null, here = 0;
 let guarding = false;
 /** The last the user did in the app was a press, not a key: then the keyboard doesn't go into a page by itself (Tab, a screen reader). */
 let clicked = false;
+/** The last key came from real keys: with those no keyboard comes up on the screen. (One on the screen names none: `code`.) */
+let realKeys = false;
 
 const editable = (el: HTMLElement | null) => !!el && (el.isContentEditable || el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !/^(button|checkbox|radio|range|color|file|submit|reset|image)$/.test(el.type)));
 
@@ -187,7 +190,9 @@ export function guardKeyboard(el: HTMLIFrameElement): () => void {
         if (!lastFocus?.isConnected) return;
         const was = here;
         window.focus();
-        lastFocus.focus({ preventScroll: true });
+        // (On a touch screen the box calls the keyboard up. Put away, it stays away: nobody writes there now.)
+        if (box && touchUi() && !keyboard.takes && !realKeys) dropFocus();
+        else lastFocus.focus({ preventScroll: true });
         here = was;
       };
       // Only the page knows whether the user pressed in it to type there, and it runs beside the app: the keyboard is
@@ -213,7 +218,7 @@ export function guardKeyboard(el: HTMLIFrameElement): () => void {
       here = performance.now();
     };
     document.addEventListener("pointerdown", () => { clicked = true; }, true);
-    document.addEventListener("keydown", () => { clicked = false; back(); }, true);
+    document.addEventListener("keydown", (e) => { clicked = false; realKeys = !!e.code; back(); }, true);
     document.addEventListener("focusin", (e) => {
       if (isGuarded(e.target)) return takeBack(e.target);
       lastFocus = e.target instanceof HTMLElement ? e.target : null;
@@ -361,13 +366,17 @@ export function visualQuery(box: HTMLElement, theme: "light" | "dark"): Record<s
 
 /** One for all who watch from as far, by the scrolling chat. */
 const observers = new WeakMap<Node, Record<string, IntersectionObserver>>();
-const watchers = new WeakMap<Element, (near: boolean) => void>();
+const watchers = new WeakMap<Element, { near: (is: boolean) => void; out?: () => void }>();
 
 /** How far outside the visible part of the chat a visual is already drawn. */
 const NEAR = "900px 0px";
 
-/** Call `cb` with whether `el` is near the visible part of its scrolling chat; returns the unwatch. */
-export function watchNear(el: HTMLElement, cb: (near: boolean) => void, margin = NEAR): () => void {
+/**
+ * Call `cb` with whether `el` is near the visible part of its scrolling chat; returns the unwatch. `out`: its whole tile went
+ * out of sight, that is no scrolling past. (Without it: behind another tile or on a page further on, what is there stays, for
+ * nothing may be missing when it comes back. In a mosaic that is put away nothing is near.)
+ */
+export function watchNear(el: HTMLElement, cb: (near: boolean) => void, margin = NEAR, out?: () => void): () => void {
   if (typeof IntersectionObserver === "undefined") {
     cb(true);
     return () => {};
@@ -375,9 +384,14 @@ export function watchNear(el: HTMLElement, cb: (near: boolean) => void, margin =
   const root = el.closest(".transcript"), of = observers.get(root ?? document) ?? {};
   observers.set(root ?? document, of);
   const io = of[margin] ??= new IntersectionObserver((entries) => {
-    for (const en of entries) watchers.get(en.target)?.(en.isIntersecting);
+    for (const { target, isIntersecting, boundingClientRect: box } of entries) {
+      const it = watchers.get(target), hidden = !box.width && target.checkVisibility?.() === false;
+      if (hidden && it?.out) it.out();
+      // (One that isn't drawn still has its place, one that is put away has none.)
+      else if (!hidden || !target.getClientRects().length) it?.near(isIntersecting);
+    }
   }, { root, rootMargin: margin });
-  watchers.set(el, cb);
+  watchers.set(el, { near: cb, out });
   io.observe(el);
   return () => {
     io.unobserve(el);

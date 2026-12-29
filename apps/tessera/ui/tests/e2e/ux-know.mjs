@@ -114,6 +114,8 @@ run(async () => {
       await p.waitFor(el('.skill-steps'));
       await shot('skill-details', '.skill[data-skill="rust-release"]');
       await call(p, 'lib/ui.ts', 'm.setSettingsTab(null)');
+      // Its chat first, which stays beside it. (A new chat nobody has used gives its place to the note.)
+      await call(p, 'lib/workspace.ts', `m.openSession(${q(sid)})`);
       await call(p, 'lib/notes.ts', `m.openNote(${q(n.id)})`);
       await p.waitFor(`${el('.pane.focused .note-title')}?.value === 'Field notes'`, 20000);
       await still(p, noteMenu);
@@ -187,9 +189,10 @@ run(async () => {
       check(archiveChat.archived && (await rpc('get_note',{id:n.id})).id === n.id, `${tag}: archiving its chat does not remove the note`);
       await rpc('update_session', { session_id:sid, archived:false });
       await call(p, 'lib/ui.ts', 'm.setDrawerOpen(false)');
-      await call(p, 'lib/workspace.ts', `m.openSession(${q(sid)}, {pane:m.workspace.focused()})`);
+      await call(p, 'lib/workspace.ts', `m.openSession(${q(sid)})`);
       const more = `.shared-file[data-file="${f.id}"] .shared-file-more`;
       await p.waitFor(el(more), 15000);
+      await still(p, more);
       await p.click(more);
       await p.waitFor(el('.menu .menu-item'));
       await menuShot('file-card-menu', more);

@@ -23,8 +23,8 @@ async function paste(p) {
   await sleep(500);
 }
 const putText = (p, t) => p.eval(`navigator.clipboard.writeText(${JSON.stringify(t)}).then(() => true)`);
-const putImage = (p) =>
-  p.eval(`(async () => { const c = document.createElement('canvas'); c.width = 120; c.height = 80; const x = c.getContext('2d'); x.fillStyle = '#c33'; x.fillRect(0, 0, 120, 80); x.fillStyle = '#fff'; x.fillRect(20, 20, 80, 40); const b = await new Promise((r) => c.toBlob(r, 'image/png')); await navigator.clipboard.write([new ClipboardItem({ 'image/png': b })]); return b.size; })()`);
+const putImage = (p, w = 120, h = 80, colour = "#c33") =>
+  p.eval(`(async () => { const c = document.createElement('canvas'); c.width = ${w}; c.height = ${h}; const x = c.getContext('2d'); x.fillStyle = '${colour}'; x.fillRect(0, 0, ${w}, ${h}); x.fillStyle = '#fff'; x.fillRect(20, 20, ${w - 40}, ${h - 40}); const b = await new Promise((r) => c.toBlob(r, 'image/png')); await navigator.clipboard.write([new ClipboardItem({ 'image/png': b })]); return b.size; })()`);
 /** A paste whose image is listed only under `items` (no `files`), as some engines hand it over. */
 const pasteItemsOnly = (p) =>
   p.eval(`(async () => {
@@ -155,6 +155,56 @@ run(async () => {
     await sleep(400);
     u = await ui(p);
     check(prevented && u.images === 1, `${label}: an image listed only under items is attached too`, u);
+    await clearComposer(p);
+
+    // What was pasted can be looked at before it is sent: a press on it shows it large, among the others.
+    await putText(p, "Which one fits?");
+    await paste(p);
+    await putImage(p);
+    await paste(p);
+    await putImage(p, 300, 700, "#36c");
+    await paste(p);
+    const press = (x, y) => (mobile ? p.tap(x, y) : p.mouse(x, y));
+    const at = (sel, i = 0) => p.eval(`(() => { const r = document.querySelectorAll('.pane.focused .composer ${sel}')[${i}].getBoundingClientRect(); return { x: r.x, y: r.y, cx: r.x + r.width / 2, cy: r.y + r.height / 2 }; })()`);
+    const large = () => p.eval(`(() => { const l = document.querySelector('.lightbox-view'), i = l?.querySelector('.lb-img'); return l && [+l.dataset.index, i?.naturalWidth, i?.naturalHeight].join(); })()`);
+    const shows = (what) => p.waitFor(`(() => { const l = document.querySelector('.lightbox-view'), i = l?.querySelector('.lb-img'); return !!l && [+l.dataset.index, i?.naturalWidth, i?.naturalHeight].join() === '${what}'; })()`, 4000).then(() => true, () => false);
+    const close = async () => {
+      if (mobile) await p.click(".lightbox-view [aria-label^='Close']");
+      else await p.key("Escape", "Escape", 0, 27);
+      await p.waitFor(`!document.querySelector('.lightbox-view')`, 4000);
+      await sleep(250);
+    };
+    let b = await at(".attachment", 1);
+    await press(b.cx, b.cy);
+    check(await shows("1,300,700"), `${label}: a press on a pasted picture shows it large, as it was pasted`, await large());
+    await sleep(300);
+    await p.shot(`${SHOTS}/paste-view-${label}.png`);
+    if (!mobile) {
+      await p.key("ArrowLeft", "ArrowLeft", 0, 37);
+      check(await shows("0,120,80"), `${label}: …and the arrow the one before it`, await large());
+    }
+    await close();
+    u = await ui(p);
+    check(u.images === 2 && u.value === "Which one fits?", `${label}: closed, the message is as it was`, u);
+    if (!mobile) {
+      // (The first is a space: on a button it would be a press.)
+      await p.key(" ", "Space", 0, 32);
+      await p.key("x", "KeyX", 0, 88);
+      check((await ui(p)).value === "Which one fits? x" && !(await large()), `${label}: …and one writes on`, { value: (await ui(p)).value, large: await large(), at: await p.eval("document.activeElement.outerHTML.slice(0, 120)") });
+      // Close beside the X it is still the picture.
+      b = await at(".attachment", 1);
+      for (const [where, x, y] of [["left of", 40, 15], ["below", 57, 34]]) {
+        await press(b.x + x, b.y + y);
+        const open = await shows("1,300,700");
+        check(open && (await ui(p)).images === 2, `${label}: a click just ${where} the X shows the picture and takes none away`, { open, ...(await ui(p)) });
+        if (open) await close();
+      }
+    }
+    b = await at(".attachment", 1);
+    await press(b.x + 57, b.y + 15);
+    await sleep(300);
+    u = await ui(p);
+    check(!(await large()) && u.images === 1, `${label}: the X takes away its own picture and shows none`, u);
     await clearComposer(p);
 
     // A little text stays text.

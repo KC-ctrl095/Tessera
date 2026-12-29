@@ -158,7 +158,8 @@ run(async () => {
     check(await p.eval(`document.querySelector('.pane.focused .tool.recall .tool-head').getAttribute('aria-expanded') === 'true' && document.querySelector('.recall-hit-snippet').textContent === 'Synthetic same-chat source.'`), `${label}: expansion keeps the existing source formatting and snippets`);
     await p.clickText('.pane.focused .recall-hit', 'Synthetic recall source');
     await p.waitFor(`document.querySelector('.pane.focused [data-seq="1"].flash')?.textContent.includes('Synthetic other-chat source.')`);
-    check(JSON.stringify(await panes(p)) === JSON.stringify(before), `${label}: an other-chat hit takes the place of its chat, where three have no room beside each other, and jumps to the source`);
+    const beside = await panes(p);
+    check(beside.length === before.length + 1 && before.every((x) => JSON.stringify(beside).includes(JSON.stringify(x))), `${label}: an other-chat hit opens in a tile of its own, those that stood there stay, and it jumps to the source`, { before, beside });
     await open(p, f.id);
     await p.waitFor(`document.querySelector('.pane.focused .tool.recall')`);
 

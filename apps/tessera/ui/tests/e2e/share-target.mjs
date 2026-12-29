@@ -224,8 +224,9 @@ async function flows(label, w, h, theme) {
   await p.press('.share-view .srow-title', 'New chat');
   await p.waitFor(settled);
   t = await p.eval(tile);
-  // (The new chat begun before still waits here with its words. Two tiles would be too narrow at any of these sizes.)
-  check(t.files.length === 1 && t.files[0].name === 'Pasted text.txt' && t.files[0].pasted === LONG && t.text === `${LINK}\n`, `${at}: long text becomes a "Pasted text" file`, t);
+  check(t.files.length === 1 && t.files[0].name === 'Pasted text.txt' && t.files[0].pasted === LONG, `${at}: long text becomes a "Pasted text" file`, t);
+  const beside = await p.eval(`__mod('lib/workspace.ts').then((m) => m.workspace.order().filter((id) => id !== m.workspace.focused()).map((id) => m.getDraft(id)))`);
+  check(t.chat === null && t.text === '' && beside.includes(`${LINK}\n`), `${at}: a new chat of its own has it, the one begun before keeps its words`, [t.text, beside]);
 
   // Search: by title, and by the bot the chat is with.
   const dropsBefore = await p.eval(`__phone.dropped.length`);

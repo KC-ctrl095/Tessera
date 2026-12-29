@@ -2216,6 +2216,7 @@ fn risk_of_place(path: &Path, covered: bool, other_upload: bool) -> Risk {
     }
     Risk::None
 }
+
 /// Canonical form of a path that may not exist yet (resolves the longest
 /// existing prefix, so symlinked parents can't dodge the checks).
 pub fn canonical(path: &Path) -> PathBuf {
@@ -2226,6 +2227,9 @@ pub fn canonical(path: &Path) -> PathBuf {
     }
     if let Ok(c) = crate::platform::canonicalize(path) {
         return c;
+    }
+    if goes_back(path) {
+        return canonical_by_parts(path);
     }
     let mut rest = Vec::new();
     let mut cur = path.to_path_buf();
@@ -2244,6 +2248,45 @@ pub fn canonical(path: &Path) -> PathBuf {
     }
     path.to_path_buf()
 }
+
+/// Whether there is a `..` in it.
+fn goes_back(path: &Path) -> bool {
+    (path.components()).any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+/// [`canonical`] for a path with a `..`: what is there is resolved, and a `..`
+/// after a part that is missing takes that part back, as it does for programs
+/// that go by its letters (`nothing/../file`).
+fn canonical_by_parts(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            part => {
+                out.push(part);
+                if let Ok(there) = crate::platform::canonicalize(&out) {
+                    out = there;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a path leads to two places: over a link and back with `..` the disk
+/// goes another way than a program that takes the `..` out by its letters
+/// first, as Claude Code and Google Antigravity do. No answer about the one
+/// place is one about the other.
+pub(crate) fn two_places(path: &Path) -> bool {
+    goes_back(path) && canonical(path) != canonical(&parts::tidy(path))
+}
+
+/// Said of such a path.
+pub(crate) const TWO_PLACES: &str =
+    "Refused: with its `..` this path leads to two different places. Give it without `..`.";
 
 /// Store oversized output as an artifact and return a head/tail view.
 pub fn fit_output(text: &str, ctx: &ToolCtx, label: &str) -> (String, Option<String>) {

@@ -10,7 +10,7 @@ import { botById, state } from "../lib/store";
 import { setInboxOpen } from "../lib/inboxState";
 import { toastError } from "../lib/ui";
 import { startOfToday } from "../lib/util";
-import { focusComposer, newChat, openSession, workspace } from "../lib/workspace";
+import { focusComposer, newChat, openSession } from "../lib/workspace";
 import { BotAvatar, sessionLabel } from "./bots";
 import { FileIcon } from "./files/FileIcon";
 import { Icon } from "./icons";
@@ -41,9 +41,7 @@ export function showShare(shared: Shared) {
   function pick(chat: string | null) {
     hide();
     showTiles();
-    // As from the sidebar.
-    const opts = { newPane: workspace.mode() !== "mobile" };
-    const pane = chat ? openSession(chat, opts) : newChat(opts);
+    const pane = chat ? openSession(chat) : newChat();
     if (!pane) return share.drop();
     share.addTo(pane).catch((e) => toastError(e, "Could not attach file"));
     if (!anyModalOpen()) focusComposer(pane);

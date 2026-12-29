@@ -10,6 +10,7 @@ import { infoOf, NOTE_MAX, openNote } from "./notes";
 import { reconcile } from "./noteSync";
 import { api, onBootstrapped, onNoteEvent, privateIds, serverGeneration, setState, state } from "./store";
 import { merge3 } from "./textDiff";
+import { unanswered } from "./transport";
 import { toast } from "./ui";
 import { lsSet, uid } from "./util";
 import { quietly, setPaneContent, workspace, workspaceServer } from "./workspace";
@@ -167,11 +168,6 @@ export function noteMade(id: string, made: Note) {
   }));
 }
 
-/** No answer is not a no. */
-export const unanswered = (e: unknown) => {
-  const { code, reason } = (e ?? {}) as { code?: string; reason?: string };
-  return code === "not_sent" || code === "transport" || code === "busy" || reason === "connection";
-};
 /** The person was told of these. */
 const told = new Set<string>();
 let sending = false;

@@ -79,13 +79,13 @@ run(async () => {
     const kept = await p.eval(`__mod('lib/workspace.ts').then(m => {
       const ms = m.exportMosaics();
       ms[0].tiles.push({ id: 'tile_future', terminal_id: 'term_1', note: 'from the future' });
-      ms[0].tiles.push({ id: 'tile_extra', session_id: 'ses_91d0c3e7a8b2', pinned: true });
+      ms[0].tiles.push({ id: 'tile_extra', session_id: 'ses_9e41b7d05c2a', pinned: true });
       m.importMosaics(ms);
       const out = m.exportMosaics()[0].tiles;
       return { future: out.find(t => t.id === 'tile_future'), extra: out.find(t => t.id === 'tile_extra') };
     })`);
     check(kept.future?.terminal_id === "term_1" && kept.future?.note === "from the future", "an unknown tile is kept as it is", kept.future);
-    check(kept.extra?.pinned === true && kept.extra?.session_id === "ses_91d0c3e7a8b2", "unknown fields of a known tile are kept", kept.extra);
+    check(kept.extra?.pinned === true && kept.extra?.session_id === "ses_9e41b7d05c2a", "unknown fields of a known tile are kept", kept.extra);
     await sleep(400);
     await p.shot(`${SHOTS}/smoke-unknown-tile-desktop-dark.png`);
     console.log("desktop errors", p.errors);

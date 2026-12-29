@@ -16,6 +16,7 @@ import { moved } from "../../lib/pins";
 import { api, call, inChat, isBusy, isRoom, loadSession, setState, state, type SessionState } from "../../lib/store";
 import { toastError } from "../../lib/ui";
 import { makesLine, reducedMotion, touchUi } from "../../lib/util";
+import { openViewer } from "../../lib/viewer";
 import { inWords, marksOf, type Mark } from "../../lib/marks";
 import { Icon } from "../icons";
 import { openMenu } from "../primitives";
@@ -34,10 +35,16 @@ interface Card {
   el?: HTMLElement;
 }
 
-function QueueTag(props: { name: string; preview?: string; remove: () => void }) {
-  return <span class="file-chip" title={props.name}>
+function QueueTag(props: { name: string; preview?: string; picture: boolean; remove: () => void }) {
+  const what = () => <>
     <Show when={props.preview}><img src={props.preview} alt={props.name} /></Show>
     <span class="file-chip-name">{props.name}</span>
+  </>;
+  return <span class="file-chip" title={props.name}>
+    <Show when={props.picture && props.preview} fallback={what()}>
+      <button type="button" class="qtag-view" aria-label={`View ${props.name}`} onMouseDown={(e) => touchUi() || e.preventDefault()}
+        onClick={() => openViewer([{ src: props.preview, alt: props.name, name: props.name }])}>{what()}</button>
+    </Show>
     <button type="button" aria-label={`Remove ${props.name}`} onClick={props.remove}><Icon name="x" size={12} /></button>
   </span>;
 }
@@ -429,10 +436,10 @@ function QueueCard(props: {
                 <div class="attachments" role="group" aria-label="Attachments" inert={saving()}>
                   <For each={kept()}>{(i) => {
                     const file = loaded().files[i], image = file.image;
-                    return <QueueTag name={file.name} preview={image?.type === "image" ? imageSrc(image) : undefined}
+                    return <QueueTag name={file.name} preview={image?.type === "image" ? imageSrc(image) : undefined} picture
                       remove={() => setKept(l => l.filter(n => n !== i))} />;
                   }}</For>
-                  <For each={added()}>{(file) => <QueueTag name={file.name} preview={file.preview}
+                  <For each={added()}>{(file) => <QueueTag name={file.name} preview={file.preview} picture={file.kind === "image"}
                     remove={() => setAdded(l => l.filter(f => f !== file))} />}</For>
                 </div>
               </Show>

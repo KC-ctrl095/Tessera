@@ -6,7 +6,7 @@ import { Show } from "solid-js";
 import { openNote } from "../../lib/notes";
 import { plainText, state, type SessionState } from "../../lib/store";
 import { argsObject, notRun } from "../../lib/tools";
-import { paneShowingNote, workspace } from "../../lib/workspace";
+import { inSight, paneShowingNote } from "../../lib/workspace";
 import { Icon, Tessellate } from "../icons";
 
 export interface NoteRef {
@@ -36,18 +36,12 @@ const DONE: Record<string, string> = {
   read: "Note",
 };
 
-/** Whether the note's tile is in the mosaic on screen. */
-function noteOnScreen(id: string): boolean {
-  const p = paneShowingNote(id);
-  return !!p && workspace.paneWorkspace(p) === workspace.active();
-}
-
 export function NoteCallCard(props: { session: SessionState; callId: string; args: unknown; preparing?: boolean }) {
   const result = () => props.session.results[props.callId];
   const ref = () => noteOfCall(result()?.details);
   const title = () => state.notes[ref()?.id ?? ""]?.title ?? (ref()?.title || (argsObject(props.args)?.title as string | undefined) || "Note");
   const failed = () => !!result()?.is_error;
-  const onScreen = () => !!ref() && noteOnScreen(ref()!.id);
+  const onScreen = () => !!ref() && inSight(paneShowingNote(ref()!.id));
   const open = () => {
     const r = ref();
     if (r) openNote(r.id);
@@ -97,7 +91,7 @@ export function NoteCallCard(props: { session: SessionState; callId: string; arg
 export function NoteOpenButton(props: { details: unknown }) {
   const ref = () => noteOfCall(props.details);
   return (
-    <Show when={ref() && !noteOnScreen(ref()!.id)}>
+    <Show when={ref() && !inSight(paneShowingNote(ref()!.id))}>
       <button type="button" class="tool-show" onClick={() => openNote(ref()!.id)}>
         <Icon name="note" size={12} /> Open
       </button>

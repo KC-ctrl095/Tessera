@@ -3144,6 +3144,39 @@ async fn private_chats_keep_no_history_and_only_browse() {
     assert!(report.by_model.is_empty());
 }
 
+/// Claude Code takes a `..` out of a path before it opens anything, so a folder
+/// that isn't there, or a link, on the way changes nothing about where it leads.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_way_out_of_the_folder_is_seen_through() {
+    let s = setup().await;
+    let chat = s.chat(PermissionMode::Default).await;
+    let outside = s.work.parent().unwrap().join("elsewhere");
+    std::fs::create_dir(&outside).unwrap();
+    let mut rx = s.engine.subscribe();
+    let around = s.work.join("nothing/../../elsewhere/a.txt");
+    s.send(&chat.id, &format!("write to {}", around.display()))
+        .await;
+    let req = approval(&mut rx).await;
+    assert!(
+        req.reason.contains("outside") && req.more.contains("elsewhere/a.txt"),
+        "{req:?}"
+    );
+    s.answer(&chat.id, req, ApprovalDecision::Deny).await;
+    s.settle(&chat.id).await;
+
+    // By its letters the last one leaves the folder, on the disk it doesn't.
+    std::fs::create_dir_all(s.work.join("a/b/elsewhere")).unwrap();
+    std::os::unix::fs::symlink(s.work.join("a/b/c"), s.work.join("link")).unwrap();
+    std::fs::create_dir_all(s.work.join("a/b/c")).unwrap();
+    let around = s.work.join("link/../../elsewhere/a.txt");
+    s.send(&chat.id, &format!("write to {}", around.display()))
+        .await;
+    s.settle(&chat.id).await;
+    let t = texts(&s.snapshot(&chat.id).await.entries);
+    assert_eq!(t.last().unwrap(), "Not written.", "{t:?}");
+}
+
 #[tokio::test]
 async fn edits_elsewhere_follow_the_folder_settings() {
     let open = tempfile::tempdir().unwrap();

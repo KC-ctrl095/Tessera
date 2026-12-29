@@ -342,8 +342,8 @@ The terminal lists the same under a call's summary. Of a long change to a file i
 much follows.
 
 A card takes a press only once it has been in sight and has hardly moved for half a second, so a page that asks for
-quick presses can't have one of them land on it. That holds after your own scrolling too. A press that came too
-early does nothing but draw the answers weaker until they take one.
+quick presses can't have one of them land on it. That holds after your own scrolling too. The press has to begin on
+the very answer it is for, and one that came too early does nothing but draw the answers weaker until they take one.
 
 ### Allow once, or in this chat
 
@@ -1000,7 +1000,8 @@ exactly that content, or in YOLO with your message, never while you still write 
 after Claude Code started and before any message goes in, and changes to them while it runs are held back until you
 were asked. Before each turn the files in its `.claude` folder and in a skill's own are compared too, so a changed
 script asks again. Not compared: notes, logs and other data there that the setup doesn't name (Markdown, text, JSON),
-other checkouts in `.claude/worktrees`, folders a link leads to, and programs outside `.claude`. **A yes trusts the
+other checkouts in `.claude/worktrees`, folders a link leads to, and programs outside `.claude`. Of skills and
+commands it looks at 2,000 at most in one `.claude`. Where there are more, it asks and says so. **A yes trusts the
 project's code as running it yourself would.** A worktree shares its main checkout's answer only if git made it.
 
 **Passwords in Claude chats.** When Claude wants to save a login, its request holds only the name and the fields,

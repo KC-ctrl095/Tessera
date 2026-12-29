@@ -7,7 +7,7 @@ import { cardShown } from "../../lib/cardKeys";
 import { ensureBoardContent, isBusy, pendingAsks, state, type SessionState } from "../../lib/store";
 import { argsObject } from "../../lib/tools";
 import { openViewer } from "../../lib/viewer";
-import { openBoard, paneShowingBoard, workspace } from "../../lib/workspace";
+import { inSight, openBoard, paneShowingBoard, workspace } from "../../lib/workspace";
 import { Icon, Tessellate } from "../icons";
 import { AskedLine } from "./AnsweredLine";
 import { onDemand } from "../../lib/onDemand";
@@ -81,11 +81,8 @@ function CallCard(props: CallProps) {
   const kind = (): BoardKind | undefined => board()?.content.type ?? (ref()?.kind as BoardKind | undefined);
   const title = () => board()?.title ?? ref()?.title ?? (argsObject(props.args)?.title as string | undefined) ?? "Whiteboard";
   const pending = () => !result();
-  const shown = () => (board() ? !!paneShowingBoard(board()!.id) : false);
-  const onScreen = () => {
-    const id = board() ? paneShowingBoard(board()!.id) : null;
-    return !!id && workspace.paneWorkspace(id) === workspace.active();
-  };
+  const tile = () => (board() ? paneShowingBoard(board()!.id) : null);
+  const onScreen = () => inSight(tile());
   const thumb = () => {
     const c = board()?.content;
     return c?.type === "image" && !board()?.content_ref ? `data:${c.mime};base64,${c.data}` : null;
@@ -123,9 +120,9 @@ function CallCard(props: CallProps) {
                 Needs you
               </span>
             </Show>
-            <Show when={!board()?.ask && shown()}>
+            <Show when={!board()?.ask && tile()}>
               <span class="dot-sep">·</span>
-              <span>{onScreen() ? "On screen" : "In another mosaic"}</span>
+              <span>{onScreen() ? "On screen" : workspace.paneWorkspace(tile()!) === workspace.active() ? "Already open" : "In another mosaic"}</span>
             </Show>
             <Show when={ref() && !board() && !pending()}>
               <span class="dot-sep">·</span>

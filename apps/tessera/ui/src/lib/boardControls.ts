@@ -216,7 +216,7 @@ export async function askAboutBoard(b: Whiteboard, boardPane?: string | null) {
   // A web view already has one (its last frame); anything else asks the device.
   const shot = boardPane ? (webViewShot(boardPane) ?? (await captureTile(boardPane))) : null;
   const chat = boardChat(b);
-  const pane = paneShowing(chat) ?? openSession(chat, { beside: true });
+  const pane = paneShowing(chat) ?? openSession(chat);
   if (!pane) return;
   await mention(pane, b.title || "Whiteboard", `whiteboard ${b.id}`);
   if (shot) {

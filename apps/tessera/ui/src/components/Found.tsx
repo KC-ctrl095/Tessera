@@ -14,6 +14,7 @@ import { remembered, rememberedNow } from "../lib/remembered";
 import { nameRank, searchNotes } from "../lib/search";
 import { spelled } from "../lib/spelled";
 import { api, call, chatInfo, refreshArchived, state } from "../lib/store";
+import { unanswered } from "../lib/transport";
 import { openSettings } from "../lib/ui";
 import { when } from "../lib/when";
 import { sessionLabel } from "./bots";
@@ -44,6 +45,8 @@ export function createFinder(query: () => string) {
   const [written, setWritten] = createSignal(new Map<string, string>());
   const [files, setFiles] = createSignal<FileHit[]>([]);
   const [searching, setSearching] = createSignal(false);
+  /** The server answered that it couldn't look through the messages. */
+  const [failed, setFailed] = createSignal(false);
   const [memory, setMemory] = createSignal<MemoryState | null>(null);
   void api.getMemory().then(setMemory, () => {});
   createEffect(on(rememberedNow, (now) => now && setMemory(now), { defer: true }));
@@ -51,24 +54,36 @@ export function createFinder(query: () => string) {
   void settingPages.load();
   if (!state.archived) void refreshArchived().catch(() => {});
 
+  const online = () => state.conn.state === "connected";
   let timer: ReturnType<typeof setTimeout> | undefined;
-  createEffect(on(q, (needle) => {
+  /** What the lists are the answer to. */
+  let answered = "", closed = false;
+  const show = (needle: string, hits: SearchHit[] = [], notes: [string, string][] = [], files: FileHit[] = [], error?: unknown) => batch(() => {
+    answered = error ? "" : needle;
+    setSaid(hits);
+    setWritten(new Map(notes));
+    setFiles(files);
+    setFailed(!!error);
+    setSearching(false);
+  });
+  const look = async (needle: string) => {
+    let error: unknown;
+    const [hits, notes, files] = await Promise.all([api.search(needle, 40).catch((e) => { error = e ?? true; return []; }), searchNotes(needle),
+      call<FileHit[]>({ method: "search_files", params: { query: needle, limit: 24 } }).catch(() => [])]);
+    if (closed || needle !== q() || needle === answered) return;
+    if (!unanswered(error)) return show(needle, hits, notes.map((n) => [n.id, n.snippet]), files, error);
+    // No answer isn't "nothing found": it is asked for again, as soon as there is a connection.
     clearTimeout(timer);
-    const show = (hits: SearchHit[], notes: [string, string][], files: FileHit[]) => batch(() => {
-      setSaid(hits);
-      setWritten(new Map(notes));
-      setFiles(files);
-      setSearching(false);
-    });
-    if (needle.length < 2) return show([], [], []);
-    setSearching(true);
-    timer = setTimeout(async () => {
-      const [hits, notes, files] = await Promise.all([api.search(needle, 40).catch(() => []), searchNotes(needle),
-        call<FileHit[]>({ method: "search_files", params: { query: needle, limit: 24 } }).catch(() => [])]);
-      if (needle === q()) show(hits, notes.map((n) => [n.id, n.snippet]), files);
-    }, 250);
+    if (online()) timer = setTimeout(look, 2000, needle);
+  };
+  createEffect(on([q, online], ([needle, up]) => {
+    clearTimeout(timer);
+    if (needle.length < 2) return show(needle);
+    if (needle === answered) return void setSearching(false);
+    batch(() => (setSearching(true), setFailed(false)));
+    if (up) timer = setTimeout(look, 250, needle);
   }));
-  onCleanup(() => clearTimeout(timer));
+  onCleanup(() => { closed = true; clearTimeout(timer); });
 
   const named = (name: string) => (q() ? nameRank(name, q()) : 0);
   const newest = (list: SessionInfo[]) => list.filter((s) => !s.private).sort((a, b) => b.updated_at - a.updated_at);
@@ -99,6 +114,7 @@ export function createFinder(query: () => string) {
   });
   return {
     searching,
+    failed,
     ...names,
     messages,
     /** Messages with some of the words, only where nothing at all has them all. */
@@ -119,6 +135,9 @@ export const hitTitle = (h: SearchHit) => {
 /** What stands at the right of a hit: how often, from the archive, when. */
 export const hitWhen = (h: SearchHit) =>
   [(h.count ?? 1) > 1 && `${h.count}×`, h.output && "Output", h.archived && "Archived", h.ts && when(h.ts)].filter(Boolean).join(" · ");
+
+/** Under what was found, where the messages couldn't be looked through. */
+export const UNREAD = "The messages couldn't be searched just now.";
 
 /** The heading over what has only some of the words. */
 export const SOME = "Nothing has all of these words. With some of them:";

@@ -8,7 +8,7 @@ import { nameRank } from "../lib/search";
 import { chatInfo, refreshArchived, state } from "../lib/store";
 import { setArchivedOpen } from "../lib/ui";
 import { touchUi } from "../lib/util";
-import { openSession, workspace } from "../lib/workspace";
+import { openSession } from "../lib/workspace";
 import { when } from "../lib/when";
 import { sessionLabel } from "./bots";
 import { Icon } from "./icons";
@@ -32,7 +32,7 @@ export function ArchivedView() {
     return needle ? rows().filter((id) => fits(chatInfo(id))) : rows();
   });
   const open = (id: string) => {
-    openSession(id, { newPane: workspace.mode() !== "mobile" });
+    openSession(id);
     setArchivedOpen(false);
   };
   return (

@@ -95,7 +95,9 @@ run(async () => {
       check(attached.thumbs.every(r=>r.w===72 && r.h===72 && r.fit==='cover'),`${tag}: wide, tall and square images fill consistent 72px previews`,attached);
       check(attached.thumbs.every(r=>Math.abs(r.y-attached.thumbs[0].y)<1) && attached.strip.scroll>attached.strip.client,`${tag}: multiple attachments stay in one scrollable row`);
       check(attached.strip.bottom<=attached.row.y && !attached.overflow,`${tag}: attachment row cannot overlap text or overflow viewport`);
-      check(attached.removes.every(r=>r.w>=44 && r.h>=44 && parseFloat(r.visual)>=20 && parseFloat(r.visual)<=22),`${tag}: remove targets are 44px with a 20-22px visual`,attached.removes);
+      // (A mouse hits the X itself, a click beside it opens the picture.)
+      const reach=touch?44:32;
+      check(attached.removes.every(r=>r.w>=reach && r.h>=reach && parseFloat(r.visual)>=20 && parseFloat(r.visual)<=22),`${tag}: remove targets are ${reach}px with a 20-22px visual`,attached.removes);
       check(attached.files.every(r=>r.h===72 && r.w<=260 && r.name && r.icon),`${tag}: non-images have tidy bounded name/icon chips`,attached.files);
       const strip=await p.box(`${C} .attachments`);
       const pane=await p.eval(`__mod('lib/workspace.ts').then(m=>m.workspace.focused())`);
@@ -116,11 +118,11 @@ run(async () => {
       await shot(p,tag,'files');
       // Let momentum settle before taking a deterministic removal target.
       await sleep(800); await p.eval(`document.querySelector('${C} .attachments').scrollLeft=0`);
-      await hitTarget(p,`document.querySelector('${C} .attachment-x')`,touch,`${tag} remove landscape`,44);
+      await hitTarget(p,`document.querySelector('${C} .attachment-x')`,touch,`${tag} remove landscape`,reach);
       await p.waitFor(`document.querySelectorAll('${C} .attachment').length===3`);
       check(await p.eval(`!document.querySelector('${C} img[alt="landscape.png"]')`),`${tag}: pointer removes only the chosen image`);
       await p.eval(`document.querySelector('${C} .file-chip .attachment-x').scrollIntoView({block:'nearest',inline:'nearest'})`);
-      await hitTarget(p,`document.querySelector('${C} .file-chip .attachment-x')`,touch,`${tag} remove long file name`,44);
+      await hitTarget(p,`document.querySelector('${C} .file-chip .attachment-x')`,touch,`${tag} remove long file name`,reach);
       await p.waitFor(`document.querySelectorAll('${C} .file-chip').length===1`);
       check(true,`${tag}: file remove works after horizontal scrolling`);
     }

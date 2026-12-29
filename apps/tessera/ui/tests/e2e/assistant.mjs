@@ -77,7 +77,8 @@ run(async () => {
       const fixed=await p.eval(sid);await p.click('[aria-label="End voice conversation"]');
       await p.eval(`localStorage.setItem('tessera.phone-assistant.srv_mock.continue',JSON.stringify({id:${JSON.stringify(fixed)},at:1}));__assist()`);await p.waitFor(listening);
       check(await p.eval(sid)===fixed,`${label}/${theme} always-continue ignores age`);
-      await p.click('[aria-label="End voice conversation"]');
+      // (No person ends two conversations within half a second: the second press would count as the first one's double.)
+      await p.rested();await p.click('[aria-label="End voice conversation"]');
       // Sent by another app (not the system's gesture): the chat opens, the microphone stays off until a tap.
       const before=await p.eval('__starts');await p.eval(`__fromApp=true;__assist()`);await p.waitFor(`[...document.querySelectorAll('.toast')].some(t=>t.textContent.includes('Tap the microphone to talk'))`);await sleep(300);
       check(await p.eval(`__starts===${before}&&!document.querySelector('.voice-status')&&__sent===1`),`${label}/${theme} another app's assist opens the chat without listening`);

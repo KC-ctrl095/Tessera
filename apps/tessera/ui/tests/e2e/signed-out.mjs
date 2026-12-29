@@ -38,6 +38,9 @@ run(async () => {
     await signIn(p, `Lost ${label}`);
     await p.eval(`Promise.all(['lib/outbox.ts', 'lib/noteDrafts.ts', 'lib/onlyHere.ts', 'components/SignedOut.tsx', 'components/notes/NoteTile.tsx', 'components/notes/NoteEditor.tsx'].map((part) => __mod(part).catch(() => {}))).then(() => 1)`);
     await sleep(500);
+    // (Begun: a new chat nobody has written in gives its place to the note.)
+    await p.click('.pane.focused .composer textarea');
+    await p.type('Bring');
     await p.eval(`__mod('lib/notes.ts').then((m) => void m.openNote('${note.id}'))`);
     await p.waitFor(`document.querySelector('.pane.focused .note-ed .cm-content')`, 15000);
     await sleep(500);
@@ -51,7 +54,7 @@ run(async () => {
     await p.waitFor(`document.querySelector('.pane.focused .composer textarea')`, 5000);
     await sleep(600);
     await p.click('.pane.focused .composer textarea');
-    await p.type('Bring the ladder');
+    await p.type(' the ladder');
     await p.shot(`${SHOTS}/signed-out-${label}-before.png`);
     await p.click('.pane.focused .composer [aria-label="Send"]');
     await sleep(400);
