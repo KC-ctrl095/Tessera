@@ -1,0 +1,119 @@
+/* Only the drawing scrolls. Keep the title, detail and note on the prose edge. */
+.answer-diagram { container: diagram / inline-size; }
+.diagram-scroll { overflow-x: auto; touch-action: pan-x pan-y; }
+.diagram-width { height: 0; }
+.diagram-canvas {
+  --space: clamp(8px, 3cqi, 22px);
+  --ground: var(--figure-bg);
+  --line: color-mix(in srgb, var(--muted) 74%, var(--ground));
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  isolation: isolate;
+  min-width: calc(8px + var(--rail, 0px) + var(--widest) * (min(88px, 30cqi) + var(--space)) - var(--space));
+  padding: 6px calc(4px + var(--rail, 0px)) 6px 4px;
+}
+.diagram-rank { display: flex; justify-content: center; gap: var(--space); }
+.diagram-canvas:not(.right) .diagram-rank:not(:last-of-type) { margin-bottom: var(--rank-gap, 26px); }
+.diagram-canvas.right {
+  flex-direction: row;
+  justify-content: center;
+  min-width: 0;
+  padding: 6px 4px calc(6px + var(--rail));
+}
+.diagram-canvas.right .diagram-rank {
+  flex: 1;
+  min-width: 0;
+  max-width: 224px;
+  flex-direction: column;
+  margin-right: var(--rank-gap, 0px);
+}
+.diagram-canvas > svg {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  color: var(--line);
+  pointer-events: none;
+}
+.diagram-canvas path { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.diagram-canvas polygon { fill: currentColor; }
+.diagram-edge {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: max-content;
+  max-width: 9em;
+  padding: 1px 5px;
+  font-size: .84em;
+  line-height: 1.3;
+  text-align: center;
+  color: var(--text-2);
+  background: var(--ground);
+}
+.diagram-edge.branch { max-width: 84px; }
+.diagram-node {
+  --node-pad: clamp(6px, 2cqi, 14px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 9px var(--node-pad);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r);
+  background: var(--raised);
+  color: var(--text);
+  text-align: center;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.diagram-canvas:not(.right) .diagram-node { flex: 1; max-width: 204px; min-width: 0; }
+.diagram-canvas:not(.right) .diagram-node:only-child { max-width: 236px; }
+.diagram-node.round { border-radius: var(--r); }
+.diagram-label { font-size: .95em; font-weight: 560; }
+.diagram-sub { font-size: .85em; color: var(--ink, var(--muted)); }
+.diagram-node.toned { color: var(--ink); }
+.diagram-node[aria-pressed="true"] {
+  border-color: var(--muted);
+  background: var(--active);
+}
+.diagram-node:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.diagram-detail { margin-top: 10px; padding-block: 12px; border-top: var(--hair) solid var(--hairline); }
+.diagram-description { line-height: 1.5; display: grid; }
+.diagram-description > div { grid-area: 1 / 1; min-width: 0; }
+.diagram-reserve { visibility: hidden; }
+.diagram-copy { margin-top: 3px; font-size: .94em; color: var(--text-2); white-space: pre-line; }
+.diagram-controls { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.diagram-count { color: var(--muted); font-size: .85em; min-width: 3em; text-align: center; }
+.diagram-controls button {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 34px;
+  border-radius: var(--r);
+  padding: 4px 9px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--raised);
+  color: var(--text-2);
+  font-weight: 500;
+  font-size: .9em;
+}
+.diagram-prev::before, .diagram-next::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.diagram-prev::before { transform: rotate(135deg); }
+.diagram-controls button:disabled { opacity: .5; }
+@media (hover: hover) {
+  button.diagram-node:hover { border-color: var(--muted); }
+  .diagram-controls button:enabled:hover { background: var(--hover); color: var(--text); }
+}
+@media (pointer: coarse) {
+  .diagram button { min-height: 44px; }
+}
+[data-touch] .diagram button { min-height: 44px; }

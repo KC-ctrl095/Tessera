@@ -1,0 +1,288 @@
+/* ── Letting a device in: the first screen, and the form that adds a server ──
+   Loads with components/Onboarding.tsx. */
+.onboarding {
+  flex: 1;
+  overflow-y: auto;
+  /* The mosaic is wider than a phone on purpose; never let it scroll sideways. */
+  overflow-x: hidden;
+  /* A part that opens may bring a scroll bar: the card stays where it is. */
+  scrollbar-gutter: stable both-edges;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* From the top, not from the middle: what is said later moves nothing. */
+  padding: calc(clamp(20px, var(--app-h, 100dvh) * 0.2 - 72px, 150px) + var(--safe-t)) 16px calc(28px + var(--safe-b));
+  background: var(--grout);
+}
+.onb-stage {
+  position: relative;
+  width: min(440px, 100%);
+  isolation: isolate;
+}
+.onb-mosaic {
+  position: absolute;
+  z-index: -1;
+  bottom: calc(100% - 60px);
+  left: 50%;
+  width: min(760px, 130vw);
+  max-width: none;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.onb-card {
+  padding: 28px 32px 24px;
+  background: var(--stone);
+  border-radius: var(--r);
+  box-shadow: 0 0 0 var(--hair) var(--hairline);
+}
+@media (max-width: 520px) {
+  .onb-card {
+    padding: 22px 18px 18px;
+  }
+}
+/* The keyboard is open: the room goes to the field and its button. */
+@media (max-height: 560px) {
+  .onb-mosaic {
+    display: none;
+  }
+}
+.onb-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 18px;
+}
+.onb-body h1 {
+  margin: 0;
+  font-size: 1.9rem;
+  line-height: 1.12;
+}
+.onb-lede {
+  margin: -6px 0 0;
+  color: var(--text-2);
+  font-size: var(--fs-m);
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.onb-lede code,
+.pair-help code {
+  white-space: nowrap;
+}
+
+/* The code */
+.code-input {
+  height: 56px;
+  font-family: var(--mono);
+  font-size: 1.6rem;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  /* The whole code stands in the middle and is typed from its first number on: empty, the cursor is in front of the example. */
+  padding-inline: max(8px, 50% - 4.5ch - 4 * 0.22em) 0;
+  border-radius: var(--r);
+}
+.code-input::placeholder {
+  color: var(--faint);
+  opacity: 0.6;
+  letter-spacing: 0.22em;
+}
+.pair-box,
+.server-fields.first > .field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+/* What is wrong, in room that is always there. */
+.onb-says {
+  min-height: calc(2 * 1.4em);
+  color: var(--warn);
+  font-size: var(--fs-m);
+  line-height: 1.4;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.onb-says.warn {
+  color: var(--err);
+  font-weight: 560;
+}
+.onb-detail {
+  color: var(--muted);
+  font-size: var(--fs-s);
+  font-weight: 400;
+}
+.onb-detail > summary {
+  cursor: pointer;
+}
+.onb-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  box-shadow: 0 calc(-1 * var(--hair)) 0 var(--hairline);
+}
+.pair-help {
+  margin: 0;
+  text-wrap: pretty;
+}
+.device-name-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  min-height: 36px;
+}
+.device-name-line > .muted {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.device-name-line b {
+  color: var(--text-2);
+  font-weight: 560;
+}
+.device-name-line .input {
+  flex: 1 1 8em;
+  width: 0;
+  height: var(--ctl);
+}
+.pair-help > details {
+  margin-top: 2px;
+}
+.pair-help summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  cursor: pointer;
+}
+.pair-help summary::-webkit-details-marker {
+  display: none;
+}
+.pair-help details[open] > summary .icon {
+  transform: rotate(90deg);
+}
+.onb-ways {
+  display: grid;
+  gap: 2px;
+  margin: -8px 0 0;
+}
+.onb-ways .btn {
+  justify-content: flex-start;
+  padding-inline: 10px;
+  color: var(--text-2);
+}
+
+/* A phone pointing at the square code on another screen */
+.route-art {
+  width: 100%;
+  height: auto;
+  margin: 2px 0 -2px;
+}
+.route-art .ra-box {
+  fill: var(--sunken);
+  stroke: var(--hairline-strong);
+  stroke-width: 1;
+}
+.route-art .ra-screen {
+  fill: var(--raised);
+  stroke: var(--faint);
+}
+.route-art .ra-line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.route-art .ra-line.remote {
+  stroke: var(--muted);
+  stroke-dasharray: 3 6;
+}
+.route-art .ra-text {
+  fill: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-anchor: middle;
+  dominant-baseline: middle;
+  font-family: var(--font);
+}
+
+/* Server address fields (first run, add a server, Settings) */
+.server-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.server-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.addr-field {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.addr-icon {
+  width: 32px;
+  height: 32px;
+  margin-top: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r);
+  background: var(--raised);
+  color: var(--muted);
+}
+.addr-icon.remote {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+/* One address needs no picture of where it is: the fields share one left edge. */
+.server-fields.first > .addr-field > .addr-icon {
+  display: none;
+}
+.addr-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.addr-input {
+  display: flex;
+  gap: 6px;
+}
+.addr-foot {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.probe {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: 560;
+  max-width: 55%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.probe-ok {
+  color: var(--ok);
+}
+.probe-bad {
+  color: var(--err);
+}
+@media (pointer: coarse) {
+  .onb-detail > summary {
+    min-height: 44px;
+    align-content: center;
+  }
+  .pair-help summary {
+    height: 44px;
+  }
+}
+/* What is brought into view never sticks to the edge (lib/fieldInView.ts). */
+.onboarding :is([data-keep], .ai-way) {
+  scroll-margin-block: 12px;
+}

@@ -1,0 +1,131 @@
+/* Model, account and estimate controls use the existing menu and row rhythm. */
+.ux-model-menu { max-height: calc(100dvh - 32px); }
+.ux-model-menu > :not(.model-groups) { flex: none; }
+/* The larger hit area of a link at its edge must not make the list wider than its sheet. */
+.ux-model-menu .model-groups { min-height: 44px; overflow-x: hidden; }
+.as-sheet .ux-model-menu { max-height: calc(min(86dvh, 720px) - 13px - var(--safe-b)); }
+.ux-model-menu > .model-menu-scope:not(.sr-only) { padding: 8px 12px 2px; color: var(--muted); font-size: var(--fs-s); }
+/* On top: the thinking levels as one scale from least to most, then Fast as a labelled switch. */
+.ux-model-menu { container: model-menu / inline-size; max-width: min(100%, calc(100vw - 16px)); }
+.ux-model-menu .model-controls { display: grid; gap: 2px; padding: 8px 8px 4px; border-bottom: 1px solid var(--hairline); }
+.ux-model-menu .menu-think { min-width: 0; padding: 0; border: 0; }
+.ux-model-menu .think-name { padding: 0 8px 4px; color: var(--muted); font-size: var(--fs-s); }
+.ux-model-menu .think-chips { flex-wrap: nowrap; gap: 0; padding: 2px; overflow: visible; border-radius: var(--r); background: var(--sunken); box-shadow: inset 0 0 0 var(--hair) var(--hairline); }
+.ux-model-menu .think-chip { flex: 1 1 auto; min-width: 0; height: 28px; padding-inline: 4px; border-radius: var(--r-xs); box-shadow: none; color: var(--text-2); font-size: var(--fs-s); white-space: nowrap; }
+.ux-model-menu .think-chip.on { box-shadow: none; color: var(--text); font-weight: 600; background: var(--active); }
+/* Too narrow for one line of six, or more than six levels: balanced rows instead of a ragged wrap. */
+@container model-menu (max-width: 22.9rem) {
+  .ux-model-menu .think-chips:has(> :nth-child(5)) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.ux-model-menu .think-chips:has(> :nth-child(7)) { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.ux-model-menu .model-fast { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding-inline: 8px 6px; border-radius: var(--r); color: var(--text-2); font-size: var(--fs-s); text-align: left; }
+.ux-model-menu .model-fast-label { flex: 1; min-width: 0; }
+.ux-model-menu .model-fast[aria-checked=true] { color: var(--text); }
+.ux-model-menu .model-fast[aria-checked=true] .toggle { background: var(--accent); box-shadow: none; }
+.ux-model-menu .model-fast[aria-checked=true] .toggle-knob { transform: translateX(14px); background: var(--accent-fg); }
+@media (hover: hover) {
+  .ux-model-menu .model-fast:hover { background: var(--hover); }
+}
+/* A finger leaves "hover" on whatever sat under the tap that opened the menu. */
+@media (hover: none) {
+  .ux-model-menu .think-chip:not(.on):hover { background: var(--hover); color: var(--text); }
+}
+/* The menu takes the room its layer has, so the list scrolls and the last line stays in sight. */
+.pop-model:not(.as-sheet) > .ux-model-menu { max-height: inherit; }
+.ux-model-menu .model-cost { padding: 6px 16px; color: var(--muted); font-size: var(--fs-s); border-bottom: 1px solid var(--hairline); }
+.ux-model-menu .menu-search { height: 40px; margin: 0; padding-inline: 13px; background: none; box-shadow: none; border-bottom: 1px solid var(--hairline); border-radius: 0; }
+.ux-model-menu .model-group-head { text-transform: none; letter-spacing: normal; font-family: var(--font); font-size: var(--fs-s); }
+.ux-model-menu .model-group-toggle { height: auto; min-height: 31px; }
+/* "Sign in" ends where the (i) signs of the rows under it end. */
+.ux-model-menu .model-group-head { padding-right: 16px; }
+.ux-model-menu .model-item { padding-left: 25px; min-height: var(--model-row, 44px); }
+.ux-model-menu .menu-foot { display: flex; align-items: center; justify-content: flex-end; }
+.ux-model-menu .menu-foot .model-refresh { width: 44px; justify-content: center; flex: none; }
+@media (pointer: coarse) {
+  .ux-model-menu .model-fast, .ux-model-menu .think-chip, .ux-model-menu .menu-search { min-height: 44px; }
+  /* One line of six in a tile as narrow as a folded-out phone's: the short levels give up 4 px of width, none of the height. */
+  .ux-model-menu .think-chips > .think-chip { min-width: 40px; }
+}
+.ux-model-menu .model-option { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.ux-model-menu .model-option { border-radius: var(--r); }
+.ux-model-menu .model-option:has(> .model-item.selected) { background: var(--active); }
+/* The band is the whole row's, under the mouse as on the chosen one. */
+@media (hover: hover) {
+  .ux-model-menu .model-option:not(:has(> .model-item:is(.selected, :disabled))):hover { background: var(--hover); }
+}
+.ux-model-menu .model-option > .model-item:is(.selected, :hover) { background: none; }
+.ux-model-menu .model-option:has(> .model-item:active:not(:disabled)),
+.ux-model-menu .think-chips .think-chip:active { background: var(--pressed); }
+.ux-model-menu .model-option .menu-label,
+.ux-model-menu .model-group-name { white-space: normal; overflow-wrap: anywhere; }
+.ux-model-menu .menu-desc:empty { display: none; }
+.ux-model-menu .model-fact-toggle { width: 44px; height: var(--model-row, 44px); color: var(--faint); }
+.ux-model-menu .model-fact-toggle:is(:hover, :focus-visible, [aria-expanded=true]) { color: var(--text-2); opacity: 1; }
+/* With a mouse the details button waits for its row. */
+@media (hover: hover) and (pointer: fine) {
+  .ux-model-menu .model-option:not(:hover, :focus-within) > .model-fact-toggle:not([aria-expanded=true]) { opacity: 0; }
+}
+.ux-model-menu .model-menu-facts { grid-column: 1 / -1; padding: 4px 12px 8px; white-space: normal; overflow-wrap: anywhere; }
+@media (pointer: fine) {
+  .ux-model-menu { --model-row: 32px; }
+}
+.ux-model-menu .menu-foot { padding-block: 0; }
+.ux-model-menu .menu-foot button { min-height: 32px; }
+.ux-model-menu .menu-foot .model-refresh { min-height: 40px; }
+@media (pointer: coarse) {
+  .ux-model-menu .model-group-head { padding-block: 0; }
+  .ux-model-menu .model-group-toggle,
+  .ux-model-menu .model-group-head .link-btn,
+  .ux-model-menu .menu-foot .menu-item { min-height: 44px; }
+}
+
+.ux-model-settings .model-connect-label { margin: 18px 0 6px; color: var(--muted); font-size: var(--fs-s); font-weight: 600; }
+.ux-model-settings .models-connect > .model-connect-label:first-child { margin-top: 0; }
+.ux-model-settings .models-none { margin: 0; }
+/* What a way to connect asks for stands in its card, under its line, not in a card of its own. */
+.ux-model-settings .models-connect :is(.form-card, .signin) { padding: 4px 0 16px; border-radius: 0; background: none; box-shadow: none; }
+.ux-model-settings .auth-pill .dot { flex: none; }
+.ux-model-settings .model-list > li { min-width: 0; }
+.ux-model-settings .model-list > li > * { max-width: 100%; }
+.ux-model-settings .provider-address, .ux-model-settings .model-list, .ux-model-settings .role-row { overflow-wrap: anywhere; }
+.ux-model-settings .role-pick-main, .ux-model-settings .role-pick-sub { white-space: normal; }
+.ux-model-settings .model-facts summary { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; list-style: none; }
+.ux-model-settings .model-facts summary::-webkit-details-marker { display: none; }
+.ux-model-usage .ux-usage-breakdown summary { display: flex; align-items: center; gap: 4px; width: fit-content; min-height: 44px; list-style: none; cursor: pointer; }
+.ux-model-usage .ux-usage-breakdown summary::-webkit-details-marker { display: none; }
+@media (pointer: coarse) {
+  .ux-model-settings .model-facts summary,
+  .ux-model-settings .btn,
+  .ux-model-settings .link-btn,
+  .ux-model-settings .input,
+  .ux-model-settings .role-pick,
+  .ux-model-settings .preset-row button,
+  .ux-model-settings .secret .icon-btn,
+  .ux-model-usage .usage-sub .btn,
+  .ux-model-usage .link-btn,
+  .ux-price-edit .btn,
+  .ux-price-edit .input { min-height: 44px; }
+  .ux-model-usage :is(.usage-bar, .usage-prices-bar) button { min-height: 44px; justify-content: center; }
+  .ux-model-usage .usage-bar .icon-btn { min-width: 40px; }
+  .ux-model-usage .usage-unpriced-line .link-btn { min-height: 0; }
+}
+.ux-model-usage .usage-sub-head { flex-wrap: wrap; }
+.ux-model-usage .usage-sub-head .grow { min-width: 0; overflow-wrap: anywhere; }
+.ux-model-usage .usage-rate-details { overflow-wrap: anywhere; }
+.ux-model-usage .usage-rate-details summary { white-space: normal; }
+.ux-model-usage .ux-usage-breakdown { border-top: 1px solid var(--hairline); }
+
+/* Both Models and Usage render this form. Models may open before usage.css loads. */
+.ux-model-settings .model-facts .ux-price-edit { margin-top: 10px; }
+.ux-price-edit > p { margin-block: 0 8px; }
+.ux-price-edit .usage-price-form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.ux-price-edit label { display: grid; gap: 4px; width: 100px; }
+.ux-price-edit .input { height: 32px; font-variant-numeric: tabular-nums; }
+.ux-price-edit .btn { height: 32px; }
+.ux-price-edit .form-error { margin-top: 6px; }
+@media (max-width: 500px) {
+  .ux-model-settings .role-row { flex-wrap: wrap; }
+  .ux-model-settings .role-pick { max-width: 100%; }
+}
+
+.ux-plan-limit-title { margin: 8px 0 0; color: var(--muted); font-size: var(--fs-s); font-weight: 550; }

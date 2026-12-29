@@ -1,0 +1,116 @@
+.chat[data-voice-view] { visibility: hidden; }
+.voice-view-slot {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  background: inherit;
+}
+.voice-view {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  background: inherit;
+  color: var(--text);
+  padding: var(--s2) var(--s4) var(--s4);
+}
+.voice-view-head { flex: none; }
+.voice-view-body {
+  flex: 1;
+  min-height: min-content;
+  width: min(100%, 38rem);
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+}
+.voice-view-stage {
+  flex: none;
+  margin-top: var(--s5);
+  height: clamp(8rem, 23cqh, 13rem);
+  display: grid;
+  place-items: center;
+}
+.voice-reed {
+  --level: var(--voice-level, 0);
+  --outer: .075;
+  --middle: .075;
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 4vw, 23px);
+  color: var(--muted);
+}
+.voice-reed i, .voice-reed b {
+  display: block;
+  width: 10px;
+  background: currentColor;
+}
+.voice-reed b { height: 10px; opacity: .45; }
+.voice-reed i {
+  height: clamp(7.5rem, 22cqh, 11rem);
+  border-radius: var(--r-xs);
+  transform: scaleY(var(--outer));
+  transition: transform var(--t-fast) var(--ease-out);
+}
+.voice-reed i:nth-child(3) { transform: scaleY(var(--middle)); }
+.voice-view[data-mic] .voice-reed i:nth-child(3) { color: var(--err); }
+.voice-view[data-phase="listening"][data-mic] .voice-reed {
+  --outer: calc(.2 + .54 * var(--level));
+  --middle: calc(.44 + .56 * var(--level));
+}
+.voice-view[data-phase="speaking"] .voice-reed {
+  --outer: calc(.56 + .44 * var(--level));
+  --middle: calc(.23 + .48 * var(--level));
+  color: var(--accent-text);
+}
+.voice-view[data-phase="starting"] .voice-reed,
+.voice-view[data-phase="waiting"] .voice-reed {
+  animation: voice-reed-hold var(--t-live-breathe) var(--ease-in-out) infinite alternate;
+}
+@keyframes voice-reed-hold { to { opacity: .54; } }
+@media (prefers-reduced-motion: reduce) {
+  .voice-view[data-phase] .voice-reed { --level: var(--voice-stepped, 0); animation: none; }
+  .voice-view .voice-reed i { transition: none; }
+}
+.voice-view-readout { flex: none; margin: var(--s3) 0 var(--s4); height: 13rem; }
+@container pane (max-height: 420px) {
+  .voice-view-stage { height: 5rem; margin-top: 0; }
+  .voice-reed i { height: 4.5rem; }
+  .voice-view-readout { height: 10rem; margin-bottom: 0; }
+  .voice-view-caption { font-size: 1.25rem; }
+}
+.voice-view-state { color: var(--text-2); font-size: var(--fs-m); }
+.voice-view-words, .voice-view-caption, .voice-view-message {
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.voice-view-words {
+  margin: var(--s4) 0 var(--s2);
+  height: 3em;
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--text-2);
+  white-space: pre-wrap;
+}
+.voice-view-current { color: var(--text); }
+.voice-view-caption {
+  height: 3.75em;
+  font: 1.5rem/1.25 var(--display);
+}
+.voice-view-message { max-height: 8rem; margin: var(--s4) 0; color: var(--text); }
+.voice-view-controls {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: none;
+  gap: var(--s2);
+}
+.voice-view button { min-width: 44px; min-height: 44px; gap: var(--s2); }
+.voice-view-end { color: var(--err); }
+.voice-resume { white-space: nowrap; }

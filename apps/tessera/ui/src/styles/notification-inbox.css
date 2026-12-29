@@ -1,0 +1,318 @@
+/* The notification center (NotificationInbox.tsx), loaded with it. */
+/* Above the toasts it lists, not above the system's own notifications. Its top stays where it is when the list
+   gets shorter or longer. */
+.modal-backdrop:has(.notification-inbox) {
+  z-index: 111;
+  align-items: flex-start;
+  padding-top: max(16px, 9dvh);
+}
+/* …and an entry's menu above it. */
+.sheet-backdrop:has(+ .inbox-menu) {
+  z-index: 112;
+}
+.popover.inbox-menu {
+  z-index: 113;
+}
+.inbox-menu:not(.as-sheet) {
+  max-width: 320px;
+}
+.notification-inbox {
+  min-height: 240px;
+  max-height: calc(91dvh - 16px);
+}
+/* With a mouse its cross is as easy to hit as with a finger, and stands where every window has it. */
+@media not all and (pointer: coarse) {
+  .notification-inbox .modal-close {
+    width: 44px;
+    height: 44px;
+    margin: -7px;
+  }
+}
+.inbox-toolbar {
+  display: flex;
+  flex: none;
+  /* With large letters on a narrow screen what can be done takes a line of its own. */
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding: 0 10px 0 6px;
+  border-bottom: 1px solid var(--hairline);
+}
+.inbox-toolbar button {
+  position: relative;
+  flex: none;
+  height: 44px;
+  padding: 0 10px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+  white-space: nowrap;
+}
+.inbox-toolbar .inbox-tab {
+  min-width: 44px;
+  padding: 0 14px;
+}
+.inbox-toolbar .inbox-tab:has(+ .inbox-read-all) {
+  margin-right: auto;
+}
+.inbox-toolbar button:disabled {
+  opacity: 0.45;
+}
+.inbox-tab[aria-pressed="true"] {
+  color: var(--text);
+  font-weight: 600;
+}
+.inbox-tab[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 14px -1px;
+  height: 2px;
+  background: var(--accent-text);
+}
+.inbox-toolbar button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .inbox-toolbar button:not(:disabled):hover {
+    color: var(--text);
+  }
+}
+.inbox-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.inbox-content {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+.inbox-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+}
+.inbox-list li {
+  position: relative;
+  display: flex;
+  border-radius: var(--r);
+}
+.inbox-list li:is(:hover, :focus-within, :has([aria-expanded="true"])) {
+  background: var(--hover);
+}
+.inbox-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  min-height: 56px;
+  padding: 8px 12px;
+  text-align: left;
+  border-radius: inherit;
+}
+.inbox-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 20px;
+  color: var(--muted);
+}
+/* What waits stands apart from what was. */
+.inbox-sub {
+  margin: 0;
+  padding: 12px 20px 0;
+  color: var(--faint);
+  font-size: var(--fs-xs);
+  font-weight: 560;
+}
+.inbox-text {
+  flex: 1;
+  min-width: 0;
+}
+.inbox-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  height: 20px;
+  font-size: var(--fs-m);
+  line-height: 20px;
+  color: var(--text-2);
+}
+.inbox-head strong {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.unread .inbox-head strong {
+  color: var(--text);
+  font-weight: 650;
+}
+.inbox-times,
+.inbox-muted,
+.inbox-head time {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.inbox-muted {
+  align-self: center;
+}
+.inbox-head time {
+  margin-left: auto;
+  padding-left: 6px;
+}
+.inbox-says {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-s);
+  line-height: 20px;
+  color: var(--muted);
+}
+.unread .inbox-says {
+  color: var(--text-2);
+}
+:is(.waits, .failed) .inbox-says {
+  color: var(--warn);
+}
+.unfolded .inbox-says {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.inbox-more {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 56px;
+  margin-right: -2px;
+  color: var(--muted);
+}
+.inbox-more:is(:hover, [aria-expanded="true"]) {
+  color: var(--text);
+}
+/* With a finger it has a place of its own; with a mouse it takes the time's place. */
+@media (hover: none) {
+  .inbox-item {
+    padding-right: 0;
+  }
+  .inbox-item:only-child {
+    padding-right: 42px;
+  }
+}
+@media (hover: hover) {
+  .inbox-more {
+    position: absolute;
+    right: 0;
+    opacity: 0;
+  }
+  .inbox-list li:is(:hover, :has(> .inbox-more:is(:focus-visible, [aria-expanded="true"]))) .inbox-more {
+    opacity: 1;
+  }
+  .inbox-list li:is(:hover, :has(> .inbox-more:is(:focus-visible, [aria-expanded="true"]))):has(> .inbox-more) {
+    --more: 32px;
+  }
+  .inbox-list li:is(:hover, :has(> .inbox-more:is(:focus-visible, [aria-expanded="true"]))):has(> .inbox-more) time {
+    visibility: hidden;
+  }
+  .inbox-says {
+    padding-right: var(--more, 0px);
+  }
+}
+/* What came while the list is open. It lies over the list: the rows stay where they are. */
+.inbox-new {
+  position: absolute;
+  z-index: 1;
+  top: 6px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  transform: translateX(-50%);
+  color: var(--text);
+  font-size: var(--fs-s);
+  font-weight: 560;
+  background: var(--overlay);
+  border-radius: var(--r);
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong), var(--shadow-pop);
+  animation: fade-in var(--t) var(--ease-out);
+}
+.inbox-new::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+.inbox-empty {
+  margin: 0;
+  padding: 18px 20px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+  line-height: 1.5;
+}
+.inbox-empty p {
+  margin: 0 0 12px;
+}
+.inbox-error {
+  position: absolute;
+  inset: auto 0 0;
+  margin: 0;
+  padding: 12px 20px;
+  color: var(--err);
+  font-size: var(--fs-s);
+  line-height: 1.45;
+  background: var(--overlay);
+  box-shadow: 0 calc(-1 * var(--hair)) 0 var(--hairline-strong);
+}
+.inbox-menu .menu-heading {
+  overflow-wrap: anywhere;
+  letter-spacing: normal;
+  line-height: 1.45;
+}
+/* All it says, before when and why it came. */
+.inbox-menu .menu-heading:has(+ .menu-heading) {
+  color: var(--text);
+  font-size: var(--fs-s);
+  font-weight: 400;
+  white-space: pre-line;
+}
+/* Where there is room it hangs under its bell, and what goes on beside it stays in view. */
+@media (min-width: 900px) {
+  .modal-backdrop:has(.notification-inbox) {
+    padding: 0;
+    background: none;
+    backdrop-filter: none;
+  }
+  .modal.notification-inbox {
+    position: absolute;
+    top: calc(var(--bell-b, 42px) + 4px);
+    right: max(8px, var(--bell-r, 8px));
+    width: 420px;
+    max-height: calc(100dvh - var(--bell-b, 42px) - 16px);
+  }
+}
+/* A phone: a full screen to go into. */
+@media (max-width: 700px) {
+  .modal-backdrop:has(.notification-inbox) {
+    padding: 0;
+  }
+  .modal.notification-inbox {
+    max-width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    animation: none;
+  }
+  .inbox-list {
+    padding-bottom: calc(6px + var(--safe-b));
+  }
+}

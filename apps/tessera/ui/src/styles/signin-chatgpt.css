@@ -1,0 +1,43 @@
+/* Signing in to ChatGPT in place (components/signin/ChatGpt.tsx): what it has besides styles/signin.css. */
+.signin-now > .tess {
+  margin-right: 6px;
+}
+.signin-ok {
+  color: var(--text);
+  font-weight: 600;
+}
+.signin-bad {
+  color: var(--warn);
+}
+.signin-left {
+  color: var(--muted);
+}
+/* The code is what is read from here and typed in there. */
+.signin-code {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.signin-code .code-big {
+  color: var(--text);
+  font-size: clamp(1.5rem, 8vw, 2rem);
+  font-weight: 620;
+  line-height: 1.2;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  user-select: all;
+}
+.signin-paste {
+  display: flex;
+  gap: 8px;
+}
+.signin-paste .input {
+  flex: 1;
+  min-width: 0;
+}
+@media (pointer: coarse) {
+  .signin-code .icon-btn {
+    min-height: 44px;
+  }
+}

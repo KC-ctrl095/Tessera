@@ -1,0 +1,31 @@
+{
+  "budgets": {
+    "static": { "KiB": 593, "files": 2, "measured": 606017 },
+    "paired": { "KiB": 653, "files": 3, "measured": 667120 },
+    "settled": { "KiB": 947, "files": 8, "measured": 968480 },
+    "styles": { "KiB": 179, "measured": 182310 },
+    "reason": "In script files and KiB, the page's inline script included; at most 1% above what was measured. static: the page and all it needs, which is a native start (the app and its libraries). paired: a browser at /web/, which waits for lib/e2e too before a chat can show. settled: with what the app fetches by itself a moment later, but for the few that LEFT_OUT names in the test. styles: the page's style sheets, which the first picture waits for. Onboarding, Setup and FileWindow are reported, not gated."
+  },
+  "html": "<!doctype html><script>var theme='é';</script><script type='module' src='./main.js'></script><script src='./second.cjs'></script><link rel='modulepreload' href='worker.js'><link rel='stylesheet' href='./app.css'><script type='application/json'>{\"data\":true}</script>",
+  "chunks": [
+    {"fileName":"main.js", "isEntry":true, "imports":["shared.mjs","cycle.js","app.css"], "dynamicImports":["lazy.js"], "tesseraStartupEdges":{"lazy.js":[{"importer":"/fixture/src/App.tsx","specifier":"./components/Settings","modes":[]}]}, "code":"x", "written":"// é\nimport './shared.mjs';\nconst __vite__mapDeps = ['lazy.js'];\n"},
+    {"fileName":"second.cjs", "isEntry":true, "imports":["shared.mjs"], "code":"x", "written":"import './shared.mjs';\n"},
+    {"fileName":"shared.mjs", "imports":["cycle.js"], "code":"x", "written":"import './cycle.js';\n"},
+    {"fileName":"cycle.js", "imports":["shared.mjs","main.js"], "code":"x", "written":"import './shared.mjs';\n"},
+    {"fileName":"lazy.js", "isDynamicEntry":true, "moduleIds":["/fixture/src/components/Settings.tsx"], "imports":["shared.mjs","lazy-only.js"], "code":"x", "written":"// dynamic only"},
+    {"fileName":"lazy-only.js", "code":"x", "written":"// dynamic dependency only"},
+    {"fileName":"crypto.js", "moduleIds":["/fixture/src/lib/e2e.ts"], "imports":["shared.mjs"], "dynamicImports":["crypto-helper.js"], "code":"x", "written":"import('./crypto-helper.js');"},
+    {"fileName":"crypto-helper.js", "imports":[], "code":"x", "written":"// before chat shows"},
+    {"fileName":"onboarding.js", "moduleIds":["/fixture/src/components/Onboarding.tsx"], "imports":["shared.mjs"], "code":"x", "written":"// onboarding startup"},
+    {"fileName":"setup.js", "moduleIds":["/fixture/src/components/Setup.tsx"], "imports":["shared.mjs"], "code":"x", "written":"// native first-time setup"},
+    {"fileName":"file-window.js", "moduleIds":["/fixture/src/components/files/FileWindow.tsx"], "imports":["shared.mjs"], "code":"x", "written":"// file startup"},
+    {"fileName":"soon.js", "moduleIds":[], "imports":["shared.mjs","soon-too.js"], "dynamicImports":["lazy.js"], "code":"x", "written":"import './soon-too.js';import('./lazy.js');"},
+    {"fileName":"soon-too.js", "code":"x", "written":"// what the app fetches by itself"}
+  ],
+  "assets": [
+    {"fileName":"app.css", "source":"large stylesheet"},
+    {"fileName":"main.js.map", "source":"large sourcemap"},
+    {"fileName":"worker.js", "source":"// JS asset, not a Rollup chunk"}
+  ],
+  "expected": ["cycle.js","index.html#script-0","main.js","second.cjs","shared.mjs","worker.js"]
+}

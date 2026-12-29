@@ -1,0 +1,13 @@
+/* A sent message that is being changed: one line over its words. */
+.editing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 8px;
+  min-height: 36px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+.editing > .icon { flex: none; }
+.editing-text { flex: 1; min-width: 0; }
+.editing .icon-btn { width: 44px; min-width: 44px; }

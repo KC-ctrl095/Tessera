@@ -1,0 +1,63 @@
+[
+  {
+    "ms": 1027,
+    "text": "please",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1145,
+    "text": "police said it",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1397,
+    "text": "please set a timer",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1574,
+    "text": "please set a timer for",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 1681,
+    "text": "please set a timer for five",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 2337,
+    "text": "please set a timer for five minutes",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 2523,
+    "text": "please set a timer for five minutes and",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 2690,
+    "text": "please set a timer for five minutes and tell me",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 3234,
+    "text": "please set a timer for five minutes and tell me when it",
+    "stable": 0,
+    "endpoint": false
+  },
+  {
+    "ms": 3484,
+    "text": "please set a timer for five minutes and tell me when it ends",
+    "stable": 60,
+    "endpoint": false,
+    "final": true
+  }
+]

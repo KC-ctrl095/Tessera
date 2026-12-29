@@ -1,0 +1,1744 @@
+.settings-layout {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+.settings-nav {
+  min-width: 0;
+  background: var(--grout);
+  box-shadow: inset calc(-1 * var(--hair)) 0 0 var(--hairline);
+  padding: 0 10px 16px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+.settings-nav-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 56px;
+}
+.settings-nav-head h2 {
+  margin: 0 10px;
+}
+.settings-nav-head h2:focus,
+.settings-head h3:focus {
+  outline: none;
+}
+/* Search: finds a section by what's in it ("dark", "sandbox", "pair"). */
+.settings-search {
+  margin: 0 0 12px;
+}
+.settings-none {
+  margin: 8px 10px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+  line-height: 1.5;
+}
+.settings-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+/* Wide screens: one plain column; a phone makes each group a card. */
+.settings-group-rows {
+  display: contents;
+}
+
+.settings-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--r);
+  color: var(--text-2);
+  font-size: var(--fs-m);
+  text-align: left;
+  white-space: nowrap;
+}
+.settings-tab-icon,
+.settings-tab-text {
+  display: contents;
+}
+.settings-tab .icon {
+  color: var(--muted);
+}
+.settings-tab:hover {
+  background: var(--hover);
+}
+.settings-tab.active {
+  background: var(--active);
+  color: var(--text);
+}
+.settings-tab.active .icon {
+  color: var(--accent-text);
+}
+.tab-dot {
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border-radius: 0;
+  background: var(--accent);
+}
+/* (A box of its own: the mark sits at its corner.) */
+.settings-tab-icon.has-news { display: flex; flex: none; }
+/* How the updates stand, at the end of their row. */
+.settings-tab-note { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--fs-s); text-align: right; text-overflow: ellipsis; }
+/* Updates and Help & tour, at the foot of the list. */
+.settings-tabs {
+  flex: 1;
+}
+.settings-foot {
+  display: block;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+.settings-foot .settings-tab {
+  width: 100%;
+}
+/* A page inside a section, found by searching: under its name, which section it is in (or, for
+   what lives in the sidebar now, that it does). Two lines, so neither is cut short. */
+@media (min-width: 640px) {
+  .settings-tab.page,
+  .settings-tab.elsewhere {
+    height: auto;
+    min-height: 34px;
+    padding-block: 5px;
+  }
+  .settings-tab.page .settings-tab-text,
+  .settings-tab.elsewhere .settings-tab-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .settings-tab.page .settings-tab-label,
+  .settings-tab.elsewhere .settings-tab-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+.settings-tab.page .settings-tab-hint,
+.settings-tab.elsewhere .settings-tab-hint {
+  color: var(--faint);
+  font-size: var(--fs-s);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A page's section, above its name. */
+.settings-crumb {
+  margin-bottom: 2px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+  font-weight: 560;
+}
+.settings-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+/* One height on every page and at every text size, so that the text size stands still under the finger that changes it. */
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  /* (Two lines of large letters keep off the line under them.) */
+  padding: 5px var(--head-x) 5px 28px;
+  flex: none;
+}
+.settings-head h3 {
+  margin: 0;
+}
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* A page of settings never pans sideways (something too wide is cut, not dragged into view). */
+  overflow-x: hidden;
+  /* The free space under the last row. The bar with the save button covers it. */
+  --end: 32px;
+  padding: 10px 28px var(--end);
+}
+/* What the cursor goes to stands above that bar, never behind it. */
+.settings-body:has(.sticky-actions) {
+  scroll-padding-bottom: calc(44px + var(--end));
+}
+/* Full screen from here down (components.css): clear of the status bar. */
+@media (max-width: 700px) {
+  .settings-nav {
+    padding-top: var(--safe-t);
+  }
+  .settings-head {
+    min-height: calc(56px + var(--safe-t));
+    padding-top: calc(5px + var(--safe-t));
+  }
+  .settings-body {
+    --end: calc(32px + var(--safe-b));
+  }
+}
+/* An unfolded phone and narrow windows: a slimmer side list. */
+@media (min-width: 640px) and (max-width: 880px) {
+  .settings-layout {
+    grid-template-columns: max(196px, 9.6rem) minmax(0, 1fr);
+  }
+  .settings-head {
+    padding-left: 22px;
+  }
+  .settings-body {
+    padding-left: 22px;
+    padding-right: 20px;
+  }
+}
+
+/* ── Phones: the list of sections, then one section full screen ─────────── */
+@media (max-width: 639px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .settings-layout[data-view="list"] .settings-main,
+  .settings-layout[data-view="section"] .settings-nav {
+    display: none;
+  }
+  .settings-nav {
+    background: var(--stone);
+    box-shadow: none;
+    gap: 0;
+    padding: var(--safe-t) calc(14px + var(--safe-r)) calc(28px + var(--safe-b)) calc(14px + var(--safe-l));
+    overscroll-behavior: contain;
+  }
+  .settings-nav-head {
+    margin-right: calc(var(--head-x) - 14px);
+  }
+  .settings-nav-head h2 {
+    margin: 0;
+  }
+  .settings-search {
+    margin: 0 0 6px;
+    padding: 0 14px;
+    gap: 10px;
+  }
+  .settings-search input {
+    font-size: 1rem;
+  }
+  .settings-tabs {
+    gap: 0;
+  }
+
+  .settings-group-rows {
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--r);
+    background: var(--raised);
+    box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+    overflow: hidden;
+  }
+  .settings-group-rows:first-child {
+    margin-top: 10px;
+  }
+  .settings-foot {
+    margin-top: 14px;
+    padding-top: 0;
+    border-top: 0;
+  }
+  .settings-tab.page .settings-tab-hint,
+  .settings-tab.elsewhere .settings-tab-hint {
+    margin-left: 0;
+    padding-left: 0;
+    color: var(--muted);
+    font-size: var(--fs-s);
+  }
+  [data-theme="light"] .settings-group-rows {
+    background: #fff;
+  }
+  .settings-tab {
+    height: auto;
+    min-height: 62px;
+    padding: 10px 12px 10px 14px;
+    gap: 14px;
+    border-radius: 0;
+    color: var(--text);
+    font-size: 1rem;
+    white-space: normal;
+  }
+  .settings-tab + .settings-tab {
+    box-shadow: inset 0 var(--hair) 0 var(--hairline);
+  }
+  .settings-tab:hover {
+    background: transparent;
+  }
+  .settings-tab:active {
+    background: var(--pressed);
+  }
+  .settings-tab.active {
+    background: transparent;
+    box-shadow: none;
+  }
+  .settings-tab + .settings-tab.active {
+    box-shadow: inset 0 var(--hair) 0 var(--hairline);
+  }
+  .settings-tab-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--r);
+    background: var(--hover);
+  }
+  .settings-tab-icon .icon {
+    color: var(--muted);
+  }
+  .settings-tab-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .settings-tab-label {
+    font-weight: 580;
+    line-height: 1.25;
+  }
+  /* Keep the last section visible by its icon, not a coloured label. */
+  .settings-tab.active .settings-tab-icon .icon {
+    color: var(--accent);
+  }
+  .settings-tab-hint {
+    color: var(--muted);
+    font-size: var(--fs-s);
+    line-height: 1.3;
+    white-space: normal;
+  }
+  .settings-tab .settings-tab-chev {
+    flex: none;
+    color: var(--faint);
+  }
+  .tab-dot {
+    margin-left: 0;
+  }
+  .settings-none {
+    margin: 18px 6px;
+    font-size: var(--fs-m);
+  }
+
+  /* A section: a back arrow, its name, ✕. */
+  .settings-head {
+    gap: 4px;
+    padding: var(--safe-t) calc(var(--head-x) + var(--safe-r)) 0 calc(var(--head-x) + var(--safe-l));
+    box-shadow: inset 0 calc(-1 * var(--hair)) 0 var(--hairline);
+  }
+  .settings-head .grow {
+    min-width: 0;
+  }
+  .settings-body {
+    --end: calc(28px + var(--safe-b));
+    padding: 14px calc(14px + var(--safe-r)) var(--end) calc(14px + var(--safe-l));
+    overscroll-behavior: contain;
+  }
+  /* Pages slide like a phone's own settings: a section in from the right, the list back from the left. */
+  .settings-layout[data-moved="in"] .settings-main {
+    animation: settings-in var(--t-slow) var(--ease-out) both;
+  }
+  .settings-layout[data-moved="out"] .settings-nav {
+    animation: settings-back var(--t-slow) var(--ease-out) both;
+  }
+}
+@keyframes settings-in {
+  from {
+    opacity: 0.4;
+    transform: translateX(36px);
+  }
+}
+@keyframes settings-back {
+  from {
+    opacity: 0.4;
+    transform: translateX(-36px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-layout[data-moved] .settings-main,
+  .settings-layout[data-moved] .settings-nav {
+    animation: none;
+  }
+}
+
+.card {
+  border-radius: var(--r);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  padding: 16px 18px;
+}
+[data-theme="light"] .card {
+  background: #fff;
+}
+button.card {
+  width: 100%;
+  text-align: left;
+  transition: transform var(--t-fast) var(--ease);
+}
+button.card:hover {
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.form-card {
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+  animation: rise-in var(--t) var(--ease);
+}
+
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip-note {
+  font-size: var(--fs-s);
+  color: var(--faint);
+  font-weight: 500;
+}
+
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.setting-row + .setting-row {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+}
+.setting-title + .setting-row {
+  margin-top: 12px;
+}
+.setting-row.col {
+  flex-direction: column;
+  align-items: stretch;
+}
+/* Settings → Web & voice: a server that draws web pages slowly. */
+.webview-slow {
+  color: var(--warn);
+}
+.setting-text {
+  min-width: 0;
+  flex: 1;
+}
+/* Rather under its words than squeezing them: with large letters on a phone. */
+.setting-row:not(.col, .setting-pick) > .setting-text {
+  flex-basis: 8.5rem;
+}
+.setting-title {
+  font-weight: 600;
+  font-size: var(--fs-m);
+}
+.setting-help {
+  color: var(--muted);
+  font-size: var(--fs-s);
+  margin-top: 2px;
+  line-height: 1.5;
+}
+.card > .setting-title {
+  margin-bottom: 12px;
+}
+.warn-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 0;
+  color: var(--warn);
+}
+.sticky-actions {
+  position: sticky;
+  bottom: calc(-1 * var(--end));
+  margin-bottom: calc(-1 * var(--end));
+  padding: 12px 0 calc(var(--end) - 20px);
+  background: var(--stone);
+  border-top: 1px solid var(--hairline);
+}
+.center-text {
+  text-align: center;
+  margin: 2px 0 0;
+}
+.explain {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--r);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+.explain > .icon {
+  color: var(--muted);
+  margin-top: 1px;
+}
+.explain p {
+  margin: 0;
+  font-size: var(--fs-m);
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.advanced-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+/* Loose under the cards they stand close to one another, as the rows of one list. */
+.stack > .advanced-block:has(> .disclosure[aria-expanded="false"]) + .advanced-block {
+  margin-top: -12px;
+}
+/* Under a card's last setting it gets the same line and room as another setting would. */
+.card > .setting-row + .advanced-block {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+/* Models: the ways to connect a service, one line each; what one asks for opens under its line. */
+.connect-card-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 0;
+  border-top: 1px solid var(--hairline);
+  text-align: left;
+}
+.connect-card-btn > .icon {
+  flex: none;
+  color: var(--muted);
+}
+.cc-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.cc-title {
+  font-size: var(--fs-m);
+  font-weight: 600;
+}
+.cc-sub {
+  font-size: var(--fs-s);
+  color: var(--muted);
+  line-height: 1.4;
+}
+/* One account or service: its name and where it stands, at the right what can be done with it. */
+.provider-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.provider-info {
+  flex: 1 1 min(9rem, 140px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.provider-name {
+  font-size: var(--fs-m);
+  font-weight: 600;
+}
+.provider-hint {
+  margin: 8px 0 0;
+}
+.auth-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.auth-pill .dot {
+  width: 8px;
+  height: 8px;
+  background: var(--faint);
+}
+.auth-pill.ok .dot {
+  background: var(--ok);
+}
+.auth-pill.no {
+  color: var(--warn);
+}
+.auth-pill.no .dot {
+  background: var(--warn);
+}
+.provider-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+/* Its arrow stands on the edge the other controls keep. */
+.settings-body .provider-open {
+  margin-right: -10px;
+}
+.model-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  /* A model's choices take their own line where the card is narrow (see .model-small). */
+  container-type: inline-size;
+}
+.model-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 0;
+  font-size: var(--fs-s);
+}
+.model-facts {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.model-facts > summary {
+  cursor: pointer;
+}
+.model-facts > p {
+  margin: 4px 0;
+}
+.model-li-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* A model whose server runs it with a window too small for Tessera: the reason and how to raise
+   it on a line of its own under the row. */
+.model-ctx-warn {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--warn);
+  font-size: var(--fs-s);
+  line-height: 1.45;
+}
+.provider-hint.ctx-warn {
+  color: var(--warn);
+}
+/* Small model mode: each model's choice ends its row (lined up whatever "Make default" shows),
+   or has a line of its own where the card is narrow (phones, unfolded ones too). */
+.model-choices {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+}
+.model-small {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.model-small select.input {
+  width: auto;
+  min-width: 7.5em;
+  font-size: var(--fs-s);
+}
+@container (max-width: 560px) {
+  .model-small {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
+  .model-small select.input {
+    width: 11.5em;
+  }
+}
+.code-big {
+  font-size: 2rem;
+  font-weight: 620;
+  letter-spacing: 0.12em;
+  color: var(--text);
+}
+
+
+
+
+
+
+
+.card .field + .field,
+.card .field + .advanced-block {
+  margin-top: 14px;
+}
+/* Side by side in a grid, fields line up (the grid gap spaces them). */
+.card .grid2 > .field + .field,
+.card .sfields > .field + .field {
+  margin-top: 0;
+}
+
+/* Secrets & logins */
+.sfields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+@media (max-width: 640px) {
+  .sfields {
+    grid-template-columns: 1fr;
+  }
+}
+.sfield .field-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sfield.removed .field-label {
+  text-decoration: line-through;
+  color: var(--faint);
+}
+.small-link {
+  font-size: var(--fs-s);
+}
+.add-field {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.add-field .input {
+  max-width: 220px;
+}
+.sv {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.sv-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+  padding-right: 3px;
+}
+.sv-row:focus-within {
+  box-shadow: inset 0 0 0 var(--hair) var(--accent);
+}
+.sv-row .input {
+  flex: 1;
+  border: 0;
+  background: transparent;
+}
+.sv-strength {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.sv-strength i {
+  width: 14px;
+  height: 4px;
+  border-radius: 0;
+  background: var(--hover);
+}
+.sv-strength.weak i:nth-child(1),
+.sv-strength.fair i:nth-child(-n + 2),
+.sv-strength.strong i {
+  background: currentColor;
+}
+.sv-strength i:last-of-type {
+  margin-right: 5px;
+}
+.sv-strength.weak {
+  color: var(--err);
+}
+.sv-strength.fair {
+  color: var(--gold);
+}
+.sv-strength.strong {
+  color: var(--ok);
+}
+.var-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+}
+.var-preview-label {
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.var-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.device-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Devices */
+.pair-cta {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.pair-code {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+.pair-code .code-big {
+  font-size: 2rem;
+  letter-spacing: 0.1em;
+  color: var(--text);
+}
+.pair-expiry {
+  width: 200px;
+  height: 3px;
+  border-radius: var(--r-xs);
+  background: var(--active);
+  overflow: hidden;
+  margin-top: 2px;
+}
+.pair-expiry span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left center;
+  transition: transform var(--t-clock) var(--ease-linear);
+}
+.device {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.device-icon {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: var(--r);
+  background: var(--hover);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  color: var(--muted);
+}
+.device .strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Connection */
+.server-card .endpoint-list {
+  margin-top: 10px;
+}
+/* Its square, name and mark read as one line of words; what can be done goes under them where it's narrow. */
+.server-card .server-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.server-card .server-line > .grow {
+  flex-basis: 8.5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.server-card .conn-dot.lg {
+  display: inline-block;
+  margin-right: 8px;
+}
+.fp-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+  font-size: var(--fs-s);
+}
+.fp-row > .icon {
+  color: var(--ok);
+}
+.fp-row.warn {
+  color: var(--warn);
+}
+.fp-row.warn > .icon {
+  color: var(--warn);
+}
+.fp-row.center {
+  justify-content: center;
+}
+.fp {
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+/* Appearance */
+.theme-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: var(--r);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+.theme-card:hover {
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.theme-card.on {
+  box-shadow: inset 0 0 0 var(--hair) var(--text);
+}
+.theme-preview {
+  position: relative;
+  display: block;
+  /* Its own width: some engines (Chrome 124, Android's WebView) give a span in a flex button none. */
+  width: 100%;
+  height: 64px;
+  border-radius: var(--r);
+  overflow: hidden;
+  background: #000;
+}
+.theme-preview[data-preview="light"] {
+  background: #ebebeb;
+}
+.theme-preview[data-preview="system"] {
+  background: linear-gradient(90deg, #000 50%, #ebebeb 50%);
+}
+.tp-side {
+  position: absolute;
+  left: 6px;
+  top: 8px;
+  bottom: 8px;
+  width: 18%;
+  border-radius: 0;
+  background: rgba(255, 255, 255, 0.09);
+}
+[data-preview="light"] .tp-side {
+  background: rgba(0, 0, 0, 0.09);
+}
+.tp-tile {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  border-radius: var(--r-xs);
+  background: #161616;
+}
+.tp-tile.a {
+  left: 28%;
+  width: 34%;
+  background: #262626;
+  box-shadow: inset 0 var(--hair) 0 var(--accent);
+}
+.tp-tile.b {
+  left: calc(62% + 3px);
+  right: 6px;
+}
+[data-preview="light"] .tp-tile {
+  background: #f7f7f7;
+}
+[data-preview="light"] .tp-tile.a {
+  background: #ffffff;
+}
+[data-preview="system"] .tp-tile.b {
+  background: #f7f7f7;
+}
+.theme-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  line-height: 22px;
+  font-size: clamp(12px, 0.84rem, 18px);
+  font-weight: 560;
+  color: var(--text-2);
+}
+.theme-card.on .theme-label {
+  color: var(--text);
+}
+@media (max-width: 520px) {
+  .theme-cards {
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 6px;
+  }
+  .theme-preview {
+    height: 48px;
+  }
+}
+
+/* Pairing: QR code next to the code and key */
+.pair-layout {
+  display: flex;
+  justify-content: center;
+}
+/* The code beside the QR when there is room for both, under it when there is not (no
+   breakpoint: the row wraps), so the code never has to break into two lines. */
+.pair-layout.has-qr {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 18px 24px;
+  padding: 6px 4px;
+}
+.pair-layout.has-qr .pair-code {
+  flex: 1 1 210px;
+  min-width: 0;
+  align-items: center;
+}
+.pair-code .code-big {
+  white-space: nowrap;
+}
+.pair-expires {
+  text-align: center;
+}
+.pair-copies {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 16px;
+}
+.pair-copies .link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-s);
+  min-height: 44px;
+  padding: 0 8px;
+}
+.pair-qr {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.pair-qr figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 6px;
+  font-size: var(--fs-s);
+  font-weight: 560;
+  color: var(--text-2);
+}
+.qr-card {
+  padding: 10px;
+  border-radius: var(--r);
+  background: #fff;
+  box-shadow: 0 0 0 var(--hair) var(--hairline-strong);
+  animation: fade-in var(--t) var(--ease);
+}
+.qr-card svg {
+  display: block;
+  border-radius: var(--r);
+}
+
+/* Remote access (Connection → Advanced) */
+.remote-access .header-row > .input {
+  flex: 1;
+}
+.qr-wait {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+/* Ways to connect from away (RemoteAccess) */
+.search-choice {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13.5rem), 1fr));
+  gap: 6px;
+}
+.choice-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 12px;
+  border-radius: var(--r);
+  text-align: left;
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+.choice-card:hover {
+  background: var(--hover);
+}
+.choice-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text);
+}
+/* As tall as the first line of its words. */
+.choice-top > .icon {
+  height: calc(1.55 * 0.88rem);
+}
+.choice-label {
+  font-weight: 560;
+  font-size: var(--fs-m);
+}
+.choice-desc {
+  font-size: var(--fs-s);
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+/* Archived chats */
+.archived-view .sb-search {
+  margin: 0;
+}
+.archived-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.archived-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  /* The band under the pointer reaches past the words, which stand on the page's edge. */
+  margin-inline: -8px;
+  border-radius: var(--r);
+}
+.archived-row:hover {
+  background: var(--hover);
+}
+.archived-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  text-align: left;
+}
+.archived-title {
+  font-size: var(--fs-m);
+  overflow-wrap: anywhere;
+}
+.archived-meta {
+  font-size: var(--fs-s);
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.archived-row mark {
+  background: none;
+  color: var(--text);
+  font-weight: 700;
+}
+/* A word, as high as a finger. */
+.archived-back {
+  flex: none;
+  height: 44px;
+  padding: 0 8px;
+  font-size: var(--fs-s);
+  color: var(--muted);
+  border-radius: var(--r);
+}
+.archived-back:hover {
+  color: var(--text);
+}
+@media (max-width: 700px) {
+  .archived-meta {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+  }
+}
+.pad {
+  padding: 12px;
+  margin: 0;
+}
+
+/* Web search: optional API keys (write-only). */
+.search-key {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+.search-key-top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.search-key-name {
+  font-weight: 600;
+  font-size: var(--fs-m);
+}
+.search-key-host {
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.search-key-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.search-key-state.on {
+  color: var(--ok);
+  font-weight: 560;
+}
+.search-key-form {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.search-key-form .input {
+  flex: 1;
+  min-width: 0;
+}
+.search-key-form .btn {
+  flex: none;
+}
+@media (max-width: 480px) {
+  .search-key-form {
+    flex-wrap: wrap;
+  }
+  .search-key-form .input {
+    flex-basis: 100%;
+  }
+}
+
+/* Colour swatches (bot colours): small square tesserae. */
+.swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.swatch {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r);
+  background: var(--sw);
+  display: grid;
+  place-items: center;
+  color: #111;
+  box-shadow: inset 0 0 0 var(--hair) rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+}
+.swatch:hover {
+  box-shadow:
+    inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.swatch[aria-checked="true"],
+.swatch.custom.on {
+  box-shadow:
+    0 0 0 var(--hair) var(--text);
+}
+.swatch.custom {
+  background: repeating-conic-gradient(var(--hover) 0 25%, var(--raised) 0 50%) 50% / 10px 10px;
+  color: var(--muted);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+.swatch.custom.on {
+  background: var(--sw);
+  color: #111;
+}
+.swatch input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+  width: 100%;
+  height: 100%;
+}
+
+/* Notifications: keep-alive choices */
+.setting-row.stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+
+/* Remote access: stored headers, changed one by one */
+.stored-headers {
+  display: grid;
+  gap: 6px;
+}
+.stored-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 4px 0 10px;
+  border-radius: var(--r);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+.stored-header .input {
+  flex: 1;
+  min-width: 0;
+}
+.sh-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-s);
+}
+.stored-header.gone .sh-name {
+  text-decoration: line-through;
+  color: var(--faint);
+}
+.lan-toggle {
+  display: grid;
+  gap: 8px;
+}
+.lan-toggle .setting-row {
+  padding: 0;
+}
+
+/* Model roles: which model does what. */
+.role-row .setting-text {
+  flex: 1 1 260px;
+}
+.role-pick {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  max-width: 280px;
+  padding: 4px 10px 4px 12px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+  text-align: left;
+}
+.role-pick:hover,
+.role-pick[aria-expanded="true"] {
+  background: var(--hover);
+}
+.role-pick-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.role-pick-main {
+  font-size: var(--fs-s);
+  font-weight: 540;
+  color: var(--text);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.role-pick.unset .role-pick-main {
+  color: var(--text-2);
+  font-weight: 480;
+}
+.role-pick-sub {
+  font-size: var(--fs-s);
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+@media (max-width: 600px) {
+  .role-pick {
+    width: 100%;
+    max-width: none;
+    justify-content: space-between;
+  }
+}
+
+/* Privacy & safety and What commands can reach (components/settings/SafetyTab.tsx, CommandsTab.tsx) */
+.sec-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sec-status-icon {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r);
+  background: var(--hover);
+  color: var(--ok);
+}
+.sec-status[data-tone="warn"] .sec-status-icon {
+  color: var(--warn);
+}
+.sec-status[data-tone="bad"] .sec-status-icon {
+  color: var(--err);
+}
+.sec-mode:is([data-tone="warn"], [data-tone="bad"]) .setting-text .setting-help {
+  color: var(--warn);
+}
+.sec-hint {
+  margin: 0;
+}
+.sec-hint > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sec-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.sec-cmd code {
+  min-width: 0;
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: var(--sunken);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+  overflow-wrap: anywhere;
+}
+:is(.sec-mode, .search-choice) .perm-card:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+.sec-protected {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.sec-folders {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+}
+.sec-folder {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 5px 0;
+  border-top: 1px solid var(--hairline);
+}
+.sec-folder:last-child {
+  margin-bottom: -6px;
+}
+.sec-folder > .icon {
+  flex: none;
+  color: var(--muted);
+}
+.sec-folder-path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-s);
+}
+.sec-folder-path.mono {
+  font-size: var(--fs-s);
+}
+.sec-folder-note {
+  flex: none;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.sec-add {
+  margin: 10px 0 0;
+}
+.sec-add + .setting-row {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+}
+.sec .setting-help .link-btn {
+  padding: 0;
+  font-size: inherit;
+}
+.sec-doc {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.45;
+}
+@media (max-width: 560px) {
+  .sec-folder:not(.fixed) {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    padding: 8px 6px 8px 12px;
+  }
+  .sec-folder:not(.fixed) .sec-folder-path {
+    flex-basis: calc(100% - 26px);
+  }
+  .sec-folder .segmented {
+    margin-left: 25px;
+  }
+  .sec-folder .icon-btn {
+    margin-left: auto;
+  }
+}
+
+
+/* ── pieces the sections share ───────────────────────────────────────── */
+
+/* A line that leads to a page of its own. */
+.page-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  /* No inset of its own: its icon and its arrow stand on the card's two edges, like the rows of the card above. */
+  padding: 12px 0;
+  text-align: left;
+  border-radius: var(--r);
+}
+.page-row + .page-row,
+.page-row + .setting-row,
+.card > .page-row + * {
+  border-top: 1px solid var(--hairline);
+}
+/* In a card the list ends at the card's own room, and a setting after it stands as far from the line as after another. */
+.card > .page-row:first-child {
+  padding-top: 0;
+}
+.card > .page-row:last-child {
+  padding-bottom: 0;
+}
+.card > .page-row + .setting-row {
+  padding-top: 14px;
+}
+.page-row:hover .setting-title {
+  color: var(--text);
+}
+.page-row-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r);
+  background: var(--hover);
+  color: var(--text-2);
+}
+.page-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.page-row-chev {
+  flex: none;
+  color: var(--faint);
+}
+/* A page of its own among cards: their fill and their inset, so its icon stands in their column. */
+.stack > .page-row {
+  padding: 14px 18px;
+  border-radius: var(--r);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline);
+}
+[data-theme="light"] .stack > .page-row {
+  background: #fff;
+}
+/* Text size and accent colour: what is chosen stands beside the title, the choices at the right; on a phone they have a
+   line of their own at every text size. All of it in px: the row stands still while the text around it grows. */
+.setting-pick > .setting-text {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  height: 32px;
+  line-height: 32px;
+  white-space: nowrap;
+}
+.setting-pick .setting-help {
+  margin: 0;
+  line-height: inherit;
+}
+.picks {
+  display: flex;
+  gap: 4px;
+  margin-right: -4px;
+}
+.picks > button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 32px;
+  border-radius: var(--r);
+}
+.pick-size {
+  color: var(--muted);
+  font-weight: 560;
+  line-height: 1;
+}
+.pick-size:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.pick-size[aria-checked="true"] {
+  background: var(--active);
+  color: var(--text);
+  box-shadow: inset 0 0 0 var(--hair) var(--hairline-strong);
+}
+/* The colour is a square in the middle of what can be pressed. */
+.accent-swatch::before {
+  content: "";
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r);
+  background: var(--m-dark);
+  box-shadow: inset 0 0 0 var(--hair) rgba(0, 0, 0, 0.25);
+}
+[data-theme="light"] .accent-swatch::before {
+  background: var(--m-light);
+}
+.accent-swatch:hover::before {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--hairline-strong);
+}
+.accent-swatch[aria-checked="true"]::before {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--text);
+}
+[data-touch] .picks > button {
+  width: 44px;
+  height: 44px;
+}
+/* Under its name also on an unfolded phone: beside it there is no room for both with large letters, and the row must not
+   change its place with the size. */
+@media (max-width: 880px) {
+  .setting-pick {
+    gap: 4px;
+  }
+  .setting-pick > .setting-text,
+  .picks {
+    flex-basis: 100%;
+  }
+  .setting-pick > .setting-text {
+    justify-content: space-between;
+  }
+  /* From one edge of the row to the other: the box of the chosen size, and the colours' own squares. */
+  .picks {
+    justify-content: space-between;
+    margin: 0;
+  }
+  .picks:has(> .accent-swatch) {
+    flex: 1 0 calc(100% + 20px);
+    margin-inline: -10px;
+  }
+}
+/* Models */
+.models-accounts .card.provider {
+  padding: 12px 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.models-accounts .card.provider + .card.provider {
+  border-top: 1px solid var(--hairline);
+}
+#model-accounts > .provider:first-child {
+  padding-top: 0;
+}
+.models-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: -8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+/* Its words stand on the card's edge, like the names above. */
+.models-foot .btn {
+  margin-left: -10px;
+}
+/* Several ChatGPT or Claude accounts: going on with the next one at a limit. */
+.accounts-row {
+  padding: 14px 0;
+  border-top: 1px solid var(--hairline);
+}
+/* What comes with a Claude account that is ready. */
+.provider-built-in {
+  margin: 0;
+  font-size: var(--fs-s);
+  color: var(--muted);
+}
+.provider-more {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-right: -10px;
+  padding-top: 8px;
+}
+/* Help & tour */
+.settings-body .link-btn {
+  text-align: left;
+}
+/* The small mark at the end of a link follows its last word, onto a second line too. */
+.settings-body .link-btn:has(> .icon:is([width="11"], [width="12"])) {
+  display: inline-block;
+}
+.settings-body .link-btn > .icon:is([width="11"], [width="12"]) {
+  display: inline-block;
+  margin-left: 2px;
+  vertical-align: calc(0.35em - 6px); /* the middle of the letters */
+}
+.help-guides {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.help-legal-note {
+  margin: 4px 0 0;
+}
+
+
+
