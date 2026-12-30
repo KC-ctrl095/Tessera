@@ -1,58 +1,56 @@
 {
   "schema": 1,
-  "version": "0.3.1",
-  "date": "2026-12-27",
+  "version": "0.3.2",
+  "date": "2026-12-29",
   "notes": [
-    "A chat that waits for long work, such as a training or a download, says so, and goes on by itself when it is over.",
-    "Claude answers sooner: it gets ready while you write.",
-    "The app opens sooner, above all on a slow phone or a slow line, and a server with very many chats opens at once.",
-    "Long chats stay quick while you scroll, read and type.",
-    "A page you swipe on a phone glides to its place, and an answer that is being written costs a phone up to 70 percent less work.",
-    "Phones: a message that waits for the network no longer keeps the phone at full speed, and alerts reach you again after the app was away for a while.",
-    "Many agents at once cost the server about 40 percent less work, and long chats no longer slow each other down.",
-    "Long Claude chats use up a plan more slowly.",
-    "About sixty small things are repaired."
+    "Security: a tap in a page an agent shows can't allow a command, and what a project's Claude skills start is shown before it runs.",
+    "A press on a chat never takes another one away. It opens beside those that are open, or alone in front of them.",
+    "Back closes what was opened last, never the chat beside it.",
+    "On a tablet the chat you write in has all the height that its keyboard leaves.",
+    "What you send stays in view, and an answer is followed again once you scroll back down to its last line.",
+    "A press on a card always counts, and a picture in the message box opens by a click.",
+    "Search finds what is there, the first time too."
   ],
   "files": {
     "linux-x86_64-cli": {
       "name": "tessera-linux-x86_64.tar.gz",
-      "size": 21500915,
-      "sha256": "3a9ad9b2c09a186b09b803d48e9de9af58e92a09798bd618d223cc098a5f3e59"
+      "size": 21515596,
+      "sha256": "aaa8e403d7177c4109092ca83b5439c2deb7b66cdd10f867e0abeb1d1bd1faf9"
     },
     "linux-aarch64-cli": {
       "name": "tessera-linux-aarch64.tar.gz",
-      "size": 20182219,
-      "sha256": "639f0ebfb072441a94f5f6567a38b3be04ff044b41a6828cbb4122973806436c"
+      "size": 20180642,
+      "sha256": "75245591372ebce7cb6a85dacf59fbbb01c0db86a832c80d5ab4c3f6950437ee"
     },
     "macos-x86_64-cli": {
       "name": "tessera-macos-x86_64.tar.gz",
-      "size": 20536362,
-      "sha256": "34fd77b4764d627e903a590f3b4b5963d32214b7cc8803070dc7bc67df32e157"
+      "size": 20604383,
+      "sha256": "ca5b93befe08843ec7d010203d2aa1d3c3d186ff9f9a11d8db427dfbf4da656d"
     },
     "macos-aarch64-cli": {
       "name": "tessera-macos-aarch64.tar.gz",
-      "size": 18803744,
-      "sha256": "92b01cd200e3b35b15e47d34600f7dc2146e6ab3f997f7a197b93e81173666db"
+      "size": 18863998,
+      "sha256": "065883695e8e864e8cef7c0277f43da6f19c99d6abfc51bdc53e6d7aa1be103b"
     },
     "windows-x86_64-cli": {
       "name": "tessera-windows-x86_64.zip",
-      "size": 20921683,
-      "sha256": "1a637066eab21b5322b0f0b650ebaf2c761f2a7d0e4b1f989d0930453bb5fdf2"
+      "size": 21017803,
+      "sha256": "1c9d9b8d6e88a93159c11392e6eb5399c41fe715ceade1d052b3833a6ad970ba"
     },
     "linux-x86_64-desktop": {
       "name": "tessera-desktop-linux-x86_64.tar.gz",
-      "size": 9154787,
-      "sha256": "6f54f9a12722210a9528db98afa82ec9cbbbc01396c40ed7b1c31457282b44e3"
+      "size": 9157947,
+      "sha256": "1f307448c7a6b1f216df4733e36213c945142e3fc0c883b81aef1f1d94e63225"
     },
     "windows-x86_64-desktop": {
       "name": "tessera-desktop-windows-x86_64-setup.exe",
-      "size": 21055113,
-      "sha256": "5e37ca9ad1483db0dc76acd29891ace91dfa0128172f3da62c6da0ad136aceda"
+      "size": 21129783,
+      "sha256": "3420cb6536e426ebf69c0e9127d53f9c9b3998ed79e141e28e2fd27e6551aa51"
     },
     "android-arm64": {
       "name": "tessera-android-arm64.apk",
-      "size": 17852274,
-      "sha256": "0c364012ca212e7009146573837900b47a7365807897d24edb4ced454131a8fc"
+      "size": 17856370,
+      "sha256": "55fc1138f2f0187f8229874196c08e0780cb78865d02d58935bc0ee7a1f17876"
     }
   },
   "android_certificate": "d5b0372ac4a7eeecc1cb87a1e653a46d535c81d23e1a19d8748134117ebce0ec"
