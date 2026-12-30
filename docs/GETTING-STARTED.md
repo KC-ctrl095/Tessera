@@ -47,7 +47,7 @@ If you like to read a script before you run it:
 **What you see:** one line for each thing it did, such as
 
 ```
-  ✓ Tessera 0.3.1  ~/.local/bin/tessera · linux-x86_64 · checksum verified
+  ✓ Tessera 0.3.2  ~/.local/bin/tessera · linux-x86_64 · checksum verified
   ✓ Desktop app  ~/.local/bin/tessera-desktop · in your app menu
   ✓ Browser for web views  /usr/bin/chromium
 ```
